@@ -1,0 +1,16 @@
+.blood/
+build/
+dist/
+out/
+*.apk
+*.aab
+*.so
+*.o
+*.ll
+*.img
+*.bin
+*.keystore
+*.jks
+local.properties
+.DS_Store
+._*
