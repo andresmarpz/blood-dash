@@ -57,6 +57,22 @@ public class DashActivity extends Activity {
     private final Calendar calendar = Calendar.getInstance();
     private long lastFrameNs = 0;
 
+    private BluetoothBridge bluetoothBridge;
+    private CarPlayWatchdog carPlayWatchdog;
+    private HardwareControl hardwareControl;
+
+    private int btState = 0;
+    private int carplayState = 0;
+    private boolean isPlaying = false;
+    private int pairedCount = 0;
+    private int activePairedIdx = 0;
+    private String btDevice = "";
+    private String trackTitle = "";
+    private String trackArtist = "";
+    private String statusToast = "";
+    private String lastBridgeToast = null;
+    private String[] pairedNames = new String[0];
+
     static {
         System.loadLibrary("blood_dash");
     }
@@ -72,6 +88,12 @@ public class DashActivity extends Activity {
 
     private synchronized native int nativeTouch(int kind, int x, int y);
 
+    private synchronized native void nativeSetState(
+            int btState, int carplayState, int isPlaying,
+            int pairedCount, int activePairedIdx,
+            String btDevice, String trackTitle, String trackArtist,
+            String toast, String[] pairedNames);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -80,6 +102,7 @@ public class DashActivity extends Activity {
 
         buildFontAtlas();
         buildIconAtlas();
+        initControllers();
 
         glView = new GLSurfaceView(this);
         glView.setEGLContextClientVersion(2);
@@ -95,6 +118,7 @@ public class DashActivity extends Activity {
                 lastFrameNs = 0;
                 nativeInit(width, height, fontPixels, FONT_W, FONT_H, glyphAdvances,
                         iconPixels, ICON_W, ICON_H);
+                pushState();
             }
 
             @Override
@@ -143,12 +167,188 @@ public class DashActivity extends Activity {
         setContentView(glView);
     }
 
+    private void initControllers() {
+        bluetoothBridge = new BluetoothBridge(this);
+        carPlayWatchdog = new CarPlayWatchdog(this);
+        carPlayWatchdog.setBluetoothBridge(bluetoothBridge);
+        hardwareControl = new HardwareControl(this);
+
+        bluetoothBridge.setListener(new BluetoothBridge.Listener() {
+            @Override
+            public void onBluetoothStateChanged() {
+                pushState();
+                if (carPlayWatchdog != null) {
+                    carPlayWatchdog.onBluetoothStateChanged(bluetoothBridge.getBtState());
+                }
+            }
+        });
+
+        carPlayWatchdog.setListener(new CarPlayWatchdog.Listener() {
+            @Override
+            public void onCarPlayStateChanged(int state) {
+                pushState();
+            }
+
+            @Override
+            public void onStatusMessage(String message) {
+                statusToast = message == null ? "" : message;
+                pushState();
+                if (message != null && message.length() > 0) {
+                    Toast.makeText(DashActivity.this, message, Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+
+        hardwareControl.setListener(new HardwareControl.Listener() {
+            @Override
+            public void onMediaNext() {
+                mediaNext();
+            }
+
+            @Override
+            public void onMediaPrevious() {
+                mediaPrevious();
+            }
+
+            @Override
+            public void onMediaPlayPause() {
+                mediaPlayPause();
+            }
+
+            @Override
+            public void onMediaPlay() {
+                mediaPlay();
+            }
+
+            @Override
+            public void onMediaPause() {
+                mediaPause();
+            }
+
+            @Override
+            public void onVolumeUp() {
+                hardwareControl.adjustVolumeByStep(1);
+            }
+
+            @Override
+            public void onVolumeDown() {
+                hardwareControl.adjustVolumeByStep(-1);
+            }
+
+            @Override
+            public void onMuteToggle() {
+                boolean muted = hardwareControl.toggleMute();
+                statusToast = muted ? "Muted" : "Unmuted";
+                pushState();
+            }
+
+            @Override
+            public void onVoiceDial() {
+                if (bluetoothBridge != null) bluetoothBridge.voiceDial();
+            }
+
+            @Override
+            public void onStatusMessage(String message) {
+                statusToast = message == null ? "" : message;
+                pushState();
+                if (message != null && message.length() > 0) {
+                    Toast.makeText(DashActivity.this, message, Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+
+        bluetoothBridge.start();
+        carPlayWatchdog.start();
+    }
+
+    private void pushState() {
+        if (bluetoothBridge != null) {
+            btState = bluetoothBridge.getBtState();
+            isPlaying = bluetoothBridge.isPlaying();
+            btDevice = bluetoothBridge.getBtDevice();
+            trackTitle = bluetoothBridge.getTrackTitle();
+            trackArtist = bluetoothBridge.getTrackArtist();
+            String bridgeToast = bluetoothBridge.getStatusToast();
+            if (bridgeToast != null && !bridgeToast.equals(lastBridgeToast)) {
+                lastBridgeToast = bridgeToast;
+                if (bridgeToast.length() > 0) {
+                    statusToast = bridgeToast;
+                }
+            }
+            String[] names = bluetoothBridge.getPairedNames();
+            pairedNames = names == null ? new String[0] : names;
+            pairedCount = Math.min(pairedNames.length, BluetoothBridge.MAX_PAIRED);
+            activePairedIdx = bluetoothBridge.getActivePairedIdx();
+        }
+        if (carPlayWatchdog != null) {
+            carplayState = carPlayWatchdog.getState();
+        }
+        nativeSetState(btState, carplayState, isPlaying ? 1 : 0,
+                pairedCount, activePairedIdx,
+                btDevice, trackTitle, trackArtist, statusToast, pairedNames);
+    }
+
+    private void mediaNext() {
+        if (bluetoothBridge != null && bluetoothBridge.isConnected()) {
+            bluetoothBridge.nextTrack();
+        } else {
+            dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT);
+        }
+    }
+
+    private void mediaPrevious() {
+        if (bluetoothBridge != null && bluetoothBridge.isConnected()) {
+            bluetoothBridge.previousTrack();
+        } else {
+            dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
+        }
+    }
+
+    private void mediaPlayPause() {
+        if (bluetoothBridge != null && bluetoothBridge.isConnected()) {
+            bluetoothBridge.playPause();
+        } else {
+            dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+        }
+    }
+
+    private void mediaPlay() {
+        if (bluetoothBridge != null && bluetoothBridge.isConnected()) {
+            bluetoothBridge.play();
+        } else {
+            dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY);
+        }
+    }
+
+    private void mediaPause() {
+        if (bluetoothBridge != null && bluetoothBridge.isConnected()) {
+            bluetoothBridge.pause();
+        } else {
+            dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE);
+        }
+    }
+
+    private void dispatchMediaKey(int keyCode) {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null) return;
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         hideSystemUI();
         lastFrameNs = 0;
         glView.onResume();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (bluetoothBridge != null) bluetoothBridge.release();
+        if (carPlayWatchdog != null) carPlayWatchdog.release();
+        if (hardwareControl != null) hardwareControl.release();
+        super.onDestroy();
     }
 
     @Override
@@ -182,27 +382,41 @@ public class DashActivity extends Activity {
                         "com.zjinnova.android.zlink.features.main.MainActivity",
                         "CarPlay");
             } else if (code == 2) {
-                launchPackage("org.schabi.newpipe", "NewPipe");
+                if (hardwareControl != null) hardwareControl.launchVideoApp();
             } else if (code == 3) {
                 startActivity(new Intent(Settings.ACTION_SETTINGS));
-            } else if (code >= 4 && code <= 6) {
-                int keyCode;
-                if (code == 4) {
-                    keyCode = KeyEvent.KEYCODE_MEDIA_PREVIOUS;
-                } else if (code == 5) {
-                    keyCode = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+            } else if (code == 4) {
+                mediaPrevious();
+            } else if (code == 5) {
+                mediaPlayPause();
+            } else if (code == 6) {
+                mediaNext();
+            } else if (code >= 10 && code <= 12) {
+                if (bluetoothBridge == null) return;
+                if (code == 10) {
+                    bluetoothBridge.enterPairMode();
+                } else if (code == 11) {
+                    bluetoothBridge.reconnect();
                 } else {
-                    keyCode = KeyEvent.KEYCODE_MEDIA_NEXT;
+                    bluetoothBridge.disconnect();
                 }
-                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-                if (am != null) {
-                    am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
-                    am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+            } else if (code >= 20 && code <= 23) {
+                if (bluetoothBridge != null) bluetoothBridge.connectDevice(code - 20);
+            } else if (code >= 30 && code <= 33) {
+                if (bluetoothBridge != null) bluetoothBridge.forgetDevice(code - 30);
+            } else if (code >= 40 && code <= 42) {
+                if (carPlayWatchdog == null) return;
+                if (code == 40) {
+                    carPlayWatchdog.restartCarPlay();
+                } else if (code == 41) {
+                    carPlayWatchdog.restartBluetooth();
+                } else {
+                    carPlayWatchdog.rebootUnit();
                 }
             } else if (code >= 1000 && code <= 1100) {
-                setVolume((code - 1000) / 100.0f);
+                if (hardwareControl != null) hardwareControl.setVolume((code - 1000) / 100.0f);
             } else if (code >= 2000 && code <= 2100) {
-                setBrightness((code - 2000) / 100.0f);
+                if (hardwareControl != null) hardwareControl.setBrightness((code - 2000) / 100.0f);
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to handle action " + code, e);
@@ -228,26 +442,6 @@ public class DashActivity extends Activity {
             Log.w(TAG, label + " not installed (" + pkg + ")");
             Toast.makeText(this, label + " not installed", Toast.LENGTH_SHORT).show();
         }
-    }
-
-    private void setVolume(float fraction) {
-        if (fraction < 0f) fraction = 0f;
-        if (fraction > 1f) fraction = 1f;
-        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-        if (am == null) return;
-        int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-        int volume = Math.round(max * fraction);
-        if (volume < 0) volume = 0;
-        if (volume > max) volume = max;
-        am.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0);
-    }
-
-    private void setBrightness(float fraction) {
-        if (fraction < 0f) fraction = 0f;
-        if (fraction > 1f) fraction = 1f;
-        WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = fraction;
-        getWindow().setAttributes(lp);
     }
 
     private static int glyphCodePoint(int index) {

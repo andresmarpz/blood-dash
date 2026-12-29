@@ -1,5 +1,5 @@
 Package {
     name: "core"
     caps: []
-    ffi: Ffi { symbols: ["dash_init", "dash_touch", "dash_frame"] }
+    ffi: Ffi { symbols: ["dash_init", "dash_touch", "dash_frame", "dash_str_ptr", "dash_set_state"] }
 }

@@ -2,6 +2,7 @@
 #include <GLES2/gl2.h>
 #include <android/log.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,10 +57,25 @@ typedef struct {
 } TexShader;
 
 static w2c_blood__dash g_inst;
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_wasm_ready = 0;
 static u32 g_cmd_off = 0;
+static u32 g_str_off = 0;
 static int g_width = 0;
 static int g_height = 0;
+
+/* String table layout shared with the Blood core (bytes from g_str_off). */
+#define STR_BT_DEVICE_OFF 0u
+#define STR_BT_DEVICE_CAP 64u
+#define STR_TRACK_TITLE_OFF 64u
+#define STR_TRACK_TITLE_CAP 128u
+#define STR_TRACK_ARTIST_OFF 192u
+#define STR_TRACK_ARTIST_CAP 128u
+#define STR_STATUS_TOAST_OFF 320u
+#define STR_STATUS_TOAST_CAP 64u
+#define STR_PAIRED_OFF 384u
+#define STR_PAIRED_CAP 64u
+#define STR_PAIRED_MAX 4u
 
 static uint8_t* g_font_pixels = NULL;
 static int g_font_w = 0;
@@ -581,6 +597,7 @@ Java_org_blooddash_car_DashActivity_nativeInit(
     (void)thiz;
     if (width <= 0 || height <= 0) return;
 
+    pthread_mutex_lock(&g_lock);
     if (!g_wasm_ready) {
         wasm_rt_init();
         wasm2c_blood__dash_instantiate(&g_inst);
@@ -607,12 +624,14 @@ Java_org_blooddash_car_DashActivity_nativeInit(
     g_width = (int)width;
     g_height = (int)height;
     g_cmd_off = w2c_blood__dash_dash_init(&g_inst, (u32)width, (u32)height);
+    g_str_off = w2c_blood__dash_dash_str_ptr(&g_inst);
 
     g_gl_ready = 0;
     g_font_tex = 0;
     g_icon_tex = 0;
     g_rr_shader.prog = 0;
     g_tex_shader.prog = 0;
+    pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT jint JNICALL
@@ -620,9 +639,103 @@ Java_org_blooddash_car_DashActivity_nativeTouch(
         JNIEnv* env, jobject thiz, jint kind, jint x, jint y) {
     (void)env;
     (void)thiz;
-    if (!g_wasm_ready) return 0;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
     u32 code = w2c_blood__dash_dash_touch(&g_inst, (u32)kind, (u32)x, (u32)y);
+    pthread_mutex_unlock(&g_lock);
     return (jint)code;
+}
+
+static size_t utf8_trim_partial(const uint8_t* s, size_t n) {
+    if (n == 0) return 0;
+    size_t i = n;
+    while (i > 0 && (s[i - 1] & 0xC0) == 0x80) i--;
+    if (i == 0) return 0;
+    uint8_t lead = s[i - 1];
+    size_t need = 1;
+    if ((lead & 0xE0) == 0xC0) {
+        need = 2;
+    } else if ((lead & 0xF0) == 0xE0) {
+        need = 3;
+    } else if ((lead & 0xF8) == 0xF0) {
+        need = 4;
+    }
+    if (n - (i - 1) < need) return i - 1;
+    return n;
+}
+
+static void write_string_slot(JNIEnv* env, jstring value, uint8_t* mem_data,
+                              uint64_t mem_size, uint64_t rel_off, size_t cap) {
+    if (!mem_data || cap == 0) return;
+    if ((uint64_t)g_str_off + rel_off + (uint64_t)cap > mem_size) return;
+    uint8_t* dst = mem_data + g_str_off + rel_off;
+    memset(dst, 0, cap);
+    if (!value) return;
+
+    jsize len = (*env)->GetStringUTFLength(env, value);
+    if (len <= 0) return;
+    const char* chars = (*env)->GetStringUTFChars(env, value, NULL);
+    if (!chars) return;
+
+    size_t copy = (size_t)len;
+    if (copy > cap - 1) copy = cap - 1;
+    memcpy(dst, chars, copy);
+    copy = utf8_trim_partial(dst, copy);
+    dst[copy] = '\0';
+    (*env)->ReleaseStringUTFChars(env, value, chars);
+}
+
+static int clamp_int(jint v, int lo, int hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return (int)v;
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetState(
+        JNIEnv* env, jobject thiz,
+        jint btState, jint carplayState, jint isPlaying,
+        jint pairedCount, jint activePairedIdx,
+        jstring btDevice, jstring trackTitle, jstring trackArtist,
+        jstring toast, jobjectArray pairedNames) {
+    (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
+    if (mem && mem->data) {
+        uint8_t* data = mem->data;
+        uint64_t size = mem->size;
+        write_string_slot(env, btDevice, data, size, STR_BT_DEVICE_OFF, STR_BT_DEVICE_CAP);
+        write_string_slot(env, trackTitle, data, size, STR_TRACK_TITLE_OFF, STR_TRACK_TITLE_CAP);
+        write_string_slot(env, trackArtist, data, size, STR_TRACK_ARTIST_OFF, STR_TRACK_ARTIST_CAP);
+        write_string_slot(env, toast, data, size, STR_STATUS_TOAST_OFF, STR_STATUS_TOAST_CAP);
+
+        jsize name_count = pairedNames ? (*env)->GetArrayLength(env, pairedNames) : 0;
+        for (int i = 0; i < (int)STR_PAIRED_MAX; i++) {
+            uint64_t off = STR_PAIRED_OFF + (uint64_t)i * (uint64_t)STR_PAIRED_CAP;
+            jstring name = NULL;
+            if (i < (int)name_count) {
+                name = (jstring)(*env)->GetObjectArrayElement(env, pairedNames, i);
+            }
+            write_string_slot(env, name, data, size, off, STR_PAIRED_CAP);
+            if (name) (*env)->DeleteLocalRef(env, name);
+        }
+    }
+
+    w2c_blood__dash_dash_set_state(
+            &g_inst,
+            (u32)clamp_int(btState, 0, 3),
+            (u32)clamp_int(carplayState, 0, 3),
+            (u32)clamp_int(isPlaying, 0, 1),
+            (u32)clamp_int(pairedCount, 0, (int)STR_PAIRED_MAX),
+            (u32)clamp_int(activePairedIdx, 0, (int)STR_PAIRED_MAX - 1));
+    pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT jint JNICALL
@@ -630,18 +743,29 @@ Java_org_blooddash_car_DashActivity_nativeFrame(
         JNIEnv* env, jobject thiz, jint hour, jint minute, jint dtMs) {
     (void)env;
     (void)thiz;
-    if (!g_wasm_ready || g_width <= 0 || g_height <= 0) return 0;
-    if (!setup_gl()) return 0;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || g_width <= 0 || g_height <= 0) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    if (!setup_gl()) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
 
     u32 len = w2c_blood__dash_dash_frame(&g_inst, (u32)hour, (u32)minute, (u32)dtMs);
 
     wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
-    if (!mem || !mem->data || g_cmd_off >= mem->size) return (jint)len;
+    if (!mem || !mem->data || g_cmd_off >= mem->size) {
+        pthread_mutex_unlock(&g_lock);
+        return (jint)len;
+    }
 
     uint64_t available = mem->size - g_cmd_off;
     uint64_t clamped = (uint64_t)len;
     if (clamped > available) clamped = available;
 
     render_commands(mem->data, clamped);
+    pthread_mutex_unlock(&g_lock);
     return (jint)len;
 }

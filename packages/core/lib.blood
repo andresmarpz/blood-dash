@@ -14,6 +14,20 @@ const SO_CARPLAY_READY: u64 = STATE + 32u64
 const SO_WIDTH: u64 = STATE + 40u64
 const SO_HEIGHT: u64 = STATE + 48u64
 const SO_DRAG: u64 = STATE + 56u64
+const SO_BT_STATE: u64 = STATE + 64u64
+const SO_CARPLAY_STATE: u64 = STATE + 72u64
+const SO_PAIRED_COUNT: u64 = STATE + 80u64
+const SO_ACTIVE_PAIRED: u64 = STATE + 88u64
+const SO_VIEW: u64 = STATE + 96u64
+const SO_CARPLAY_STUCK_MS: u64 = STATE + 104u64
+
+// ---------- Host-writable string table ----------
+const STR_BASE: u64 = 0x31000u64
+const STR_BT_DEVICE: u64 = 0x31000u64
+const STR_TRACK_TITLE: u64 = 0x31040u64
+const STR_TRACK_ARTIST: u64 = 0x310C0u64
+const STR_TOAST: u64 = 0x31140u64
+const STR_PAIRED_BASE: u64 = 0x31180u64
 
 // ---------- Draw commands ----------
 const CMD_CLEAR: u32 = 1u32
@@ -48,9 +62,15 @@ const C_ARTIST: u32 = 0xA1A1A6FFu32
 const C_GREEN: u32 = 0x30D158FFu32
 const C_RED: u32 = 0xE50914FFu32
 const C_GRAY: u32 = 0x3A3A3CFFu32
+const C_AMBER: u32 = 0xFF9F0AFFu32
 
 pub fn dash_version() -> i32 {
     1
+}
+
+@export("dash_str_ptr")
+pub fn dash_str_ptr() -> i32 {
+    STR_BASE.to_i32()
 }
 
 priv fn load_u64(addr: u64) -> u64 needs { std.Unsafe } {
@@ -58,9 +78,66 @@ priv fn load_u64(addr: u64) -> u64 needs { std.Unsafe } {
     p.read()
 }
 
-priv fn store_u64(addr: u64, value: u64) needs { std.Unsafe } {
+priv fn store_u64(addr: u64, value: u64) -> () needs { std.Unsafe } {
     let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw<u64>(addr)
     p.write(value)
+}
+
+priv fn cstr_len(addr: u64, maxn: u64) -> u64 needs { std.Unsafe } {
+    let i: u64 = 0u64
+    while i < maxn {
+        let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw<u8>(addr + i)
+        if p.read() == 0u8 {
+            return i
+        }
+        i += 1u64
+    }
+    i
+}
+
+priv fn write_cstr(addr: u64, maxn: u64, s: str) -> () needs { std.Unsafe } {
+    let bs: [u8] = s
+    let n: u64 = bs.len
+    let i: u64 = 0u64
+    while i < maxn {
+        let v: u8 = if i < n { bs[i] } else { 0u8 }
+        let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(addr + i)
+        p.write(v)
+        i += 1u64
+    }
+}
+
+priv fn ensure_cstr(addr: u64, maxn: u64, s: str) -> () needs { std.Unsafe } {
+    if cstr_len(addr, maxn) == 0u64 {
+        write_cstr(addr, maxn, s)
+    }
+}
+
+@export("dash_set_state")
+pub fn dash_set_state(bt_state: i32, carplay_state: i32, is_playing: i32, paired_count: i32, active_paired_idx: i32) -> i32 {
+    provide { std.Unsafe } {
+        set_state(bt_state, carplay_state, is_playing, paired_count, active_paired_idx)
+    }
+}
+
+priv fn set_state(bt_state: i32, carplay_state: i32, is_playing: i32, paired_count: i32, active_paired_idx: i32) -> i32 needs { std.Unsafe } {
+    let bt: i32 = if bt_state < 0i32 { 0i32 } else if bt_state > 3i32 { 3i32 } else { bt_state }
+    let cp: i32 = if carplay_state < 0i32 { 0i32 } else if carplay_state > 3i32 { 3i32 } else { carplay_state }
+    let pc: i32 = if paired_count < 0i32 { 0i32 } else if paired_count > 4i32 { 4i32 } else { paired_count }
+    let api: i32 = if active_paired_idx < 0i32 { -1i32 } else if active_paired_idx > 3i32 { 3i32 } else { active_paired_idx }
+    store_u64(SO_BT_STATE, bt.to_u64())
+    let old_cp: u64 = load_u64(SO_CARPLAY_STATE)
+    store_u64(SO_CARPLAY_STATE, cp.to_u64())
+    if old_cp != cp.to_u64() {
+        store_u64(SO_CARPLAY_STUCK_MS, 0u64)
+    }
+    if cp != 1i32 {
+        store_u64(SO_CARPLAY_STUCK_MS, 0u64)
+    }
+    store_u64(SO_IS_PLAYING, if is_playing != 0i32 { 1u64 } else { 0u64 })
+    store_u64(SO_PAIRED_COUNT, pc.to_u64())
+    store_u64(SO_ACTIVE_PAIRED, (api + 1i32).to_u64())
+    0i32
 }
 
 @export("dash_init")
@@ -79,8 +156,24 @@ priv fn init_state(width: i32, height: i32) -> i32 needs { std.Unsafe } {
     store_u64(SO_BRIGHTNESS, 75u64)
     store_u64(SO_IS_PLAYING, 1u64)
     store_u64(SO_TRACK_IDX, 0u64)
-    store_u64(SO_CARPLAY_READY, 1u64)
+    store_u64(SO_CARPLAY_READY, 0u64)
     store_u64(SO_DRAG, 0u64)
+    store_u64(SO_BT_STATE, 2u64)
+    store_u64(SO_CARPLAY_STATE, 0u64)
+    store_u64(SO_PAIRED_COUNT, 0u64)
+    store_u64(SO_ACTIVE_PAIRED, 0u64)
+    store_u64(SO_VIEW, 0u64)
+    store_u64(SO_CARPLAY_STUCK_MS, 0u64)
+
+    ensure_cstr(STR_BT_DEVICE, 64u64, "iPhone")
+    ensure_cstr(STR_TRACK_TITLE, 128u64, "Not Playing")
+    ensure_cstr(STR_TRACK_ARTIST, 128u64, "Bluetooth Audio")
+    ensure_cstr(STR_TOAST, 64u64, "")
+    let i: u64 = 0u64
+    while i < 4u64 {
+        ensure_cstr(STR_PAIRED_BASE + i * 64u64, 64u64, "")
+        i += 1u64
+    }
     CMD_BUF.to_i32()
 }
 
@@ -92,31 +185,12 @@ pub fn dash_touch(kind: i32, x: i32, y: i32) -> i32 {
 }
 
 priv fn touch_state(kind: i32, x: i32, y: i32) -> i32 needs { std.Unsafe } {
-    if kind == 2i32 {
-        store_u64(SO_DRAG, 0u64)
-        if in_rect(x, y, 868, 28, 988, 66) {
-            return 3i32
-        }
-        if in_rect(x, y, 552, 240, 960, 296) || in_rect(x, y, 524, 96, 988, 324) {
-            return 1i32
-        }
-        if in_rect(x, y, 524, 344, 988, 488) {
-            return 2i32
-        }
-        if in_rect(x, y, 136, 386, 196, 450) {
-            return 4i32
-        }
-        if in_rect(x, y, 234, 380, 302, 456) {
-            let playing: u64 = load_u64(SO_IS_PLAYING)
-            store_u64(SO_IS_PLAYING, if playing != 0u64 { 0u64 } else { 1u64 })
-            return 5i32
-        }
-        if in_rect(x, y, 340, 386, 400, 450) {
-            return 6i32
-        }
-        return 0i32
-    }
+    let view: u64 = load_u64(SO_VIEW)
     if kind == 0i32 {
+        if view != 0u64 {
+            store_u64(SO_DRAG, 0u64)
+            return 0i32
+        }
         if in_rect(x, y, 36, 512, 500, 572) {
             store_u64(SO_DRAG, 1u64)
             let pct: i32 = volume_pct(x)
@@ -133,6 +207,10 @@ priv fn touch_state(kind: i32, x: i32, y: i32) -> i32 needs { std.Unsafe } {
         return 0i32
     }
     if kind == 1i32 {
+        if view != 0u64 {
+            store_u64(SO_DRAG, 0u64)
+            return 0i32
+        }
         let drag: u64 = load_u64(SO_DRAG)
         if drag == 1u64 {
             let pct: i32 = volume_pct(x)
@@ -145,6 +223,106 @@ priv fn touch_state(kind: i32, x: i32, y: i32) -> i32 needs { std.Unsafe } {
             return 2000i32 + pct
         }
         return 0i32
+    }
+    if kind == 2i32 {
+        store_u64(SO_DRAG, 0u64)
+        if view == 1u64 {
+            return touch_bluetooth(x, y)
+        }
+        if view == 2u64 {
+            return touch_recovery(x, y)
+        }
+        return touch_home(x, y)
+    }
+    0i32
+}
+
+priv fn touch_home(x: i32, y: i32) -> i32 needs { std.Unsafe } {
+    if in_rect(x, y, 640, 28, 810, 68) {
+        store_u64(SO_VIEW, 1u64)
+        return 0i32
+    }
+    if in_rect(x, y, 822, 28, 896, 68) {
+        store_u64(SO_VIEW, 2u64)
+        return 0i32
+    }
+    if in_rect(x, y, 908, 28, 988, 68) {
+        return 3i32
+    }
+    if in_rect(x, y, 552, 240, 960, 296) || in_rect(x, y, 524, 96, 988, 324) {
+        if effective_carplay() == 3i32 {
+            store_u64(SO_CARPLAY_STUCK_MS, 0u64)
+            return 40i32
+        }
+        return 1i32
+    }
+    if in_rect(x, y, 524, 344, 988, 488) {
+        return 2i32
+    }
+    if in_rect(x, y, 136, 386, 196, 450) {
+        return 4i32
+    }
+    if in_rect(x, y, 234, 380, 302, 456) {
+        let playing: u64 = load_u64(SO_IS_PLAYING)
+        store_u64(SO_IS_PLAYING, if playing != 0u64 { 0u64 } else { 1u64 })
+        return 5i32
+    }
+    if in_rect(x, y, 340, 386, 400, 450) {
+        return 6i32
+    }
+    0i32
+}
+
+priv fn touch_bluetooth(x: i32, y: i32) -> i32 needs { std.Unsafe } {
+    if in_rect(x, y, 36, 28, 148, 68) {
+        store_u64(SO_VIEW, 0u64)
+        return 0i32
+    }
+    if in_rect(x, y, 36, 96, 340, 148) {
+        return 10i32
+    }
+    if in_rect(x, y, 360, 96, 664, 148) {
+        return 11i32
+    }
+    if in_rect(x, y, 684, 96, 988, 148) {
+        return 41i32
+    }
+    let pc: i32 = load_u64(SO_PAIRED_COUNT).to_i32()
+    let active: i32 = load_u64(SO_ACTIVE_PAIRED).to_i32() - 1i32
+    let i: i32 = 0i32
+    while i < pc && i < 4i32 {
+        let ry: i32 = 172i32 + i * 96i32
+        if in_rect(x, y, 724, ry + 20, 872, ry + 64) {
+            if i == active {
+                return 12i32
+            }
+            return 20i32 + i
+        }
+        if in_rect(x, y, 884, ry + 22, 964, ry + 62) {
+            return 30i32 + i
+        }
+        i += 1i32
+    }
+    0i32
+}
+
+priv fn touch_recovery(x: i32, y: i32) -> i32 needs { std.Unsafe } {
+    if in_rect(x, y, 36, 28, 148, 68) {
+        store_u64(SO_VIEW, 0u64)
+        return 0i32
+    }
+    if in_rect(x, y, 36, 112, 988, 220) {
+        store_u64(SO_CARPLAY_STUCK_MS, 0u64)
+        return 40i32
+    }
+    if in_rect(x, y, 36, 234, 988, 342) {
+        return 41i32
+    }
+    if in_rect(x, y, 36, 356, 988, 464) {
+        return 42i32
+    }
+    if in_rect(x, y, 36, 496, 988, 552) {
+        return 3i32
     }
     0i32
 }
@@ -232,6 +410,36 @@ priv fn emit_text(base: u64, pos: u64, x: u32, y: u32, size: u32, rgba: u32, fla
     emit_text_b(base, pos, x, y, size, rgba, flags, bs)
 }
 
+priv fn emit_text_mem(base: u64, pos: u64, x: u32, y: u32, size: u32, rgba: u32, flags: u32, addr: u64, maxn: u64) -> u64 needs { std.Unsafe } {
+    let n: u64 = cstr_len(addr, maxn)
+    if n == 0u64 {
+        return pos
+    }
+    let p = put_word(base, pos, CMD_TEXT)
+    p = put_word(base, p, x)
+    p = put_word(base, p, y)
+    p = put_word(base, p, size)
+    p = put_word(base, p, rgba)
+    p = put_word(base, p, flags)
+    p = put_word(base, p, n.to_u32())
+    let i: u64 = 0u64
+    while i < n {
+        let cp: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw<u8>(addr + i)
+        p = put_byte(base, p, cp.read())
+        i += 1u64
+    }
+    let rem: u64 = p % 4u64
+    if rem != 0u64 {
+        let pad: u64 = 4u64 - rem
+        let j: u64 = 0u64
+        while j < pad {
+            p = put_byte(base, p, 0u8)
+            j += 1u64
+        }
+    }
+    p
+}
+
 priv fn emit_clock(base: u64, pos: u64, hour: i32, minute: i32) -> u64 needs { std.Unsafe } {
     let h: i32 = hour % 24i32
     if h < 0i32 { h += 24i32 }
@@ -259,6 +467,23 @@ priv fn emit_pct(base: u64, pos: u64, x: u32, y: u32, size: u32, rgba: u32, flag
     }
 }
 
+priv fn effective_carplay() -> i32 needs { std.Unsafe } {
+    let reported: i32 = load_u64(SO_CARPLAY_STATE).to_i32()
+    if reported == 3i32 {
+        return 3i32
+    }
+    if reported == 1i32 {
+        let bt: i32 = load_u64(SO_BT_STATE).to_i32()
+        if bt == 2i32 {
+            let ms: u64 = load_u64(SO_CARPLAY_STUCK_MS)
+            if ms > 12000u64 {
+                return 3i32
+            }
+        }
+    }
+    reported
+}
+
 @export("dash_frame")
 pub fn dash_frame(hour: i32, minute: i32, dt_ms: i32) -> i32 {
     provide { std.Unsafe } {
@@ -267,93 +492,251 @@ pub fn dash_frame(hour: i32, minute: i32, dt_ms: i32) -> i32 {
 }
 
 priv fn frame_state(hour: i32, minute: i32, dt_ms: i32) -> i32 needs { std.Unsafe } {
-    let _ = dt_ms
     let playing: u64 = load_u64(SO_IS_PLAYING)
-    let carplay_ready: u64 = load_u64(SO_CARPLAY_READY)
     let volume: u64 = load_u64(SO_VOLUME)
     let brightness: u64 = load_u64(SO_BRIGHTNESS)
     let vol_pct: u32 = if volume > 100u64 { 100u32 } else { volume.to_u32() }
     let bright_pct: u32 = if brightness > 100u64 { 100u32 } else { brightness.to_u32() }
+    let bt_state: i32 = load_u64(SO_BT_STATE).to_i32()
+    let reported_cp: i32 = load_u64(SO_CARPLAY_STATE).to_i32()
+    let paired_count: i32 = load_u64(SO_PAIRED_COUNT).to_i32()
+    let active_idx: i32 = load_u64(SO_ACTIVE_PAIRED).to_i32() - 1i32
+    let view: u64 = load_u64(SO_VIEW)
+
+    if bt_state == 2i32 && reported_cp == 1i32 {
+        let dt: u64 = if dt_ms > 0i32 { dt_ms.to_u64() } else { 0u64 }
+        let cur: u64 = load_u64(SO_CARPLAY_STUCK_MS)
+        let nxt: u64 = cur + dt
+        store_u64(SO_CARPLAY_STUCK_MS, if nxt > 600000u64 { 600000u64 } else { nxt })
+    } else {
+        store_u64(SO_CARPLAY_STUCK_MS, 0u64)
+    }
+    let cp_state: i32 = effective_carplay()
 
     let pos: u64 = 0u64
     let p = emit_clear(CMD_BUF, pos, C_BG)
+    if view == 1u64 {
+        p = draw_bluetooth(CMD_BUF, p, bt_state, paired_count, active_idx)
+    } else if view == 2u64 {
+        p = draw_recovery(CMD_BUF, p)
+    } else {
+        p = draw_home(CMD_BUF, p, hour, minute, playing, vol_pct, bright_pct, bt_state, cp_state)
+    }
+    p = draw_toast(CMD_BUF, p)
+    p.to_i32()
+}
+
+priv fn draw_toast(base: u64, pos: u64) -> u64 needs { std.Unsafe } {
+    let n: u64 = cstr_len(STR_TOAST, 63u64)
+    if n == 0u64 {
+        return pos
+    }
+    let shown: u64 = if n > 44u64 { 44u64 } else { n }
+    let pw: u64 = shown * 8u64 + 44u64
+    let pw2: u64 = if pw > 520u64 { 520u64 } else { pw }
+    let px: u32 = (512u64 - pw2 / 2u64).to_u32()
+    let p = emit_rect(base, pos, px, 544u32, pw2.to_u32(), 38u32, 19u32, C_PILL)
+    emit_text_mem(base, p, 512u32, 555u32, 14u32, C_WHITE, 1u32, STR_TOAST, shown)
+}
+
+priv fn draw_home(base: u64, pos: u64, hour: i32, minute: i32, playing: u64, vol_pct: u32, bright_pct: u32, bt_state: i32, cp_state: i32) -> u64 needs { std.Unsafe } {
+    let p = pos
 
     // Top bar
-    p = emit_clock(CMD_BUF, p, hour, minute)
-    p = emit_text(CMD_BUF, p, 142u32, 44u32, 15u32, C_SECONDARY, 0u32, "Blood Dash")
-    p = emit_icon(CMD_BUF, p, ICON_WIFI, 696u32, 39u32, 18u32, C_WHITE)
-    p = emit_icon(CMD_BUF, p, ICON_BT, 722u32, 38u32, 19u32, C_WHITE)
-    p = emit_text(CMD_BUF, p, 864u32, 41u32, 15u32, C_WHITE, 2u32, "iPhone")
-    p = emit_rect(CMD_BUF, p, 882u32, 31u32, 106u32, 38u32, 19u32, C_PILL)
-    p = emit_icon(CMD_BUF, p, ICON_APPS, 898u32, 42u32, 16u32, C_WHITE)
-    p = emit_text(CMD_BUF, p, 922u32, 42u32, 15u32, C_WHITE, 0u32, "Apps")
+    p = emit_clock(base, p, hour, minute)
+    p = emit_text(base, p, 142u32, 44u32, 15u32, C_SECONDARY, 0u32, "Blood Dash")
+
+    // Bluetooth pill
+    p = emit_rect(base, p, 640u32, 28u32, 170u32, 40u32, 20u32, C_PILL)
+    p = emit_icon(base, p, ICON_WIFI, 652u32, 39u32, 16u32, C_WHITE)
+    p = emit_icon(base, p, ICON_BT, 672u32, 38u32, 18u32, C_WHITE)
+    if bt_state == 2i32 {
+        p = emit_text_mem(base, p, 696u32, 40u32, 13u32, C_WHITE, 0u32, STR_BT_DEVICE, 14u64)
+    } else {
+        p = emit_text(base, p, 696u32, 40u32, 13u32, C_SECONDARY, 0u32, "Disconnected")
+    }
+
+    // Recovery shortcut pill
+    p = emit_rect(base, p, 822u32, 28u32, 74u32, 40u32, 20u32, C_PILL)
+    p = emit_text(base, p, 859u32, 40u32, 13u32, C_WHITE, 1u32, "Reset")
+
+    // Apps pill
+    p = emit_rect(base, p, 908u32, 28u32, 80u32, 40u32, 20u32, C_PILL)
+    p = emit_icon(base, p, ICON_APPS, 921u32, 40u32, 15u32, C_WHITE)
+    p = emit_text(base, p, 941u32, 41u32, 14u32, C_WHITE, 0u32, "Apps")
 
     // Left column: Now Playing
-    p = emit_rect(CMD_BUF, p, 36u32, 96u32, 464u32, 392u32, 24u32, C_CARD)
-    p = emit_rect(CMD_BUF, p, 64u32, 124u32, 104u32, 104u32, 14u32, C_ART)
-    p = emit_icon(CMD_BUF, p, ICON_MUSIC, 94u32, 154u32, 44u32, C_WHITE)
-    p = emit_text(CMD_BUF, p, 188u32, 126u32, 11u32, C_SECONDARY, 0u32, "BLUETOOTH AUDIO")
-    p = emit_text(CMD_BUF, p, 188u32, 146u32, 24u32, C_WHITE, 0u32, "Track title")
-    p = emit_text(CMD_BUF, p, 188u32, 184u32, 17u32, C_ARTIST, 0u32, "Artist")
-    p = emit_rect(CMD_BUF, p, 64u32, 284u32, 408u32, 5u32, 3u32, C_TRACK)
-    p = emit_rect(CMD_BUF, p, 64u32, 284u32, 156u32, 5u32, 3u32, C_WHITE)
-    p = emit_text(CMD_BUF, p, 64u32, 298u32, 12u32, C_SECONDARY, 0u32, "2:29")
-    p = emit_text(CMD_BUF, p, 472u32, 298u32, 12u32, C_SECONDARY, 2u32, "-1:34")
-    p = emit_icon(CMD_BUF, p, ICON_PREV, 153u32, 405u32, 26u32, C_WHITE)
-    p = emit_rect(CMD_BUF, p, 234u32, 384u32, 68u32, 68u32, 34u32, C_WHITE)
+    p = emit_rect(base, p, 36u32, 96u32, 464u32, 392u32, 24u32, C_CARD)
+    p = emit_rect(base, p, 64u32, 124u32, 104u32, 104u32, 14u32, C_ART)
+    p = emit_icon(base, p, ICON_MUSIC, 94u32, 154u32, 44u32, C_WHITE)
+    p = emit_text(base, p, 188u32, 126u32, 11u32, C_SECONDARY, 0u32, "BLUETOOTH AUDIO")
+    p = emit_text_mem(base, p, 188u32, 146u32, 22u32, C_WHITE, 0u32, STR_TRACK_TITLE, 18u64)
+    p = emit_text_mem(base, p, 188u32, 184u32, 16u32, C_ARTIST, 0u32, STR_TRACK_ARTIST, 26u64)
+    p = emit_rect(base, p, 64u32, 284u32, 408u32, 5u32, 3u32, C_TRACK)
+    p = emit_rect(base, p, 64u32, 284u32, 156u32, 5u32, 3u32, C_WHITE)
+    p = emit_text(base, p, 64u32, 298u32, 12u32, C_SECONDARY, 0u32, "2:29")
+    p = emit_text(base, p, 472u32, 298u32, 12u32, C_SECONDARY, 2u32, "-1:34")
+    p = emit_icon(base, p, ICON_PREV, 153u32, 405u32, 26u32, C_WHITE)
+    p = emit_rect(base, p, 234u32, 384u32, 68u32, 68u32, 34u32, C_WHITE)
     if playing != 0u64 {
-        p = emit_icon(CMD_BUF, p, ICON_PAUSE, 255u32, 405u32, 26u32, C_BLACK)
+        p = emit_icon(base, p, ICON_PAUSE, 255u32, 405u32, 26u32, C_BLACK)
     } else {
-        p = emit_icon(CMD_BUF, p, ICON_PLAY, 255u32, 405u32, 26u32, C_BLACK)
+        p = emit_icon(base, p, ICON_PLAY, 255u32, 405u32, 26u32, C_BLACK)
     }
-    p = emit_icon(CMD_BUF, p, ICON_NEXT, 357u32, 405u32, 26u32, C_WHITE)
+    p = emit_icon(base, p, ICON_NEXT, 357u32, 405u32, 26u32, C_WHITE)
 
     // Right column top: CarPlay
-    p = emit_rect(CMD_BUF, p, 524u32, 96u32, 464u32, 228u32, 24u32, C_CARD)
-    p = emit_icon(CMD_BUF, p, ICON_CARPLAY, 552u32, 122u32, 28u32, C_WHITE)
-    p = emit_text(CMD_BUF, p, 590u32, 120u32, 24u32, C_WHITE, 0u32, "CarPlay")
-    if carplay_ready != 0u64 {
-        p = emit_rect(CMD_BUF, p, 886u32, 132u32, 10u32, 10u32, 5u32, C_GREEN)
-        p = emit_text(CMD_BUF, p, 904u32, 126u32, 14u32, C_GREEN, 0u32, "Ready")
+    p = emit_rect(base, p, 524u32, 96u32, 464u32, 228u32, 24u32, C_CARD)
+    p = emit_icon(base, p, ICON_CARPLAY, 552u32, 122u32, 28u32, C_WHITE)
+    p = emit_text(base, p, 590u32, 120u32, 24u32, C_WHITE, 0u32, "CarPlay")
+    if cp_state == 2i32 {
+        p = emit_rect(base, p, 824u32, 132u32, 10u32, 10u32, 5u32, C_GREEN)
+        p = emit_text(base, p, 842u32, 126u32, 14u32, C_GREEN, 0u32, "Connected")
+    } else if cp_state == 1i32 {
+        p = emit_rect(base, p, 824u32, 132u32, 10u32, 10u32, 5u32, C_AMBER)
+        p = emit_text(base, p, 842u32, 126u32, 14u32, C_AMBER, 0u32, "Connecting...")
+    } else if cp_state == 3i32 {
+        p = emit_rect(base, p, 824u32, 132u32, 10u32, 10u32, 5u32, C_RED)
+        p = emit_text(base, p, 842u32, 126u32, 14u32, C_RED, 0u32, "Stuck")
     } else {
-        p = emit_rect(CMD_BUF, p, 886u32, 132u32, 10u32, 10u32, 5u32, C_GRAY)
-        p = emit_text(CMD_BUF, p, 904u32, 126u32, 14u32, C_SECONDARY, 0u32, "Offline")
+        p = emit_rect(base, p, 824u32, 132u32, 10u32, 10u32, 5u32, C_GRAY)
+        p = emit_text(base, p, 842u32, 126u32, 14u32, C_SECONDARY, 0u32, "Offline")
     }
-    p = emit_text(CMD_BUF, p, 552u32, 184u32, 14u32, C_ARTIST, 0u32, "iPhone - Wireless")
-    p = emit_rect(CMD_BUF, p, 552u32, 240u32, 408u32, 56u32, 16u32, C_WHITE)
-    p = emit_text(CMD_BUF, p, 756u32, 256u32, 18u32, C_BLACK, 1u32, "Open CarPlay")
+    p = emit_text(base, p, 552u32, 184u32, 14u32, C_ARTIST, 0u32, "Wireless CarPlay")
+    p = emit_rect(base, p, 552u32, 240u32, 408u32, 56u32, 16u32, C_WHITE)
+    if cp_state == 3i32 {
+        p = emit_text(base, p, 756u32, 256u32, 18u32, C_BLACK, 1u32, "Reset CarPlay")
+    } else {
+        p = emit_text(base, p, 756u32, 256u32, 18u32, C_BLACK, 1u32, "Open CarPlay")
+    }
 
     // Right column bottom: YouTube
-    p = emit_rect(CMD_BUF, p, 524u32, 344u32, 464u32, 144u32, 24u32, C_CARD)
-    p = emit_rect(CMD_BUF, p, 556u32, 384u32, 64u32, 64u32, 16u32, C_RED)
-    p = emit_icon(CMD_BUF, p, ICON_PLAY, 576u32, 404u32, 28u32, C_WHITE)
-    p = emit_text(CMD_BUF, p, 640u32, 382u32, 22u32, C_WHITE, 0u32, "YouTube")
-    p = emit_text(CMD_BUF, p, 640u32, 418u32, 14u32, C_ARTIST, 0u32, "NewPipe - Ad-free")
-    p = emit_icon(CMD_BUF, p, ICON_CHEVRON, 944u32, 404u32, 20u32, C_SECONDARY)
+    p = emit_rect(base, p, 524u32, 344u32, 464u32, 144u32, 24u32, C_CARD)
+    p = emit_rect(base, p, 556u32, 384u32, 64u32, 64u32, 16u32, C_RED)
+    p = emit_icon(base, p, ICON_PLAY, 576u32, 404u32, 28u32, C_WHITE)
+    p = emit_text(base, p, 640u32, 382u32, 22u32, C_WHITE, 0u32, "YouTube")
+    p = emit_text(base, p, 640u32, 418u32, 14u32, C_ARTIST, 0u32, "Video & Podcasts")
+    p = emit_icon(base, p, ICON_CHEVRON, 944u32, 404u32, 20u32, C_SECONDARY)
 
     // Bottom bar: Volume
-    p = emit_rect(CMD_BUF, p, 36u32, 512u32, 464u32, 60u32, 30u32, C_PILL)
+    p = emit_rect(base, p, 36u32, 512u32, 464u32, 60u32, 30u32, C_PILL)
     let vol_w: u32 = (464u32 * vol_pct + 50u32) / 100u32
     if vol_w > 0u32 {
-        p = emit_rect(CMD_BUF, p, 36u32, 512u32, vol_w, 60u32, 30u32, C_WHITE)
+        p = emit_rect(base, p, 36u32, 512u32, vol_w, 60u32, 30u32, C_WHITE)
     }
-    p = emit_icon(CMD_BUF, p, ICON_VOLUME, 64u32, 530u32, 24u32, C_BLACK)
-    p = emit_text(CMD_BUF, p, 98u32, 532u32, 16u32, C_BLACK, 0u32, "Volume")
+    p = emit_icon(base, p, ICON_VOLUME, 64u32, 530u32, 24u32, C_BLACK)
+    p = emit_text(base, p, 98u32, 532u32, 16u32, C_BLACK, 0u32, "Volume")
     let vol_pct_color: u32 = if vol_w > 390u32 { C_BLACK } else { C_SECONDARY }
-    p = emit_pct(CMD_BUF, p, 472u32, 533u32, 14u32, vol_pct_color, 2u32, vol_pct)
+    p = emit_pct(base, p, 472u32, 533u32, 14u32, vol_pct_color, 2u32, vol_pct)
 
     // Bottom bar: Brightness
-    p = emit_rect(CMD_BUF, p, 524u32, 512u32, 464u32, 60u32, 30u32, C_PILL)
+    p = emit_rect(base, p, 524u32, 512u32, 464u32, 60u32, 30u32, C_PILL)
     let bright_w: u32 = (464u32 * bright_pct + 50u32) / 100u32
     if bright_w > 0u32 {
-        p = emit_rect(CMD_BUF, p, 524u32, 512u32, bright_w, 60u32, 30u32, C_WHITE)
+        p = emit_rect(base, p, 524u32, 512u32, bright_w, 60u32, 30u32, C_WHITE)
     }
-    p = emit_icon(CMD_BUF, p, ICON_BRIGHTNESS, 553u32, 530u32, 24u32, C_BLACK)
-    p = emit_text(CMD_BUF, p, 588u32, 532u32, 16u32, C_BLACK, 0u32, "Brightness")
+    p = emit_icon(base, p, ICON_BRIGHTNESS, 553u32, 530u32, 24u32, C_BLACK)
+    p = emit_text(base, p, 588u32, 532u32, 16u32, C_BLACK, 0u32, "Brightness")
     let bright_pct_color: u32 = if bright_w > 390u32 { C_BLACK } else { C_SECONDARY }
-    p = emit_pct(CMD_BUF, p, 960u32, 533u32, 14u32, bright_pct_color, 2u32, bright_pct)
+    p = emit_pct(base, p, 960u32, 533u32, 14u32, bright_pct_color, 2u32, bright_pct)
 
-    p.to_i32()
+    p
+}
+
+priv fn draw_bluetooth(base: u64, pos: u64, bt_state: i32, paired_count: i32, active_idx: i32) -> u64 needs { std.Unsafe } {
+    let p = pos
+
+    // Top bar
+    p = emit_rect(base, p, 36u32, 28u32, 112u32, 40u32, 20u32, C_PILL)
+    p = emit_text(base, p, 92u32, 40u32, 15u32, C_WHITE, 1u32, "< Back")
+    p = emit_text(base, p, 170u32, 32u32, 26u32, C_WHITE, 0u32, "Bluetooth")
+    p = emit_rect(base, p, 808u32, 28u32, 180u32, 40u32, 20u32, C_PILL)
+    if bt_state == 2i32 {
+        p = emit_rect(base, p, 826u32, 43u32, 10u32, 10u32, 5u32, C_GREEN)
+        p = emit_text(base, p, 846u32, 40u32, 14u32, C_GREEN, 0u32, "Connected")
+    } else if bt_state == 1i32 {
+        p = emit_rect(base, p, 826u32, 43u32, 10u32, 10u32, 5u32, C_AMBER)
+        p = emit_text(base, p, 846u32, 40u32, 14u32, C_AMBER, 0u32, "Connecting...")
+    } else if bt_state == 3i32 {
+        p = emit_rect(base, p, 826u32, 43u32, 10u32, 10u32, 5u32, C_WHITE)
+        p = emit_text(base, p, 846u32, 40u32, 14u32, C_WHITE, 0u32, "Pairing On")
+    } else {
+        p = emit_rect(base, p, 826u32, 43u32, 10u32, 10u32, 5u32, C_GRAY)
+        p = emit_text(base, p, 846u32, 40u32, 14u32, C_SECONDARY, 0u32, "Disconnected")
+    }
+
+    // Action row
+    let pair_bg: u32 = if bt_state == 3i32 { C_WHITE } else { C_PILL }
+    let pair_fg: u32 = if bt_state == 3i32 { C_BLACK } else { C_WHITE }
+    p = emit_rect(base, p, 36u32, 96u32, 304u32, 52u32, 26u32, pair_bg)
+    p = emit_text(base, p, 188u32, 113u32, 17u32, pair_fg, 1u32, "Pair Mode")
+    p = emit_rect(base, p, 360u32, 96u32, 304u32, 52u32, 26u32, C_PILL)
+    p = emit_text(base, p, 512u32, 113u32, 17u32, C_WHITE, 1u32, "Reconnect")
+    p = emit_rect(base, p, 684u32, 96u32, 304u32, 52u32, 26u32, C_PILL)
+    p = emit_text(base, p, 836u32, 113u32, 17u32, C_WHITE, 1u32, "Restart BT")
+
+    let pc: i32 = if paired_count < 0i32 { 0i32 } else if paired_count > 4i32 { 4i32 } else { paired_count }
+    if pc == 0i32 {
+        p = emit_rect(base, p, 36u32, 172u32, 952u32, 92u32, 20u32, C_CARD)
+        p = emit_text(base, p, 512u32, 200u32, 17u32, C_ARTIST, 1u32, "No paired devices")
+        p = emit_text(base, p, 512u32, 228u32, 13u32, C_SECONDARY, 1u32, "Tap Pair Mode to discover a device")
+    } else {
+        let i: i32 = 0i32
+        while i < pc && i < 4i32 {
+            let ry: u32 = 172u32 + (i * 96i32).to_u32()
+            p = emit_rect(base, p, 36u32, ry, 952u32, 84u32, 20u32, C_CARD)
+            let slot_addr: u64 = STR_PAIRED_BASE + i.to_u64() * 64u64
+            if cstr_len(slot_addr, 63u64) == 0u64 {
+                p = emit_text(base, p, 68u32, ry + 20u32, 20u32, C_WHITE, 0u32, "Paired Device")
+            } else {
+                p = emit_text_mem(base, p, 68u32, ry + 20u32, 20u32, C_WHITE, 0u32, slot_addr, 30u64)
+            }
+            if i == active_idx {
+                p = emit_rect(base, p, 68u32, ry + 54u32, 8u32, 8u32, 4u32, C_GREEN)
+                p = emit_text(base, p, 84u32, ry + 49u32, 13u32, C_GREEN, 0u32, "Active")
+                p = emit_rect(base, p, 724u32, ry + 20u32, 148u32, 44u32, 22u32, C_WHITE)
+                p = emit_text(base, p, 798u32, ry + 33u32, 14u32, C_BLACK, 1u32, "Disconnect")
+            } else {
+                p = emit_rect(base, p, 724u32, ry + 20u32, 148u32, 44u32, 22u32, C_PILL)
+                p = emit_text(base, p, 798u32, ry + 33u32, 14u32, C_WHITE, 1u32, "Connect")
+            }
+            p = emit_rect(base, p, 884u32, ry + 22u32, 80u32, 40u32, 20u32, C_PILL)
+            p = emit_text(base, p, 924u32, ry + 33u32, 13u32, C_SECONDARY, 1u32, "Forget")
+            i += 1i32
+        }
+    }
+    p
+}
+
+priv fn draw_recovery(base: u64, pos: u64) -> u64 needs { std.Unsafe } {
+    let p = pos
+
+    // Top bar
+    p = emit_rect(base, p, 36u32, 28u32, 112u32, 40u32, 20u32, C_PILL)
+    p = emit_text(base, p, 92u32, 40u32, 15u32, C_WHITE, 1u32, "< Back")
+    p = emit_text(base, p, 170u32, 32u32, 26u32, C_WHITE, 0u32, "System & Recovery")
+
+    // Recovery cards
+    p = emit_rect(base, p, 36u32, 112u32, 952u32, 108u32, 24u32, C_CARD)
+    p = emit_text(base, p, 68u32, 138u32, 22u32, C_WHITE, 0u32, "Restart CarPlay")
+    p = emit_text(base, p, 68u32, 172u32, 14u32, C_ARTIST, 0u32, "Resets ZLink & wireless bridge (~2s)")
+    p = emit_icon(base, p, ICON_CHEVRON, 932u32, 155u32, 22u32, C_SECONDARY)
+
+    p = emit_rect(base, p, 36u32, 234u32, 952u32, 108u32, 24u32, C_CARD)
+    p = emit_text(base, p, 68u32, 260u32, 22u32, C_WHITE, 0u32, "Restart Bluetooth")
+    p = emit_text(base, p, 68u32, 294u32, 14u32, C_ARTIST, 0u32, "Resets XR829 BT daemon & pairing stack (~2s)")
+    p = emit_icon(base, p, ICON_CHEVRON, 932u32, 277u32, 22u32, C_SECONDARY)
+
+    p = emit_rect(base, p, 36u32, 356u32, 952u32, 108u32, 24u32, C_CARD)
+    p = emit_text(base, p, 68u32, 382u32, 22u32, C_WHITE, 0u32, "Reboot Head Unit")
+    p = emit_text(base, p, 68u32, 416u32, 14u32, C_ARTIST, 0u32, "Full system restart")
+    p = emit_icon(base, p, ICON_CHEVRON, 932u32, 399u32, 22u32, C_SECONDARY)
+
+    // Secondary bottom button
+    p = emit_rect(base, p, 36u32, 496u32, 952u32, 56u32, 28u32, C_PILL)
+    p = emit_text(base, p, 512u32, 512u32, 18u32, C_WHITE, 1u32, "Android Settings")
+
+    p
 }
 
 pub fn main() -> u8 {

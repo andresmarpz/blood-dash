@@ -127,14 +127,34 @@ build_abi armeabi-v7a "$CC_ARMV7"
 CLASSES="$BUILD/classes"
 DEX_DIR="$BUILD/dex"
 JAVA_STAMP="$BUILD/.java-built"
-JAVA_SRC="$ANDROID_DIR/java/org/blooddash/car/DashActivity.java"
+JAVA_SRCS=()
+while IFS= read -r src; do
+    if [ -n "$src" ]; then
+        JAVA_SRCS+=("$src")
+    fi
+done < <(find "$ANDROID_DIR/java" -name '*.java' | sort)
+if [ "${#JAVA_SRCS[@]}" -eq 0 ]; then
+    echo "no Java sources under $ANDROID_DIR/java" >&2
+    exit 1
+fi
+NEED_JAVA=0
+if [ ! -f "$JAVA_STAMP" ]; then
+    NEED_JAVA=1
+else
+    for src in "${JAVA_SRCS[@]}"; do
+        if [ "$src" -nt "$JAVA_STAMP" ]; then
+            NEED_JAVA=1
+            break
+        fi
+    done
+fi
 mkdir -p "$DEX_DIR"
-if [ ! -f "$JAVA_STAMP" ] || [ "$JAVA_SRC" -nt "$JAVA_STAMP" ]; then
+if [ "$NEED_JAVA" = "1" ]; then
     rm -rf "$CLASSES"
     mkdir -p "$CLASSES"
     "$JAVAC" -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
         -bootclasspath "$PLATFORM_JAR" -classpath "$PLATFORM_JAR" \
-        -d "$CLASSES" "$JAVA_SRC"
+        -d "$CLASSES" "${JAVA_SRCS[@]}"
     touch "$JAVA_STAMP"
 fi
 if [ ! -f "$DEX_DIR/classes.dex" ] || [ "$JAVA_STAMP" -nt "$DEX_DIR/classes.dex" ]; then
