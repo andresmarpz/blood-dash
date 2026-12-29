@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BUILD="$ROOT/build"
+ANDROID_DIR="$ROOT/android"
+
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+NDK="${ANDROID_NDK_HOME:-}"
+if [ -z "$NDK" ]; then
+    NDK="$(ls -d "$SDK"/ndk/27.* 2>/dev/null | tail -1 || true)"
+fi
+if [ -z "$NDK" ]; then
+    NDK="$(ls -d "$SDK"/ndk/* 2>/dev/null | tail -1)"
+fi
+
+BUILD_TOOLS="${ANDROID_BUILD_TOOLS:-}"
+if [ -z "$BUILD_TOOLS" ]; then
+    BUILD_TOOLS="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)"
+fi
+PLATFORM_JAR="${ANDROID_PLATFORM:-$SDK/platforms/android-25/android.jar}"
+
+BLOOD="${BLOOD:-$(command -v blood || echo "$HOME/.blood/bin/blood")}"
+WASM2C="${WASM2C:-$(command -v wasm2c || echo wasm2c)}"
+WABT_PREFIX="$(dirname "$(dirname "$WASM2C")")"
+WASM2C_DIR="${WASM2C_DIR:-$WABT_PREFIX/share/wabt/wasm2c}"
+WASM_RT_INCLUDE="${WASM_RT_INCLUDE:-$WABT_PREFIX/include}"
+
+if [ -z "${JAVA_HOME:-}" ] && command -v brew >/dev/null; then
+    jdk="$(brew --prefix openjdk 2>/dev/null || true)"
+    if [ -x "$jdk/bin/javac" ]; then
+        export JAVA_HOME="$jdk"
+    fi
+fi
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
+    JAVAC="$JAVA_HOME/bin/javac"
+    KEYTOOL="$JAVA_HOME/bin/keytool"
+    export PATH="$JAVA_HOME/bin:$PATH"
+else
+    JAVAC="$(command -v javac || true)"
+    KEYTOOL="$(command -v keytool || true)"
+fi
+
+TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+if [ ! -x "$TOOLCHAIN/aarch64-linux-android25-clang" ]; then
+    TOOLCHAIN="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -1)"
+fi
+CC_ARM64="$TOOLCHAIN/aarch64-linux-android25-clang"
+CC_ARMV7="$TOOLCHAIN/armv7a-linux-androideabi25-clang"
+
+AAPT2="$BUILD_TOOLS/aapt2"
+D8="$BUILD_TOOLS/d8"
+ZIPALIGN="$BUILD_TOOLS/zipalign"
+APKSIGNER="$BUILD_TOOLS/apksigner"
+
+for tool in "$BLOOD" "$WASM2C" "$CC_ARM64" "$CC_ARMV7" "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER" "$JAVAC" "$KEYTOOL"; do
+    if [ ! -x "$tool" ]; then
+        echo "missing tool: $tool" >&2
+        exit 1
+    fi
+done
+if [ ! -f "$PLATFORM_JAR" ]; then
+    echo "missing android platform jar: $PLATFORM_JAR" >&2
+    exit 1
+fi
+
+mkdir -p "$BUILD"
+
+# 1. Compile Blood core to wasm and convert to C with wasm2c.
+CORE_WASM="$BUILD/core.wasm"
+NEW_WASM="$BUILD/core.wasm.new"
+( cd "$ROOT" && "$BLOOD" build core.main --target wasm32-unknown-unknown --emit cdylib -o "$NEW_WASM" >/dev/null )
+if [ ! -f "$CORE_WASM" ] || ! cmp -s "$NEW_WASM" "$CORE_WASM"; then
+    mv "$NEW_WASM" "$CORE_WASM"
+else
+    rm -f "$NEW_WASM"
+fi
+
+if [ ! -f "$BUILD/core_wasm.c" ] || [ ! -f "$BUILD/core_wasm.h" ] || [ "$CORE_WASM" -nt "$BUILD/core_wasm.c" ]; then
+    "$WASM2C" "$CORE_WASM" -n blood_dash -o "$BUILD/core_wasm.c"
+fi
+
+# 2. Compile the JNI native library for both ABIs.
+COMMON_FLAGS=(
+    -O3 -fPIC -DNDEBUG
+    -DWASM_RT_USE_MMAP=0
+    "-I$BUILD"
+    "-I$ANDROID_DIR/jni"
+    "-I$WASM_RT_INCLUDE"
+    "-I$WASM2C_DIR"
+)
+
+build_abi() {
+    abi="$1"
+    cc="$2"
+    objdir="$BUILD/obj/$abi"
+    libdir="$BUILD/lib/$abi"
+    mkdir -p "$objdir" "$libdir"
+
+    for src in wasm-rt-impl wasm-rt-mem-impl; do
+        obj="$objdir/$src.o"
+        if [ ! -f "$obj" ] || [ "$WASM2C_DIR/$src.c" -nt "$obj" ] || [ "$WASM2C_DIR/wasm-rt-impl.h" -nt "$obj" ] || [ "$WASM2C_DIR/wasm-rt-mem-impl-helper.inc" -nt "$obj" ]; then
+            "$cc" "${COMMON_FLAGS[@]}" -c "$WASM2C_DIR/$src.c" -o "$obj"
+        fi
+    done
+
+    host_obj="$objdir/host.o"
+    if [ ! -f "$host_obj" ] || [ "$ANDROID_DIR/jni/host.c" -nt "$host_obj" ] || [ "$BUILD/core_wasm.h" -nt "$host_obj" ]; then
+        "$cc" "${COMMON_FLAGS[@]}" -c "$ANDROID_DIR/jni/host.c" -o "$host_obj"
+    fi
+
+    core_obj="$objdir/core_wasm.o"
+    if [ ! -f "$core_obj" ] || [ "$BUILD/core_wasm.c" -nt "$core_obj" ] || [ "$BUILD/core_wasm.h" -nt "$core_obj" ]; then
+        "$cc" "${COMMON_FLAGS[@]}" -c "$BUILD/core_wasm.c" -o "$core_obj"
+    fi
+
+    lib="$libdir/libblood_dash.so"
+    if [ ! -f "$lib" ] || [ "$host_obj" -nt "$lib" ] || [ "$core_obj" -nt "$lib" ] || [ "$objdir/wasm-rt-impl.o" -nt "$lib" ] || [ "$objdir/wasm-rt-mem-impl.o" -nt "$lib" ]; then
+        "$cc" -shared -o "$lib" "$host_obj" "$core_obj" "$objdir/wasm-rt-impl.o" "$objdir/wasm-rt-mem-impl.o" -lGLESv2 -llog -lm
+    fi
+}
+
+build_abi arm64-v8a "$CC_ARM64"
+build_abi armeabi-v7a "$CC_ARMV7"
+
+# 3. Compile and dex the Java activity.
+CLASSES="$BUILD/classes"
+DEX_DIR="$BUILD/dex"
+JAVA_STAMP="$BUILD/.java-built"
+JAVA_SRC="$ANDROID_DIR/java/org/blooddash/car/DashActivity.java"
+mkdir -p "$DEX_DIR"
+if [ ! -f "$JAVA_STAMP" ] || [ "$JAVA_SRC" -nt "$JAVA_STAMP" ]; then
+    rm -rf "$CLASSES"
+    mkdir -p "$CLASSES"
+    "$JAVAC" -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
+        -bootclasspath "$PLATFORM_JAR" -classpath "$PLATFORM_JAR" \
+        -d "$CLASSES" "$JAVA_SRC"
+    touch "$JAVA_STAMP"
+fi
+if [ ! -f "$DEX_DIR/classes.dex" ] || [ "$JAVA_STAMP" -nt "$DEX_DIR/classes.dex" ]; then
+    rm -f "$DEX_DIR/classes.dex"
+    "$D8" --lib "$PLATFORM_JAR" --min-api 25 --output "$DEX_DIR" \
+        "$CLASSES"/org/blooddash/car/*.class
+fi
+
+# 4. Package, align and sign the APK.
+KEYSTORE="$BUILD/debug.keystore"
+if [ ! -f "$KEYSTORE" ]; then
+    "$KEYTOOL" -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android \
+        -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+        -dname "CN=Blood Dash Debug,O=Blood Dash,C=US" >/dev/null 2>&1
+fi
+
+FINAL_APK="$BUILD/blood-dash.apk"
+NEED_APK=0
+if [ ! -f "$FINAL_APK" ]; then
+    NEED_APK=1
+fi
+for input in "$ANDROID_DIR/AndroidManifest.xml" "$DEX_DIR/classes.dex" \
+             "$BUILD/lib/arm64-v8a/libblood_dash.so" \
+             "$BUILD/lib/armeabi-v7a/libblood_dash.so" "$KEYSTORE"; do
+    if [ ! -f "$input" ] || [ "$input" -nt "$FINAL_APK" ]; then
+        NEED_APK=1
+    fi
+done
+
+if [ "$NEED_APK" = "1" ]; then
+    BASE_APK="$BUILD/base.apk"
+    "$AAPT2" link -o "$BASE_APK" \
+        --manifest "$ANDROID_DIR/AndroidManifest.xml" \
+        -I "$PLATFORM_JAR" \
+        --min-sdk-version 25 --target-sdk-version 25
+
+    STAGE="$BUILD/apk-stage"
+    rm -rf "$STAGE"
+    mkdir -p "$STAGE/lib/arm64-v8a" "$STAGE/lib/armeabi-v7a"
+    cp "$DEX_DIR/classes.dex" "$STAGE/classes.dex"
+    cp "$BUILD/lib/arm64-v8a/libblood_dash.so" "$STAGE/lib/arm64-v8a/"
+    cp "$BUILD/lib/armeabi-v7a/libblood_dash.so" "$STAGE/lib/armeabi-v7a/"
+
+    UNSIGNED="$BUILD/blood-dash-unsigned.apk"
+    ALIGNED="$BUILD/blood-dash-aligned.apk"
+    cp "$BASE_APK" "$UNSIGNED"
+    ( cd "$STAGE" && zip -q -r -X "$UNSIGNED" classes.dex lib )
+    "$ZIPALIGN" -f -p 4 "$UNSIGNED" "$ALIGNED"
+    "$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
+        --ks-key-alias androiddebugkey \
+        --v1-signing-enabled true --v2-signing-enabled true \
+        --out "$FINAL_APK" "$ALIGNED"
+fi
+
+echo "APK: $FINAL_APK"
