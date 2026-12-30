@@ -374,3 +374,25 @@ test "files usb unmounted renders dedicated empty state" {
     assert w.slab.v.decl.find(list.child("usb_empty").child("sub")) is .Some(_)
     assert w.slab.v.decl.find(list.child("empty")) is .None
 }
+
+test "files kind filter shows only matching rows and preserves original row index" {
+    let s = make_test_state()
+    FilesModel.begin_host(mut s.files, .Internal, true, "", "12.6 GB free")
+    FilesModel.push_host_entry(mut s.files, .Audio, "Track.mp3", "4 MB", 0)
+    FilesModel.push_host_entry(mut s.files, .Folder, "Albums", "2 items", 1)
+    FilesModel.push_host_entry(mut s.files, .Image, "Cover.jpg", "2 MB", 2)
+    FilesModel.commit_host(mut s.files)
+    assert FilesModel.cycle_kind_filter(mut s.files) == "Folders"
+    assert FilesModel.cycle_kind_filter(mut s.files) == "Audio"
+    assert s.files.kind_filter == .Audio
+
+    let w = ui.Scene.open<FilesMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    let list = ui.key("files_screen").child("root").child("body").child("pane").child("list")
+    assert w.slab.v.decl.find(list.index(0u64)) is .Some(_)
+    assert w.slab.v.decl.find(list.index(1u64)) is .None
+
+    fclick(mut w, mut s, list.index(0u64))
+    assert s.last_opened_idx == 2
+}

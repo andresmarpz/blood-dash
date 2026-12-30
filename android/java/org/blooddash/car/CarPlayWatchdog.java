@@ -5,6 +5,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -12,15 +14,18 @@ import android.util.Log;
 
 import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.util.HashMap;
 
 /**
  * ZLink CarPlay connection monitor and recovery helper.
  *
- * Tracks com.zjinnova.zlink status broadcasts and the rw.cp.link.state
- * system property. When Bluetooth is connected and CarPlay stays loading for
- * more than 12 seconds the state becomes STUCK and a single clean recovery
- * kick is attempted. Manual root tools restart CarPlay, restart the GOC
- * Bluetooth service or reboot the head unit.
+ * Tracks com.zjinnova.zlink status broadcasts, zj.phonelink.type /
+ * rw.cp.link.state properties and real Apple USB attachment (VID 0x05AC).
+ * The 12 s stuck watchdog only arms when CarPlay activity is real (wired Apple
+ * USB or an active ZLink link) so normal Bluetooth-only drives never show a
+ * false CarPlay error. Recovery follows a 3-stage ladder: non-destructive
+ * service wake (L1), mDNS discovery restart (L2), and an explicit user
+ * restart of CarPlay (L3).
  */
 public class CarPlayWatchdog {
     public static final int STATE_OFFLINE = 0;
@@ -30,6 +35,7 @@ public class CarPlayWatchdog {
 
     public interface Listener {
         void onCarPlayStateChanged(int state);
+        void onCarPlayModeChanged();
         void onStatusMessage(String message);
     }
 
@@ -37,7 +43,11 @@ public class CarPlayWatchdog {
     private static final String ZLINK_PACKAGE = "com.zjinnova.zlink";
     private static final String ZLINK_MAIN = "com.zjinnova.android.zlink.features.main.MainActivity";
     private static final String ZLINK_ACTION = "com.zjinnova.zlink";
+    private static final String ZLINK_SERVICE_ACTION = "zjinnova.android.intent.action.ZLINK_SERVICE";
+    private static final String ZLINK_DAEMON_ACTION = "zjinnova.android.intent.action.START_DAEMON_SERVICE";
+    private static final int APPLE_USB_VENDOR_ID = 0x05AC; // 1452
     private static final long STUCK_TIMEOUT_MS = 12000L;
+    private static final long DISCOVERY_RETRY_MS = 8000L;
     private static final long POLL_INTERVAL_MS = 2000L;
     private static final long COMMAND_TIMEOUT_MS = 5000L;
 
@@ -45,6 +55,7 @@ public class CarPlayWatchdog {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Listener listener;
     private BluetoothBridge bluetoothBridge;
+    private UsbManager usbManager;
 
     private int state = STATE_OFFLINE;
     private volatile boolean autoLaunchCarPlay = true;
@@ -52,6 +63,14 @@ public class CarPlayWatchdog {
     private boolean released = false;
     private boolean loadingWatchPending = false;
     private boolean kickSent = false;
+    private boolean discoveryRetryPending = false;
+    private boolean discoveryRestartSent = false;
+    private volatile boolean usbAppleAttached = false;
+    private volatile String phoneMode = "";
+    private String lastLinkProperty = "";
+    private boolean linkPropTransitionSeen = false;
+    private boolean lastUsbCarPlay = false;
+    private boolean disconnectedSuppressWatch = false;
 
     private final Runnable stuckRunnable = new Runnable() {
         @Override
@@ -62,9 +81,31 @@ public class CarPlayWatchdog {
             setState(STATE_STUCK);
             if (!kickSent) {
                 kickSent = true;
-                cleanRecoveryKick();
+                level1WakeServices();
             }
             notifyStatus("CarPlay recovery kick sent");
+            scheduleDiscoveryRestart();
+        }
+    };
+
+    private final Runnable discoveryRunnable = new Runnable() {
+        @Override
+        public void run() {
+            discoveryRetryPending = false;
+            if (released) return;
+            if (state != STATE_STUCK && state != STATE_LOADING) return;
+            if (discoveryRestartSent) return;
+            discoveryRestartSent = true;
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    boolean ok = runRootOrSh("setprop ctl.restart z-mdnsd");
+                    if (released) return;
+                    postStatus(ok
+                            ? "Restarted CarPlay discovery"
+                            : "CarPlay discovery restart failed (root unavailable)");
+                }
+            }, "carplay-discovery-restart").start();
         }
     };
 
@@ -72,7 +113,7 @@ public class CarPlayWatchdog {
         @Override
         public void run() {
             if (released) return;
-            pollLinkProperty();
+            pollLinkProperties();
             mainHandler.postDelayed(this, POLL_INTERVAL_MS);
         }
     };
@@ -82,6 +123,14 @@ public class CarPlayWatchdog {
         public void onReceive(Context c, Intent intent) {
             if (released || intent == null) return;
             handleBroadcast(intent);
+        }
+    };
+
+    private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent intent) {
+            if (released || intent == null) return;
+            refreshUsbAttachment(true);
         }
     };
 
@@ -101,6 +150,7 @@ public class CarPlayWatchdog {
         this.autoLaunchCarPlay = enabled;
         if (!enabled) {
             cancelLoadingWatch();
+            cancelDiscoveryRestart();
         }
     }
 
@@ -108,12 +158,21 @@ public class CarPlayWatchdog {
         if (started || released) return;
         started = true;
         IntentFilter filter = new IntentFilter(ZLINK_ACTION);
-        filter.addAction("com.zjinnova.zlink.action.BACKCAR_START");
         try {
             context.registerReceiver(zlinkReceiver, filter);
         } catch (Exception e) {
             Log.w(TAG, "Unable to register ZLink receiver: " + e.getMessage());
         }
+        IntentFilter usbFilter = new IntentFilter();
+        usbFilter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+        usbFilter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        try {
+            context.registerReceiver(usbReceiver, usbFilter);
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to register USB receiver: " + e.getMessage());
+        }
+        refreshUsbAttachment(false);
+        lastLinkProperty = getSystemProperty("rw.cp.link.state").trim();
         mainHandler.postDelayed(pollRunnable, POLL_INTERVAL_MS);
     }
 
@@ -121,10 +180,21 @@ public class CarPlayWatchdog {
         return state;
     }
 
+    /** True when CarPlay is wired (Apple USB attached or ZLink wired mode). */
+    public boolean isUsbCarPlay() {
+        String mode = phoneMode;
+        if (mode != null
+                && (mode.startsWith("airplay_wired") || mode.startsWith("carplay_wired"))) {
+            return true;
+        }
+        return usbAppleAttached;
+    }
+
     public void onBluetoothStateChanged(int btState) {
         if (released) return;
         if (btState == BluetoothBridge.BT_CONNECTED) {
-            if (!autoLaunchCarPlay) return;
+            if (!autoLaunchCarPlay || disconnectedSuppressWatch) return;
+            if (!shouldArmWatch()) return;
             if (state == STATE_OFFLINE) {
                 startLoadingWatch();
             } else if (state == STATE_LOADING && !loadingWatchPending) {
@@ -132,10 +202,55 @@ public class CarPlayWatchdog {
             }
         } else {
             cancelLoadingWatch();
+            cancelDiscoveryRestart();
             if (state == STATE_LOADING || state == STATE_STUCK) {
                 kickSent = false;
+                discoveryRestartSent = false;
                 setState(STATE_OFFLINE);
             }
+        }
+    }
+
+    private void refreshUsbAttachment(boolean allowArm) {
+        boolean attached = false;
+        try {
+            if (usbManager == null) {
+                usbManager = (UsbManager) context.getSystemService(Context.USB_SERVICE);
+            }
+            if (usbManager != null) {
+                HashMap<String, UsbDevice> devices = usbManager.getDeviceList();
+                if (devices != null) {
+                    for (UsbDevice device : devices.values()) {
+                        if (device != null && device.getVendorId() == APPLE_USB_VENDOR_ID) {
+                            attached = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to enumerate USB devices: " + e.getMessage());
+        }
+        boolean previousAttached = usbAppleAttached;
+        boolean previousWired = isUsbCarPlay();
+        usbAppleAttached = attached;
+        boolean nowWired = isUsbCarPlay();
+        if (previousAttached != attached || previousWired != nowWired) {
+            notifyModeChanged();
+        }
+        if (attached) {
+            disconnectedSuppressWatch = false;
+            if (allowArm && autoLaunchCarPlay && state == STATE_OFFLINE) {
+                startLoadingWatch();
+            }
+            return;
+        }
+        if (allowArm && !isLinkHandshaking() && (state == STATE_LOADING || state == STATE_STUCK)) {
+            cancelLoadingWatch();
+            cancelDiscoveryRestart();
+            kickSent = false;
+            discoveryRestartSent = false;
+            setState(STATE_OFFLINE);
         }
     }
 
@@ -144,15 +259,36 @@ public class CarPlayWatchdog {
         if (!ZLINK_ACTION.equals(action)) return;
         String status = intent.getStringExtra("status");
         if (status == null) return;
+        if ("DISCONNECT".equalsIgnoreCase(status) || "PHONE_DISCONNECT".equalsIgnoreCase(status)) {
+            disconnectedSuppressWatch = true;
+            updatePhoneMode("");
+            cancelLoadingWatch();
+            cancelDiscoveryRestart();
+            kickSent = false;
+            discoveryRestartSent = false;
+            linkPropTransitionSeen = false;
+            setState(STATE_OFFLINE);
+            return;
+        }
+        boolean freshLink = "CONNECTED".equalsIgnoreCase(status)
+                || "CONNECT".equalsIgnoreCase(status)
+                || "LOADING".equalsIgnoreCase(status);
+        if (freshLink) {
+            disconnectedSuppressWatch = false;
+        }
+        String mode = intent.getStringExtra("phoneMode");
+        if (mode != null) {
+            updatePhoneMode(mode);
+        }
         if ("CONNECTED".equalsIgnoreCase(status)) {
             cancelLoadingWatch();
+            cancelDiscoveryRestart();
             kickSent = false;
+            discoveryRestartSent = false;
+            linkPropTransitionSeen = false;
             setState(STATE_CONNECTED);
-        } else if ("DISCONNECT".equalsIgnoreCase(status)) {
-            cancelLoadingWatch();
-            kickSent = false;
-            setState(STATE_OFFLINE);
-            if (autoLaunchCarPlay && isBluetoothConnected()) {
+        } else if ("LOADING".equalsIgnoreCase(status) || "CONNECT".equalsIgnoreCase(status)) {
+            if (autoLaunchCarPlay && !disconnectedSuppressWatch && shouldArmWatch()) {
                 startLoadingWatch();
             }
         } else if ("PHONE_CALL_ON".equalsIgnoreCase(status) || "PHONE_CALL_OFF".equalsIgnoreCase(status)) {
@@ -160,14 +296,59 @@ public class CarPlayWatchdog {
         }
     }
 
-    private void pollLinkProperty() {
-        if (!autoLaunchCarPlay) return;
-        String linkState = getSystemProperty("rw.cp.link.state");
-        if ("1".equals(linkState)) {
-            if (state == STATE_OFFLINE) {
-                startLoadingWatch();
-            }
+    private void updatePhoneMode(String rawMode) {
+        String next = rawMode == null ? "" : rawMode.trim();
+        String current = phoneMode;
+        if (next.equals(current)) return;
+        boolean previousWired = isUsbCarPlay();
+        phoneMode = next;
+        boolean nowWired = isUsbCarPlay();
+        if (previousWired != nowWired) {
+            notifyModeChanged();
         }
+    }
+
+    private void notifyModeChanged() {
+        boolean wired = isUsbCarPlay();
+        if (wired == lastUsbCarPlay) return;
+        lastUsbCarPlay = wired;
+        Listener l = listener;
+        if (l != null) l.onCarPlayModeChanged();
+    }
+
+    private void pollLinkProperties() {
+        String type = getSystemProperty("zj.phonelink.type");
+        if (type != null && type.length() > 0 && !"none".equalsIgnoreCase(type)) {
+            updatePhoneMode(type);
+        } else if ("none".equalsIgnoreCase(type) && phoneMode.length() > 0) {
+            updatePhoneMode("");
+        }
+        String linkState = getSystemProperty("rw.cp.link.state").trim();
+        boolean transitioned = "1".equals(linkState) && !"1".equals(lastLinkProperty);
+        if (transitioned) linkPropTransitionSeen = true;
+        if (!"1".equals(linkState)) linkPropTransitionSeen = false;
+        lastLinkProperty = linkState;
+        if (!"1".equals(linkState)) return;
+        if (state != STATE_OFFLINE) return;
+        if (!autoLaunchCarPlay || disconnectedSuppressWatch) return;
+        if (!usbAppleAttached && !phoneModeActive() && !transitioned) return;
+        startLoadingWatch();
+    }
+
+    private boolean phoneModeActive() {
+        String mode = phoneMode;
+        if (mode == null || mode.length() == 0) return false;
+        return mode.startsWith("carplay")
+                || mode.startsWith("android_mirror")
+                || mode.startsWith("airplay_wired");
+    }
+
+    private boolean isLinkHandshaking() {
+        return usbAppleAttached || phoneModeActive() || linkPropTransitionSeen;
+    }
+
+    private boolean shouldArmWatch() {
+        return isLinkHandshaking();
     }
 
     private boolean isBluetoothConnected() {
@@ -177,9 +358,11 @@ public class CarPlayWatchdog {
 
     private void startLoadingWatch() {
         if (released) return;
+        if (!autoLaunchCarPlay || disconnectedSuppressWatch) return;
         if (state == STATE_CONNECTED) return;
         if (!loadingWatchPending) {
             loadingWatchPending = true;
+            mainHandler.removeCallbacks(stuckRunnable);
             mainHandler.postDelayed(stuckRunnable, STUCK_TIMEOUT_MS);
         }
         if (state != STATE_LOADING) {
@@ -192,6 +375,18 @@ public class CarPlayWatchdog {
         mainHandler.removeCallbacks(stuckRunnable);
     }
 
+    private void scheduleDiscoveryRestart() {
+        if (released || discoveryRetryPending || discoveryRestartSent) return;
+        if (!autoLaunchCarPlay) return;
+        discoveryRetryPending = true;
+        mainHandler.postDelayed(discoveryRunnable, DISCOVERY_RETRY_MS);
+    }
+
+    private void cancelDiscoveryRestart() {
+        discoveryRetryPending = false;
+        mainHandler.removeCallbacks(discoveryRunnable);
+    }
+
     private void setState(int newState) {
         if (state == newState) return;
         state = newState;
@@ -199,15 +394,16 @@ public class CarPlayWatchdog {
         if (l != null) l.onCarPlayStateChanged(newState);
     }
 
-    private void cleanRecoveryKick() {
+    /** L1: non-destructive service wake; never kills an active CarPlay session. */
+    private void level1WakeServices() {
         try {
-            Intent service = new Intent("zjinnova.android.intent.action.ZLINK_SERVICE");
+            Intent service = new Intent(ZLINK_SERVICE_ACTION);
             service.setPackage(ZLINK_PACKAGE);
             context.startService(service);
         } catch (Exception ignored) {
         }
         try {
-            Intent daemon = new Intent("zjinnova.android.intent.action.START_DAEMON_SERVICE");
+            Intent daemon = new Intent(ZLINK_DAEMON_ACTION);
             daemon.setPackage(ZLINK_PACKAGE);
             context.sendBroadcast(daemon);
         } catch (Exception ignored) {
@@ -216,34 +412,38 @@ public class CarPlayWatchdog {
 
     // ---------------------------------------------------------------- recovery
 
+    /** L3: explicit user-confirmed CarPlay restart (no am force-stop; preserves warm restart semantics). */
     public void restartCarPlay() {
         if (released) return;
         notifyStatus("Restarting CarPlay");
         new Thread(new Runnable() {
             @Override
             public void run() {
-                boolean ok = runRootOrSh("am force-stop " + ZLINK_PACKAGE
-                        + "; setprop ctl.restart z-link; setprop ctl.restart z-mdnsd");
+                boolean ok = runRootOrSh("setprop ctl.restart z-link; setprop ctl.restart z-mdnsd");
                 sleepQuietly(1200L);
                 if (!ok) {
                     postStatus("CarPlay restart failed (root unavailable)");
                     return;
                 }
-                boolean started = runRootOrSh("am start -n " + ZLINK_PACKAGE + "/" + ZLINK_MAIN);
-                if (!started) {
-                    started = launchZlinkFromApp();
+                boolean launched = runRootOrSh("am start -n " + ZLINK_PACKAGE + "/" + ZLINK_MAIN);
+                if (!launched) {
+                    launched = launchZlinkFromApp();
                 }
-                if (started) {
+                if (launched) {
                     postStatus("CarPlay restarted");
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
+                            if (released) return;
                             kickSent = false;
-                            if (isBluetoothConnected()) {
+                            discoveryRestartSent = false;
+                            if (autoLaunchCarPlay && !disconnectedSuppressWatch
+                                    && (isBluetoothConnected() || isLinkHandshaking())) {
                                 cancelLoadingWatch();
                                 startLoadingWatch();
                             } else {
                                 cancelLoadingWatch();
+                                cancelDiscoveryRestart();
                                 setState(STATE_OFFLINE);
                             }
                         }
@@ -461,9 +661,14 @@ public class CarPlayWatchdog {
         if (released) return;
         released = true;
         cancelLoadingWatch();
+        cancelDiscoveryRestart();
         mainHandler.removeCallbacksAndMessages(null);
         try {
             context.unregisterReceiver(zlinkReceiver);
+        } catch (Exception ignored) {
+        }
+        try {
+            context.unregisterReceiver(usbReceiver);
         } catch (Exception ignored) {
         }
     }

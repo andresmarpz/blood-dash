@@ -189,6 +189,11 @@ test "confirm_dialog copy, tones, hidden None state, and cancel/confirm/scrim ac
     assert confirm_button_label(ConfirmKind.ForgetDevice) == "Forget"
     assert confirm_button_tone(ConfirmKind.ForgetDevice) == graphite.CompactTone.Danger
 
+    assert confirm_title(ConfirmKind.ResetTrip, "") == "Reset trip stats?"
+    assert confirm_body(ConfirmKind.ResetTrip) == "Distance, time, and average speed will return to zero."
+    assert confirm_button_label(ConfirmKind.ResetTrip) == "Reset"
+    assert confirm_button_tone(ConfirmKind.ResetTrip) == graphite.CompactTone.Danger
+
     let state = OTestState { confirm_kind: ConfirmKind.None }
     let scene = ui.Scene.open<OTestMsg>(256u64, 1024.0, 600.0)
     let sh = ui.FakeShell {}

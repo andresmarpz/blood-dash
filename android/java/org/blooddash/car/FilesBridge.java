@@ -189,8 +189,10 @@ public class FilesBridge {
         String mime = mimeTypeFor(f.getName());
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(Uri.fromFile(f), mime);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Uri uri = FilesProvider.uriFor(f);
+            intent.setDataAndType(uri, mime);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             context.startActivity(intent);
         } catch (ActivityNotFoundException e) {
             notifyStatus("No app can open " + f.getName());

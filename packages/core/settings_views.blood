@@ -388,10 +388,10 @@ priv fn draw_connections_overview<Msg: std.Clone>(
             mut v,
             "bt_name_pin",
             "Bluetooth name and PIN",
-            "",
+            "${props.bt_name} · PIN ${props.bt_pin}",
             props.bt_name,
             false,
-            cb.on_open_pairing.clone(),
+            cb.on_edit_bt_name.clone(),
         )
     }
 }

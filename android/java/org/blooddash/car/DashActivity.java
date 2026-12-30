@@ -17,6 +17,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.media.AudioManager;
 import android.opengl.GLSurfaceView;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -65,6 +66,7 @@ public class DashActivity extends Activity {
     private static final int TOUCH_MOVE = 1;
     private static final int TOUCH_UP = 2;
     private static final int REQ_STORAGE_PERM = 1001;
+    private static final int REQ_LOCATION_PERM = 1002;
     private static final long STATUS_TOAST_MS = 3000L;
 
     private static final String[] NEWPIPE_PACKAGES = {
@@ -122,7 +124,9 @@ public class DashActivity extends Activity {
     private final Calendar calendar = Calendar.getInstance();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private long lastFrameNs = 0;
-    private boolean surfaceReady = false;
+    private volatile boolean surfaceReady = false;
+    private volatile boolean destroyed = false;
+    private boolean swallowTouchSequence = false;
 
     private BluetoothBridge bluetoothBridge;
     private CarPlayWatchdog carPlayWatchdog;
@@ -149,6 +153,8 @@ public class DashActivity extends Activity {
     private int lastCallMuted = -1;
     private int lastTrackElapsed = -1;
     private int lastTrackDuration = -1;
+    private boolean startupLocationRequested = false;
+    private boolean reverseCameraActive = false;
 
     private final Runnable clearToastRunnable = new Runnable() {
         @Override
@@ -223,12 +229,18 @@ public class DashActivity extends Activity {
 
     private native void nativeSetGps(int gpsState, float speedKmh, float tripKm, int tripMin, int avgKmh);
 
+    private native void nativeSetGpsExtra(
+            int latE5, int lonE5, int headingDeg,
+            int altitudeM, int sats, long utcSec);
+
     private native void nativeSetSettings(int[] values);
 
     private native void nativeSetState(
             int btState, int carplayState, int isPlaying,
             int pairedCount, int activePairedIdx,
             String btDevice, String trackTitle, String trackArtist, String toast);
+
+    private native void nativeSetCarPlayMode(int wireless);
 
     private native void nativeSetString(int slot, String value);
 
@@ -248,10 +260,24 @@ public class DashActivity extends Activity {
 
     private native int nativeFilesIsHostSelected(int hostIdx);
 
+    private native int nativeWakeScreen();
+
+    private native void nativeSetScreenOff(boolean off);
+
+    private native void nativeSetBrightness(int pct);
+
+    private native void nativeSetReverseActive(boolean active);
+
+    private native int nativeNavBack();
+
+    private native int nativeOnHomeResume();
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
         hideSystemUI();
         getWindow().getDecorView().setOnSystemUiVisibilityChangeListener(
                 new View.OnSystemUiVisibilityChangeListener() {
@@ -294,8 +320,15 @@ public class DashActivity extends Activity {
                     nativeSetSettings(hardwareControl.snapshotSettings());
                 }
                 surfaceReady = true;
-                pushClock();
-                pushState();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed || !surfaceReady) return;
+                        pushClock();
+                        pushState();
+                        pushGpsState();
+                    }
+                });
             }
 
             @Override
@@ -319,8 +352,28 @@ public class DashActivity extends Activity {
         glView.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
+                int action = event.getActionMasked();
+                if (hardwareControl != null && hardwareControl.isScreenOff()) {
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        swallowTouchSequence = true;
+                        hardwareControl.setScreenOff(false);
+                        nativeSetScreenOff(false);
+                        if (glView != null) {
+                            glView.requestRender();
+                        }
+                    } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        swallowTouchSequence = false;
+                    }
+                    return true;
+                }
+                if (swallowTouchSequence) {
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        swallowTouchSequence = false;
+                    }
+                    return true;
+                }
                 int kind;
-                switch (event.getActionMasked()) {
+                switch (action) {
                     case MotionEvent.ACTION_DOWN:
                         kind = TOUCH_DOWN;
                         break;
@@ -397,6 +450,11 @@ public class DashActivity extends Activity {
             }
 
             @Override
+            public void onCarPlayModeChanged() {
+                pushState();
+            }
+
+            @Override
             public void onStatusMessage(String message) {
                 showStatusToast(message);
             }
@@ -436,6 +494,40 @@ public class DashActivity extends Activity {
             public void onStatusMessage(String message) {
                 showStatusToast(message);
             }
+            @Override
+            public void onWakeRequested() {
+                wakeScreenFromHardware();
+            }
+            @Override
+            public void onReverseStateChanged(boolean active) {
+                reverseCameraActive = active;
+                nativeSetReverseActive(active);
+                if (active) {
+                    mainHandler.removeCallbacks(clearToastRunnable);
+                    statusToast = "";
+                }
+                if (glView != null) {
+                    glView.requestRender();
+                }
+            }
+            @Override
+            public void onVolumeChanged(int pct, boolean muted) {
+                showVolumeHud(pct, muted);
+            }
+            @Override
+            public void onScreenOffChanged(boolean off) {
+                nativeSetScreenOff(off);
+                if (glView != null) {
+                    glView.requestRender();
+                }
+            }
+            @Override
+            public void onBrightnessChanged(int pct) {
+                nativeSetBrightness(pct);
+                if (glView != null) {
+                    glView.requestRender();
+                }
+            }
         });
 
         bluetoothBridge.start();
@@ -445,14 +537,7 @@ public class DashActivity extends Activity {
         gpsMonitor.setListener(new GpsMonitor.Listener() {
             @Override
             public void onGpsUpdated() {
-                if (surfaceReady && gpsMonitor != null) {
-                    int st = gpsMonitor.getState();
-                    if (st == GpsMonitor.STATE_DRIVING || st == GpsMonitor.STATE_PARKED) {
-                        nativeSetGps(st, gpsMonitor.getSpeedKmh(), gpsMonitor.getTripKm(),
-                                gpsMonitor.getTripMinutes(), gpsMonitor.getAvgSpeedKmh());
-                        if (glView != null) glView.requestRender();
-                    }
-                }
+                pushGpsState();
             }
         });
         gpsMonitor.start();
@@ -503,7 +588,31 @@ public class DashActivity extends Activity {
         filesBridge.start();
     }
 
+    private void pushGpsState() {
+        if (!surfaceReady || gpsMonitor == null) return;
+        int st = gpsMonitor.getState();
+        float speed = st >= GpsMonitor.STATE_ACQUIRING ? 0f : gpsMonitor.getSpeedKmh();
+        nativeSetGps(st, speed, gpsMonitor.getTripKm(),
+                gpsMonitor.getTripMinutes(), gpsMonitor.getAvgSpeedKmh());
+        nativeSetGpsExtra(gpsMonitor.getLatE5(), gpsMonitor.getLonE5(),
+                gpsMonitor.getHeadingDeg(), gpsMonitor.getAltitudeM(),
+                gpsMonitor.getSatellites(), gpsMonitor.getUtcEpochSec());
+        if (glView != null) glView.requestRender();
+    }
+
+    private boolean hasFineLocationPermission() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestFineLocationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        if (hasFineLocationPermission()) return;
+        requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, REQ_LOCATION_PERM);
+    }
+
     private void showVolumeHud(int pct, boolean muted) {
+        if (reverseCameraActive) return;
         if (surfaceReady) {
             nativeShowVolumeHud(pct, muted ? 1 : 0);
         }
@@ -512,8 +621,24 @@ public class DashActivity extends Activity {
         }
     }
 
+    private void wakeScreenFromHardware() {
+        if (hardwareControl != null && hardwareControl.isScreenOff()) {
+            hardwareControl.setScreenOff(false);
+            nativeSetScreenOff(false);
+        }
+        nativeWakeScreen();
+        drainActions();
+        if (glView != null) {
+            glView.requestRender();
+        }
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (hardwareControl != null && hardwareControl.isScreenOff()) {
+            wakeScreenFromHardware();
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
             if (hardwareControl != null) {
                 int pct = hardwareControl.adjustVolumeByStep(1);
@@ -539,6 +664,37 @@ public class DashActivity extends Activity {
     }
 
     @Override
+    public void onBackPressed() {
+        if (hardwareControl != null && hardwareControl.isScreenOff()) {
+            hardwareControl.setScreenOff(false);
+            nativeSetScreenOff(false);
+            if (glView != null) {
+                glView.requestRender();
+            }
+            return;
+        }
+        nativeNavBack();
+        drainActions();
+        if (glView != null) {
+            glView.requestRender();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (hardwareControl != null && hardwareControl.isScreenOff()) {
+            hardwareControl.setScreenOff(false);
+        }
+        nativeOnHomeResume();
+        drainActions();
+        if (glView != null) {
+            glView.requestRender();
+        }
+    }
+
+    @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP
                 || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
@@ -549,6 +705,7 @@ public class DashActivity extends Activity {
     }
 
     private void showStatusToast(String message) {
+        if (reverseCameraActive) return;
         mainHandler.removeCallbacks(clearToastRunnable);
         statusToast = message == null ? "" : message;
         pushState();
@@ -568,7 +725,7 @@ public class DashActivity extends Activity {
             String bridgeToast = bluetoothBridge.getStatusToast();
             if (bridgeToast != null && !bridgeToast.equals(lastBridgeToast)) {
                 lastBridgeToast = bridgeToast;
-                if (bridgeToast.length() > 0) {
+                if (bridgeToast.length() > 0 && !reverseCameraActive) {
                     statusToast = bridgeToast;
                     mainHandler.removeCallbacks(clearToastRunnable);
                     mainHandler.postDelayed(clearToastRunnable, STATUS_TOAST_MS);
@@ -613,9 +770,12 @@ public class DashActivity extends Activity {
                     wifiBridge.getSavedMask(),
                     wifiBridge.getConnectedIdx());
         }
+        String effectiveToast = reverseCameraActive ? "" : statusToast;
         nativeSetState(btState, carplayState, isPlaying ? 1 : 0,
                 pairedCount, activePairedIdx,
-                btDevice, trackTitle, trackArtist, statusToast);
+                btDevice, trackTitle, trackArtist, effectiveToast);
+        boolean wirelessCarPlay = carPlayWatchdog != null && !carPlayWatchdog.isUsbCarPlay();
+        nativeSetCarPlayMode(wirelessCarPlay ? 1 : 0);
         if (glView != null) {
             glView.requestRender();
         }
@@ -683,6 +843,14 @@ public class DashActivity extends Activity {
         glView.onResume();
         mainHandler.removeCallbacks(clockTicker);
         mainHandler.post(clockTicker);
+        if (gpsMonitor != null && gpsMonitor.hasLocationPermission()) {
+            gpsMonitor.start();
+        }
+        if (!startupLocationRequested && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                && !hasFineLocationPermission()) {
+            startupLocationRequested = true;
+            requestFineLocationPermission();
+        }
     }
 
     @Override
@@ -695,6 +863,8 @@ public class DashActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
+        surfaceReady = false;
         mainHandler.removeCallbacks(clockTicker);
         mainHandler.removeCallbacks(clearToastRunnable);
         if (bluetoothBridge != null) bluetoothBridge.release();
@@ -832,7 +1002,11 @@ public class DashActivity extends Activity {
             } else if (code == 7101) {
                 if (wifiBridge != null) wifiBridge.setWifiEnabled(true);
             } else if (code == 7102) {
-                if (wifiBridge != null) wifiBridge.triggerScan();
+                if (!hasFineLocationPermission() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    requestFineLocationPermission();
+                } else if (wifiBridge != null) {
+                    wifiBridge.triggerScan();
+                }
             } else if (code >= 7110 && code <= 7113) {
                 if (wifiBridge != null) wifiBridge.connectNetwork(code - 7110);
             } else if (code >= 7200 && code <= 7205) {
@@ -863,6 +1037,24 @@ public class DashActivity extends Activity {
                 launchFirstAvailable(CLOCK_PACKAGES, AlarmClock.ACTION_SHOW_ALARMS, "Clock");
             } else if (code == 7407) {
                 launchFirstAvailable(TERMINAL_PACKAGES, null, "Terminal");
+            } else if (code == 7501) {
+                if (gpsMonitor != null) gpsMonitor.resetTrip();
+            } else if (code == 7502) {
+                if (gpsMonitor != null && !gpsMonitor.hasLocationPermission()) {
+                    requestFineLocationPermission();
+                } else if (gpsMonitor != null) {
+                    if (hasFineLocationPermission() && !gpsMonitor.isGpsProviderEnabled()) {
+                        showStatusToast("Enable Location in Android settings");
+                        try {
+                            Intent locationIntent = new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS);
+                            locationIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(locationIntent);
+                        } catch (Exception e) {
+                            Log.w(TAG, "Unable to open Location settings: " + e.getMessage());
+                        }
+                    }
+                    gpsMonitor.start();
+                }
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to handle action " + code, e);
@@ -880,27 +1072,39 @@ public class DashActivity extends Activity {
             return;
         }
         pendingFilesRootId = rootId;
-        requestPermissions(new String[]{
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE
-        }, REQ_STORAGE_PERM);
+        boolean needLocation = !hasFineLocationPermission()
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M;
+        if (needLocation) {
+            requestPermissions(new String[]{
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, REQ_STORAGE_PERM);
+        } else {
+            requestPermissions(new String[]{
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, REQ_STORAGE_PERM);
+        }
         filesBridge.openRoot(rootId);
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != REQ_STORAGE_PERM) return;
-        boolean granted = grantResults != null && grantResults.length > 0;
-        if (granted) {
-            for (int res : grantResults) {
-                if (res != PackageManager.PERMISSION_GRANTED) {
-                    granted = false;
-                    break;
-                }
-            }
+        boolean locationGranted = hasFineLocationPermission()
+                || permissionGranted(permissions, grantResults, Manifest.permission.ACCESS_FINE_LOCATION);
+        if (locationGranted) {
+            if (gpsMonitor != null) gpsMonitor.start();
+            if (wifiBridge != null) wifiBridge.triggerScan();
+        } else if (requestCode == REQ_LOCATION_PERM) {
+            showStatusToast("Location permission denied");
+            return;
         }
-        if (!granted) {
+        if (requestCode != REQ_STORAGE_PERM) return;
+        boolean storageGranted = permissionGranted(permissions, grantResults,
+                Manifest.permission.READ_EXTERNAL_STORAGE);
+        if (!storageGranted) {
             showStatusToast("Storage permission denied");
         }
         int rootId = pendingFilesRootId >= 0 ? pendingFilesRootId : FilesBridge.ROOT_INTERNAL;
@@ -908,6 +1112,16 @@ public class DashActivity extends Activity {
         if (filesBridge != null) {
             filesBridge.openRoot(rootId);
         }
+    }
+
+    private boolean permissionGranted(String[] permissions, int[] grantResults, String permission) {
+        if (permissions == null || grantResults == null) return false;
+        for (int i = 0; i < permissions.length && i < grantResults.length; i++) {
+            if (permission.equals(permissions[i])) {
+                return grantResults[i] == PackageManager.PERMISSION_GRANTED;
+            }
+        }
+        return false;
     }
 
     private void launchComponent(String pkg, String cls, String label) {

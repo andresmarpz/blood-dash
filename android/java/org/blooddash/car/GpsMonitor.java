@@ -3,6 +3,7 @@ package org.blooddash.car;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -43,6 +44,7 @@ public class GpsMonitor {
     private Listener listener;
 
     private boolean started = false;
+    private boolean listening = false;
     private boolean released = false;
 
     private int state = STATE_GPS_OFF;
@@ -51,6 +53,33 @@ public class GpsMonitor {
     private long tripStartElapsedMs = -1L;
     private long lastFixElapsedMs = -1L;
     private Location lastLocation = null;
+
+    private volatile double latitude = 0.0;
+    private volatile double longitude = 0.0;
+    private volatile float bearingDeg = -1f;
+    private volatile int altitudeM = 0;
+    private volatile int satelliteCount = 0;
+    private volatile long utcEpochSec = 0L;
+
+    private final GnssStatus.Callback gnssCallback = new GnssStatus.Callback() {
+        @Override
+        public void onSatelliteStatusChanged(GnssStatus status) {
+            if (status == null || released) return;
+            int total = status.getSatelliteCount();
+            int used = 0;
+            for (int i = 0; i < total; i++) {
+                try {
+                    if (status.usedInFix(i)) used++;
+                } catch (Throwable ignored) {
+                }
+            }
+            int next = used > 0 ? used : total;
+            if (next != satelliteCount) {
+                satelliteCount = next;
+                notifyUpdated();
+            }
+        }
+    };
 
     private final Runnable watchdogRunnable = new Runnable() {
         @Override
@@ -105,8 +134,12 @@ public class GpsMonitor {
         this.listener = listener;
     }
 
+    public boolean hasLocationPermission() {
+        return hasFineLocationPermission();
+    }
+
     public void start() {
-        if (started || released) return;
+        if (released) return;
         started = true;
 
         if (!hasFineLocationPermission()) {
@@ -116,11 +149,32 @@ public class GpsMonitor {
             return;
         }
 
-        locationManager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+        if (locationManager == null) {
+            locationManager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+        }
         if (locationManager == null) {
             state = STATE_GPS_OFF;
             speedKmh = 0f;
             notifyUpdated();
+            return;
+        }
+
+        if (listening) {
+            boolean providerEnabled = false;
+            try {
+                providerEnabled = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER);
+            } catch (Exception e) {
+                Log.w(TAG, "Unable to query GPS provider state: " + e.getMessage());
+            }
+            if (!providerEnabled && state != STATE_GPS_OFF) {
+                state = STATE_GPS_OFF;
+                speedKmh = 0f;
+                notifyUpdated();
+            } else if (providerEnabled && state == STATE_GPS_OFF) {
+                state = STATE_ACQUIRING;
+                speedKmh = 0f;
+                notifyUpdated();
+            }
             return;
         }
 
@@ -141,6 +195,12 @@ public class GpsMonitor {
                     locationListener,
                     Looper.getMainLooper()
             );
+            listening = true;
+            try {
+                locationManager.registerGnssStatusCallback(gnssCallback, mainHandler);
+            } catch (Exception e) {
+                Log.w(TAG, "Unable to register GNSS status callback: " + e.getMessage());
+            }
         } catch (SecurityException e) {
             state = STATE_GPS_OFF;
             Log.w(TAG, "GPS permission denied: " + e.getMessage());
@@ -194,6 +254,20 @@ public class GpsMonitor {
             }
         }
 
+        latitude = location.getLatitude();
+        longitude = location.getLongitude();
+        bearingDeg = location.hasBearing() ? location.getBearing() : -1f;
+        if (bearingDeg >= 360f) {
+            bearingDeg = bearingDeg % 360f;
+        }
+        altitudeM = location.hasAltitude() ? (int) Math.round(location.getAltitude()) : 0;
+        Bundle extras = location.getExtras();
+        int extraSatellites = extras != null ? extras.getInt("satellites", 0) : 0;
+        if (extraSatellites > 0) {
+            satelliteCount = extraSatellites;
+        }
+        utcEpochSec = location.getTime() / 1000L;
+
         lastLocation = location;
         notifyUpdated();
     }
@@ -208,10 +282,15 @@ public class GpsMonitor {
     public void release() {
         released = true;
         started = false;
+        listening = false;
         mainHandler.removeCallbacks(watchdogRunnable);
         if (locationManager != null) {
             try {
                 locationManager.removeUpdates(locationListener);
+            } catch (Exception ignored) {
+            }
+            try {
+                locationManager.unregisterGnssStatusCallback(gnssCallback);
             } catch (Exception ignored) {
             }
             locationManager = null;
@@ -245,6 +324,45 @@ public class GpsMonitor {
         }
         float hours = elapsedMs / 3600000.0f;
         return Math.round(tripKm / hours);
+    }
+
+    public int getLatE5() {
+        return (int) Math.round(latitude * 100000.0);
+    }
+
+    public int getLonE5() {
+        return (int) Math.round(longitude * 100000.0);
+    }
+
+    public int getHeadingDeg() {
+        if (bearingDeg < 0f || Float.isNaN(bearingDeg)) return -1;
+        int heading = Math.round(bearingDeg);
+        if (heading >= 360) heading = heading % 360;
+        return heading;
+    }
+
+    public int getAltitudeM() {
+        return altitudeM;
+    }
+
+    public int getSatellites() {
+        return satelliteCount;
+    }
+
+    public long getUtcEpochSec() {
+        return utcEpochSec;
+    }
+
+    public boolean isGpsProviderEnabled() {
+        try {
+            if (locationManager == null) {
+                locationManager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+            }
+            return locationManager != null
+                    && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private long tripReferenceElapsedMs() {

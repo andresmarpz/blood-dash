@@ -1538,6 +1538,78 @@ Java_org_blooddash_car_DashActivity_nativePopAction(JNIEnv* env, jobject thiz) {
     return (jint)code;
 }
 
+JNIEXPORT jint JNICALL
+Java_org_blooddash_car_DashActivity_nativeWakeScreen(JNIEnv* env, jobject thiz) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || !g_handle) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    u32 woke = w2c_blood__dash_dash_wake_screen(&g_inst, g_handle);
+    pthread_mutex_unlock(&g_lock);
+    return (jint)woke;
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetScreenOff(
+        JNIEnv* env, jobject thiz, jboolean off) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_screen_off(&g_inst, g_handle, off ? 1u : 0u);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetBrightness(
+        JNIEnv* env, jobject thiz, jint pct) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_brightness(&g_inst, g_handle, (u32)pct);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetReverseActive(
+        JNIEnv* env, jobject thiz, jboolean active) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_reverse_active(&g_inst, g_handle, active ? 1u : 0u);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT jint JNICALL
+Java_org_blooddash_car_DashActivity_nativeNavBack(JNIEnv* env, jobject thiz) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || !g_handle) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    u32 handled = w2c_blood__dash_dash_nav_back(&g_inst, g_handle);
+    pthread_mutex_unlock(&g_lock);
+    return (jint)handled;
+}
+
+JNIEXPORT jint JNICALL
+Java_org_blooddash_car_DashActivity_nativeOnHomeResume(JNIEnv* env, jobject thiz) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || !g_handle) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    u32 changed = w2c_blood__dash_dash_on_home_resume(&g_inst, g_handle);
+    pthread_mutex_unlock(&g_lock);
+    return (jint)changed;
+}
+
 JNIEXPORT void JNICALL
 Java_org_blooddash_car_DashActivity_nativeSetSettings(
         JNIEnv* env, jobject thiz, jintArray values) {
@@ -1577,6 +1649,21 @@ Java_org_blooddash_car_DashActivity_nativeSetGps(
 }
 
 JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetGpsExtra(
+        JNIEnv* env, jobject thiz,
+        jint latE5, jint lonE5, jint headingDeg,
+        jint altitudeM, jint sats, jlong utcSec) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_gps_extra(&g_inst, g_handle,
+            (u32)latE5, (u32)lonE5, (u32)headingDeg,
+            (u32)altitudeM, (u32)sats, (u64)utcSec);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
 Java_org_blooddash_car_DashActivity_nativeSetClock(
         JNIEnv* env, jobject thiz, jint hour, jint minute, jint weekday, jint month, jint day) {
     (void)env; (void)thiz;
@@ -1608,6 +1695,17 @@ Java_org_blooddash_car_DashActivity_nativeSetState(
         &g_inst, g_handle,
         (u32)btState, (u32)carplayState, (u32)isPlaying,
         (u32)pairedCount, (u32)activePairedIdx);
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetCarPlayMode(
+        JNIEnv* env, jobject thiz, jint wireless) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_carplay_mode(&g_inst, g_handle, (u32)wireless);
+    }
     pthread_mutex_unlock(&g_lock);
 }
 

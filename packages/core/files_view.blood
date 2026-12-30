@@ -78,6 +78,15 @@ pub enum FilesModal {
     DeleteConfirm
 }
 
+@derive(Copy, Eq, Hash, Show)
+pub enum FilesKindFilter {
+    All
+    Folders
+    Audio
+    Video
+    Images
+}
+
 pub struct FileEntry {
     pub name: str
     pub meta: str
@@ -92,6 +101,7 @@ pub struct FilesModel {
     pub free_space: str
     pub select_mode: bool
     pub sort_asc: bool
+    pub kind_filter: FilesKindFilter = FilesKindFilter.All
     pub modal: FilesModal
     pub copy_target: StorageRoot
     pub host_backed: bool = false
@@ -335,6 +345,7 @@ pub fn FilesModel.demo() -> FilesModel {
         free_space: storage_root_free_space(.Internal)
         select_mode: false
         sort_asc: true
+        kind_filter: FilesKindFilter.All
         modal: .None
         copy_target: .UsbDrive
         entries: demo_entries_for(.Internal)
@@ -346,6 +357,7 @@ pub fn FilesModel.switch_root(mut m: FilesModel, root: StorageRoot) {
     m.subpath = storage_root_subpath(root)
     m.free_space = storage_root_free_space(root)
     m.select_mode = false
+    m.kind_filter = .All
     m.modal = .None
     m.copy_target = match root {
         .UsbDrive => .Internal
@@ -406,6 +418,37 @@ pub fn FilesModel.toggle_sort(mut m: FilesModel) {
     m.entries = sort_entries(m.entries, m.sort_asc)
 }
 
+pub fn files_kind_filter_label(filter: FilesKindFilter) -> str {
+    match filter {
+        .All => "All"
+        .Folders => "Folders"
+        .Audio => "Audio"
+        .Video => "Video"
+        .Images => "Images"
+    }
+}
+
+pub fn file_kind_matches_filter(kind: FileKind, filter: FilesKindFilter) -> bool {
+    match filter {
+        .All => true
+        .Folders => kind == .Folder
+        .Audio => kind == .Audio
+        .Video => kind == .Video
+        .Images => kind == .Image
+    }
+}
+
+pub fn FilesModel.cycle_kind_filter(mut m: FilesModel) -> str {
+    m.kind_filter = match m.kind_filter {
+        .All => .Folders
+        .Folders => .Audio
+        .Audio => .Video
+        .Video => .Images
+        .Images => .All
+    }
+    files_kind_filter_label(m.kind_filter)
+}
+
 pub fn FilesModel.open_copy_modal(mut m: FilesModel) {
     if FilesModel.selected_count(m) > 0 {
         m.modal = .CopyDest
@@ -430,6 +473,9 @@ pub fn FilesModel.begin_host(
     free_space: str,
 ) {
     m.host_backed = true
+    if m.root != root {
+        m.kind_filter = FilesKindFilter.All
+    }
     m.root = root
     m.usb_mounted = usb_mounted
     m.subpath = subpath.clone()
@@ -705,7 +751,12 @@ priv fn draw_files_header<Msg: std.Clone + std.Storable>(
                 )
             } else {
                 header_icon_btn(mut v, "search", actions.on_search.clone()) { mut v =>
-                    draw_files_search_icon(mut v, "ic", graphite.c_ink())
+                    let filter_color = if model.kind_filter == FilesKindFilter.All {
+                        graphite.c_ink()
+                    } else {
+                        graphite.c_active()
+                    }
+                    draw_files_search_icon(mut v, "ic", filter_color)
                 }
                 header_icon_btn(mut v, "sort", actions.on_toggle_sort.clone()) { mut v =>
                     draw_sort_icon(mut v, "ic", model.sort_asc, graphite.c_ink())
@@ -1002,6 +1053,14 @@ pub fn draw_files_view<Msg: std.Clone + std.Storable>(
 
     let list_g = v.open_scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 10.0 })
     let total: i32 = model.entries.len().to_i32()
+    let visible: i32 = 0
+    let count_ix: i32 = 0
+    while count_ix < total {
+        if file_kind_matches_filter(model.entries[count_ix.to_u64()].kind, model.kind_filter) {
+            visible = visible + 1
+        }
+        count_ix = count_ix + 1
+    }
     if model.root == .UsbDrive && !model.usb_mounted {
         let emp_g = v.open_col(
             "usb_empty",
@@ -1011,38 +1070,42 @@ pub fn draw_files_view<Msg: std.Clone + std.Storable>(
         v.text("title", "No USB drive mounted", name_st)
         v.text("sub", "Insert a FAT32 or exFAT drive to browse files", meta_st)
         v.end(move emp_g)
-    } else if total == 0 {
+    } else if visible == 0 {
         let emp_g = v.open_row(
             "empty",
             ui.Box { w: .Fill, h: .Fixed { pt: 120.0 }, align: .Center, justify: .Center },
         )
-        v.text("lbl", "No files here", meta_st)
+        v.text("lbl", if total == 0 { "No files here" } else { "No matching files" }, meta_st)
         v.end(move emp_g)
     } else {
+        let row_ix: u64 = 0u64
         let i: i32 = 0
         while i < total {
             let idx = i.to_u64()
             let entry = model.entries[idx]
-            let row_st = if entry.selected { row_selected_st } else { row_normal_st }
-            let click_msg = on_row_click(idx)
-            let row_g = v.open_row_ix(
-                idx,
-                ui.Box {
-                    w: .Fill
-                    h: .Fixed { pt: FILES_ROW_H }
-                    gap: 14.0
-                    align: .Center
-                    style: row_st
-                },
-            )
-            v.on_click(click_msg.clone())
-            if model.select_mode {
-                draw_row_checkbox(mut v, "chk", entry.selected)
+            if file_kind_matches_filter(entry.kind, model.kind_filter) {
+                let row_st = if entry.selected { row_selected_st } else { row_normal_st }
+                let click_msg = on_row_click(idx)
+                let row_g = v.open_row_ix(
+                    row_ix,
+                    ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: FILES_ROW_H }
+                        gap: 14.0
+                        align: .Center
+                        style: row_st
+                    },
+                )
+                v.on_click(click_msg.clone())
+                if model.select_mode {
+                    draw_row_checkbox(mut v, "chk", entry.selected)
+                }
+                draw_file_kind_icon(mut v, "ic", entry.kind, 22.0)
+                v.text_box("name", entry.name, .Fill, .Hug, name_st)
+                v.text("meta", entry.meta, meta_st)
+                v.end(move row_g)
+                row_ix = row_ix + 1u64
             }
-            draw_file_kind_icon(mut v, "ic", entry.kind, 22.0)
-            v.text_box("name", entry.name, .Fill, .Hug, name_st)
-            v.text("meta", entry.meta, meta_st)
-            v.end(move row_g)
             i = i + 1
         }
     }

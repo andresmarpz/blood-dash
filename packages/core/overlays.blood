@@ -173,6 +173,7 @@ pub enum ConfirmKind {
     RestartCarPlay
     RestartBluetooth
     ForgetDevice
+    ResetTrip
 }
 
 pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
@@ -183,6 +184,7 @@ pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
         ConfirmKind.RestartCarPlay => "Restart CarPlay?"
         ConfirmKind.RestartBluetooth => "Restart Bluetooth?"
         ConfirmKind.ForgetDevice => "Forget ${subject}?"
+        ConfirmKind.ResetTrip => "Reset trip stats?"
     }
 }
 
@@ -194,6 +196,7 @@ pub fn confirm_body(kind: ConfirmKind) -> str {
         ConfirmKind.RestartCarPlay => "Resets ZLink and the wireless projection bridge (~2s)."
         ConfirmKind.RestartBluetooth => "Resets the XR829 Bluetooth stack and reconnects (~2s)."
         ConfirmKind.ForgetDevice => "You will need to pair this phone again to use calls and audio."
+        ConfirmKind.ResetTrip => "Distance, time, and average speed will return to zero."
     }
 }
 
@@ -205,12 +208,13 @@ pub fn confirm_button_label(kind: ConfirmKind) -> str {
         ConfirmKind.RestartCarPlay => "Restart"
         ConfirmKind.RestartBluetooth => "Restart"
         ConfirmKind.ForgetDevice => "Forget"
+        ConfirmKind.ResetTrip => "Reset"
     }
 }
 
 pub fn confirm_button_tone(kind: ConfirmKind) -> graphite.CompactTone {
     match kind {
-        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice => graphite.CompactTone.Danger
+        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip => graphite.CompactTone.Danger
         _ => graphite.CompactTone.Primary
     }
 }
@@ -943,4 +947,52 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     v.end(move band)
 
     overlay_scrim_band(mut v, "scrim_bottom", cb.on_close.clone())
+}
+
+// ---------- 6. Safe Screen-Off Wake Shield ----------
+
+/// Highest-precedence full-screen wake shield for Screen off. Tapping anywhere wakes the panel
+/// and consumes the tap so underlying controls are never triggered accidentally.
+pub fn wake_shield_overlay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    clock: str,
+    on_wake: Msg,
+) {
+    if !visible {
+        return
+    }
+
+    let shield_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0x00u8, 0x00u8, 0x00u8, 1.0))
+        overlay: true
+        blocks_input: true
+    })
+    let clock_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(0x38u8, 0x38u8, 0x38u8, 1.0))
+        font: graphite.font_display()
+        text_trim: ui.TextTrim.Cap
+    })
+    let hint_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(0x28u8, 0x28u8, 0x28u8, 1.0))
+        font: graphite.font_body()
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let root = v.open_col(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fill
+            gap: 10.0
+            align: .Center
+            justify: .Center
+            style: shield_st
+        },
+    )
+    defer v.end(move root)
+    v.on_click(on_wake.clone())
+    v.text("clock", clock, clock_st)
+    v.text("hint", "Tap anywhere to wake", hint_st)
 }

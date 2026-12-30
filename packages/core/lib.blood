@@ -21,8 +21,16 @@ pub struct DashRuntime {
 pub fn dash_init(width: i32, height: i32) -> u64 {
     let wf = if width > 0 { width.to_f32() } else { graphite.SCREEN_W }
     let hf = if height > 0 { height.to_f32() } else { graphite.SCREEN_H }
+    let model = DashModel.new()
+    model.gps_state = graphite.GpsState.Acquiring
+    model.speed_kmh = 0.0
+    model.trip_km = 0.0
+    model.trip_min = 0
+    model.avg_kmh = 0
+    model.host_gps_active = true
+    model.host_bt_active = true
     let rt = DashRuntime {
-        model: DashModel.new()
+        model: move model
         scene: ui.Scene.open<DashMsg>(256u64, wf, hf)
         shell: ui.Window.headless(.Dark)
         text: DashText.new()
@@ -106,6 +114,21 @@ pub fn dash_set_state(
     }
 }
 
+@export("dash_set_carplay_mode")
+pub fn dash_set_carplay_mode(handle: u64, wireless: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let w = wireless != 0
+        if rt.model.carplay_wireless != w {
+            rt.model.carplay_wireless = w
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
 @export("dash_set_call")
 pub fn dash_set_call(handle: u64, state: i32, elapsed_s: i32, muted: i32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
@@ -126,6 +149,106 @@ pub fn dash_set_call(handle: u64, state: i32, elapsed_s: i32, muted: i32) -> i32
             rt.scene.invalidate()
         }
         1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_screen_off")
+pub fn dash_set_screen_off(handle: u64, off: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let target = off != 0
+        if rt.model.screen_off != target {
+            rt.model.screen_off = target
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_brightness")
+pub fn dash_set_brightness(handle: u64, pct: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let target = clamp_pct(pct)
+        if rt.model.brightness != target {
+            rt.model.brightness = target
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_reverse_active")
+pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        if active != 0 {
+            if rt.model.volume_hud_visible
+                || rt.model.volume_hud_remaining_ns != 0u64
+                || rt.model.status_toast.len() > 0u64
+                || rt.model.toast_ttl != 0.0
+                || rt.model.quick_shade_open
+            {
+                rt.model.volume_hud_visible = false
+                rt.model.volume_hud_remaining_ns = 0u64
+                rt.model.status_toast = ""
+                rt.model.toast_ttl = 0.0
+                rt.model.quick_shade_open = false
+                rt.scene.invalidate()
+            }
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_wake_screen")
+pub fn dash_wake_screen(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        if wake_screen(mut rt.model) {
+            rt.scene.invalidate()
+            1
+        } else {
+            0
+        }
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_nav_back")
+pub fn dash_nav_back(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        if nav_back(mut rt.model) {
+            rt.scene.invalidate()
+            1
+        } else {
+            0
+        }
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_on_home_resume")
+pub fn dash_on_home_resume(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        if on_home_resume(mut rt.model) {
+            rt.scene.invalidate()
+            1
+        } else {
+            0
+        }
     }) {
         .Some(v) => v
         .None => 0
@@ -374,10 +497,35 @@ pub fn dash_set_gps(
             _ => graphite.GpsState.GpsOff
         }
         rt.model.gps_state = st
-        rt.model.speed_kmh = if speed_kmh < 0.0 { 0.0 } else { speed_kmh }
+        rt.model.speed_kmh = if speed_kmh < 0.0 || gps_state >= 2 { 0.0 } else { speed_kmh }
         rt.model.trip_km = if trip_km < 0.0 { 0.0 } else { trip_km }
         rt.model.trip_min = if trip_min < 0 { 0 } else { trip_min }
         rt.model.avg_kmh = if avg_kmh < 0 { 0 } else { avg_kmh }
+        rt.scene.invalidate()
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_gps_extra")
+pub fn dash_set_gps_extra(
+    handle: u64,
+    lat_e5: i32,
+    lon_e5: i32,
+    heading_deg: i32,
+    altitude_m: i32,
+    sats: i32,
+    utc_sec: i64,
+) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        rt.model.gps_lat_e5 = lat_e5
+        rt.model.gps_lon_e5 = lon_e5
+        rt.model.gps_heading_deg = if heading_deg < -1 { -1 } else if heading_deg > 360 { 360 } else { heading_deg }
+        rt.model.gps_altitude_m = altitude_m
+        rt.model.gps_satellites = if sats < 0 { 0 } else { sats }
+        rt.model.gps_utc_sec = if utc_sec < 0 { 0 } else { utc_sec }
         rt.scene.invalidate()
         1
     }) {
@@ -448,7 +596,10 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
             } else if slot == 3 {
                 if rt.model.status_toast != s {
                     rt.model.status_toast = s
+                    rt.model.toast_ttl = 0.0
                     rt.scene.invalidate()
+                } else if rt.model.toast_ttl != 0.0 {
+                    rt.model.toast_ttl = 0.0
                 }
             } else if slot == 4 {
                 if rt.model.call_caller != s {
@@ -482,7 +633,7 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
 }
 
 priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
-    if m.quick_shade_open || m.power_dialog_open || m.eq_presets_open || !(m.confirm_kind is .None) {
+    if m.screen_off || m.quick_shade_open || m.power_dialog_open || m.eq_presets_open || !(m.confirm_kind is .None) {
         return false
     }
     if y < 92.0 || x < 280.0 {
@@ -501,7 +652,11 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
         if kind == 0 {
             rt.shade_drag_consumed = false
             rt.scroll_dragging = false
-            if !rt.model.quick_shade_open && y <= 36.0 {
+            let modal_blocked = rt.model.power_dialog_open
+                || rt.model.confirm_kind != ConfirmKind.None
+                || rt.model.eq_presets_open
+                || (rt.model.screen == Screen.Files && !(rt.model.files.modal is .None))
+            if !rt.model.screen_off && !rt.model.quick_shade_open && !modal_blocked && y <= 36.0 {
                 rt.shade_drag_active = true
                 rt.shade_drag_start_y = y
             } else {
@@ -587,6 +742,9 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
 @export("dash_scroll")
 pub fn dash_scroll(handle: u64, x: f32, y: f32, dx: f32, dy: f32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        if rt.model.screen_off {
+            return 0
+        }
         let inp = ui.Input.Wheel { x, y, dy, dx, precise: true }
         rt.scene.input_with(mut rt.model, inp, draw, |mut m, move msg, move cmds| {
             on(mut m, move msg, mut cmds)
@@ -632,6 +790,17 @@ pub fn dash_frame(handle: u64, dt_ns: u64) -> i32 {
                 rt.scene.invalidate()
             }
         }
+        if rt.model.toast_ttl > 0.0 && dt_ns > 0u64 {
+            let dt_s: f32 = dt_ns.to_f32() / 1000000000.0
+            rt.model.toast_ttl = rt.model.toast_ttl - dt_s
+            if rt.model.toast_ttl <= 0.0 {
+                rt.model.toast_ttl = 0.0
+                if rt.model.status_toast.len() > 0u64 {
+                    rt.model.status_toast = ""
+                }
+                rt.scene.invalidate()
+            }
+        }
         if dt_ns > 0u64 {
             rt.now_ns = rt.now_ns.saturating_add(dt_ns)
             rt.scene.input_with(mut rt.model, ui.Input.Tick { now_ns: rt.now_ns }, draw, |mut m, move msg, move cmds| {
@@ -646,7 +815,7 @@ pub fn dash_frame(handle: u64, dt_ns: u64) -> i32 {
             _ => true
         }
         if painted { flags |= 1i32 }
-        if rt.scene.wants_frame_now() || rt.model.volume_hud_visible { flags |= 2i32 }
+        if rt.scene.wants_frame_now() || rt.model.volume_hud_visible || rt.model.toast_ttl > 0.0 { flags |= 2i32 }
         if rt.scene.next_deadline_ns() is .Some { flags |= 4i32 }
         flags
     }) {
@@ -836,7 +1005,7 @@ test "home renders graphite primitives and dispatches media play pause" {
     scene.invalidate()
     let _ = scene.step_with(m, mut sh, txt, draw)
 
-    // Verify pointer tap on speed_card triggers DemoCycleSpeed and animates spring to settlement
+    // Verify pointer tap on the SpeedTrip card triggers DemoCycleSpeed and settles its overlay animation
     let _ = dash_touch(h, 0, 800.0, 420.0)
     let _ = dash_touch(h, 2, 800.0, 420.0)
     let f1 = dash_frame(h, 16_666_667u64)
@@ -949,7 +1118,7 @@ test "confirm shutdown emits ACTION_SHUTDOWN while restart emits ACTION_REBOOT" 
 
     m.confirm_kind = ConfirmKind.Shutdown
     step_home(mut sc, m, mut sh, txt)
-    let shutdown_exec = ui.key("home_stack").child("home_confirm").child("mid").child("card").child("footer").child("confirm")
+    let shutdown_exec = ui.key("home_stack").child("confirm_dlg").child("mid").child("card").child("footer").child("confirm")
     dispatch_dash(mut sc, mut m, ui.Input.Activate { id: shutdown_exec })
     assert m.confirm_kind == ConfirmKind.None
     assert m.pending_actions.len() == 1u64
@@ -958,7 +1127,7 @@ test "confirm shutdown emits ACTION_SHUTDOWN while restart emits ACTION_REBOOT" 
 
     m.confirm_kind = ConfirmKind.RestartUnit
     step_home(mut sc, m, mut sh, txt)
-    let restart_exec = ui.key("home_stack").child("home_confirm").child("mid").child("card").child("footer").child("confirm")
+    let restart_exec = ui.key("home_stack").child("confirm_dlg").child("mid").child("card").child("footer").child("confirm")
     dispatch_dash(mut sc, mut m, ui.Input.Activate { id: restart_exec })
     assert m.confirm_kind == ConfirmKind.None
     assert m.pending_actions.len() == 2u64
@@ -1186,6 +1355,44 @@ test "dash_set_state updates and clamps paired_count and active_paired_idx" {
         rt.model.paired_count == 0 && rt.model.active_paired_idx == -1
     }) { .Some(v) => v, .None => false }
     assert clamped_lo
+}
+
+test "carplay_wireless switches HomeProjection connection between USB and Wireless" {
+    let h = dash_init(1024, 600)
+    let default_usb = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.carplay_wireless
+    }) { .Some(v) => v, .None => false }
+    assert default_usb
+
+    assert dash_set_carplay_mode(h, 1) == 1
+    let switched = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.carplay_wireless
+    }) { .Some(v) => v, .None => false }
+    assert switched
+
+    assert dash_set_carplay_mode(h, 0) == 1
+    let back_usb = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.carplay_wireless
+    }) { .Some(v) => v, .None => false }
+    assert back_usb
+
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.carplay_state = 2
+    m.carplay_wireless = false
+    step_home(mut sc, m, mut sh, txt)
+    let usb_text = std.text.from_utf8_lossy(sc.slab.v.decl.bytes.view_of())
+    assert std.text.contains(usb_text, "· USB")
+    assert !std.text.contains(usb_text, "· Wireless")
+
+    m.carplay_wireless = true
+    step_home(mut sc, m, mut sh, txt)
+    let wireless_text = std.text.from_utf8_lossy(sc.slab.v.decl.bytes.view_of())
+    assert std.text.contains(wireless_text, "· Wireless")
+    assert !std.text.contains(wireless_text, "· USB")
 }
 
 test "dash_set_call transitions call states and clamps negatives" {
@@ -1730,6 +1937,69 @@ test "top-edge swipe-down opens quick shade without accidental topbar clicks" {
         rt.model.quick_shade_open && rt.model.wifi_enabled && rt.model.pending_actions.len() == 0u64
     }) { .Some(v) => v, .None => false }
     assert no_leak
+
+    // Swiping down from the top edge never opens shade behind blocking modals.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.quick_shade_open = false
+        rt.model.power_dialog_open = true
+        rt.model.pending_actions = []
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 16_000_000u64)
+    let _ = dash_touch(h, 0, 500.0, 12.0)
+    let _ = dash_touch(h, 1, 500.0, 60.0)
+    let _ = dash_touch(h, 2, 500.0, 60.0)
+    let power_block = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => false }
+    assert power_block
+
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.power_dialog_open = false
+        rt.model.confirm_kind = ConfirmKind.Shutdown
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 16_000_000u64)
+    let _ = dash_touch(h, 0, 500.0, 12.0)
+    let _ = dash_touch(h, 1, 500.0, 60.0)
+    let _ = dash_touch(h, 2, 500.0, 60.0)
+    let confirm_block = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => false }
+    assert confirm_block
+
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.confirm_kind = ConfirmKind.None
+        rt.model.eq_presets_open = true
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 16_000_000u64)
+    let _ = dash_touch(h, 0, 500.0, 12.0)
+    let _ = dash_touch(h, 1, 500.0, 60.0)
+    let _ = dash_touch(h, 2, 500.0, 60.0)
+    let eq_block = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => false }
+    assert eq_block
+
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.eq_presets_open = false
+        rt.model.screen = Screen.Files
+        rt.model.files.modal = .CopyDest
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 16_000_000u64)
+    let _ = dash_touch(h, 0, 500.0, 12.0)
+    let _ = dash_touch(h, 1, 500.0, 60.0)
+    let _ = dash_touch(h, 2, 500.0, 60.0)
+    let files_block = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => false }
+    assert files_block
 }
 
 test "quick shade messages, clock tap, bluetooth tile navigation, and rendering on all 4 screens" {
@@ -1842,4 +2112,598 @@ test "touch-drag upward on Display scrolls Volume HUD row into view" {
         }
     }) { .Some(v) => v, .None => -1.0 }
     assert y_after < y_before - 80.0
+}
+
+test "power dialog and confirm dialog render and dispatch on all four screens" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.power_dialog_open = true
+    m.confirm_kind = ConfirmKind.Shutdown
+
+    let screens: [(Screen, str); 4] = [
+        (Screen.Home, "home_stack"),
+        (Screen.Settings, "settings_stack"),
+        (Screen.AppLibrary, "app_lib_stack"),
+        (Screen.Files, "files_stack"),
+    ]
+    let i: i32 = 0
+    while i < 4 {
+        let (screen, stack) = screens[i.to_u64()]
+        m.screen = screen
+        step_home(mut sc, m, mut sh, txt)
+        let power_card = ui.key(stack).child("power_dlg").child("mid").child("card")
+        let confirm_card = ui.key(stack).child("confirm_dlg").child("mid").child("card")
+        assert sc.rect_of(power_card) is .Some
+        assert sc.rect_of(confirm_card) is .Some
+        let power_sleep = power_card.child("body").child("sleep")
+        let confirm_btn = confirm_card.child("footer").child("confirm")
+        assert sc.rect_of(power_sleep) is .Some
+        assert sc.rect_of(confirm_btn) is .Some
+        i += 1
+    }
+
+    // Confirm from Files emits Shutdown action globally.
+    m.screen = Screen.Files
+    m.power_dialog_open = false
+    m.confirm_kind = ConfirmKind.Shutdown
+    m.pending_actions = []
+    step_home(mut sc, m, mut sh, txt)
+    let files_confirm = ui.key("files_stack").child("confirm_dlg").child("mid").child("card").child("footer").child("confirm")
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: files_confirm })
+    assert m.confirm_kind == ConfirmKind.None
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_SHUTDOWN
+
+    // Power -> Shutdown from Settings opens the global confirm dialog.
+    m.screen = Screen.Settings
+    m.power_dialog_open = true
+    m.pending_actions = []
+    step_home(mut sc, m, mut sh, txt)
+    let power_off = ui.key("settings_stack").child("power_dlg").child("mid").child("card").child("body").child("off")
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: power_off })
+    assert !m.power_dialog_open
+    assert m.confirm_kind == ConfirmKind.Shutdown
+}
+
+test "global call banner renders on non-Home screens and Home topbar banner stays inline" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.call_state = CallState.Incoming
+
+    let non_home: [(Screen, str); 3] = [
+        (Screen.Settings, "settings_stack"),
+        (Screen.AppLibrary, "app_lib_stack"),
+        (Screen.Files, "files_stack"),
+    ]
+    let i: i32 = 0
+    while i < 3 {
+        let (screen, stack) = non_home[i.to_u64()]
+        m.screen = screen
+        step_home(mut sc, m, mut sh, txt)
+        let banner = ui.key(stack).child("global_call_banner")
+        assert sc.rect_of(banner) is .Some
+        assert sc.rect_of(banner.child("call")) is .Some
+        assert sc.rect_of(banner.child("call").child("actions").child("answer")) is .Some
+        assert sc.rect_of(banner.child("call").child("actions").child("decline")) is .Some
+        i += 1
+    }
+
+    // Answering from Settings dispatches call answer action.
+    m.screen = Screen.Settings
+    m.pending_actions = []
+    step_home(mut sc, m, mut sh, txt)
+    let answer_id = ui.key("settings_stack").child("global_call_banner").child("call").child("actions").child("answer")
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: answer_id })
+    assert m.call_state == CallState.Active
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_CALL_ANSWER
+
+    // Active call banner remains available on AppLibrary with Mute/Hang up.
+    m.screen = Screen.AppLibrary
+    step_home(mut sc, m, mut sh, txt)
+    let active_banner = ui.key("app_lib_stack").child("global_call_banner").child("call")
+    assert sc.rect_of(active_banner.child("actions").child("mute")) is .Some
+    assert sc.rect_of(active_banner.child("actions").child("hangup")) is .Some
+
+    // Home keeps its inline topbar banner and omits the floating global banner.
+    m.screen = Screen.Home
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("home_stack").child("global_call_banner")) is .None
+    assert sc.rect_of(ui.key("home_stack").child("root").child("topbar").child("call_banner")) is .Some
+}
+
+test "screen-off wake shield covers all screens, blocks underlying controls, and wakes with brightness and backlight actions" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Home
+    m.screen_off = true
+    m.brightness = 63
+    m.wifi_enabled = true
+
+    step_home(mut sc, m, mut sh, txt)
+    let shield_id = ui.key("home_stack").child("wake_shield")
+    assert sc.rect_of(shield_id) is .Some
+    assert sc.rect_of(shield_id.child("clock")) is .Some
+    assert sc.rect_of(shield_id.child("hint")) is .Some
+
+    // Tap directly over the underlying Wi-Fi tool button: only WakeScreen fires.
+    let wifi_id = ui.key("home_stack").child("root").child("topbar").child("tools").child("wifi")
+    let wr = rect_of_dash(sc, wifi_id)
+    let cx = wr.x + wr.w * 0.5
+    let cy = wr.y + wr.h * 0.5
+    dispatch_dash(mut sc, mut m, ui.Input.Down { x: cx, y: cy })
+    dispatch_dash(mut sc, mut m, ui.Input.Up { x: cx, y: cy })
+    assert !m.screen_off
+    assert m.wifi_enabled
+    assert m.pending_actions.len() == 2u64
+    assert m.pending_actions[0u64] == 5900
+    assert m.pending_actions[1u64] == 2063
+
+    // Tapping the centered dim clock/hint also wakes the screen.
+    m.screen_off = true
+    m.pending_actions = []
+    step_home(mut sc, m, mut sh, txt)
+    dispatch_dash(mut sc, mut m, ui.Input.Down { x: 512.0, y: 300.0 })
+    dispatch_dash(mut sc, mut m, ui.Input.Up { x: 512.0, y: 300.0 })
+    assert !m.screen_off
+    assert m.pending_actions.len() == 2u64
+    assert m.pending_actions[0u64] == 5900
+    assert m.pending_actions[1u64] == 2063
+
+    // Shield renders above every screen while screen_off is true.
+    m.pending_actions = []
+    let screens: [(Screen, str); 3] = [
+        (Screen.Settings, "settings_stack"),
+        (Screen.AppLibrary, "app_lib_stack"),
+        (Screen.Files, "files_stack"),
+    ]
+    let i: i32 = 0
+    while i < 3 {
+        let (screen, stack) = screens[i.to_u64()]
+        m.screen = screen
+        m.screen_off = true
+        step_home(mut sc, m, mut sh, txt)
+        assert sc.rect_of(ui.key(stack).child("wake_shield")) is .Some
+        i += 1
+    }
+}
+
+test "dash_wake_screen restores screen only when off" {
+    let h = dash_init(1024, 600)
+    let awake = dash_wake_screen(h)
+    assert awake == 0
+
+    let set = match std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen_off = true
+        rt.model.brightness = 47
+        rt.model.pending_actions = []
+        1
+    }) { .Some(v) => v, .None => 0 }
+    assert set == 1
+    assert dash_wake_screen(h) == 1
+    let woke = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.screen_off
+            && rt.model.brightness == 47
+            && rt.model.pending_actions.len() == 2u64
+            && rt.model.pending_actions[0u64] == 5900
+            && rt.model.pending_actions[1u64] == 2047
+    }) { .Some(v) => v, .None => false }
+    assert woke
+    assert dash_wake_screen(h) == 0
+}
+
+test "dash_nav_back closes overlays, sub-views, and screens in priority order and returns 0 idle on Home" {
+    let h = dash_init(1024, 600)
+    let set = match std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.Connections
+        rt.model.connections_sub = ConnectionsSubView.Wifi
+        rt.model.files.modal = .DeleteConfirm
+        rt.model.dock_open = true
+        rt.model.quick_shade_open = true
+        rt.model.eq_presets_open = true
+        rt.model.power_dialog_open = true
+        rt.model.confirm_kind = ConfirmKind.Shutdown
+        rt.model.screen_off = true
+        rt.model.brightness = 40
+        rt.model.pending_actions = []
+        1
+    }) { .Some(v) => v, .None => 0 }
+    assert set == 1
+
+    // 1. screen_off wakes first while leaving confirm/power/etc. intact.
+    assert dash_nav_back(h) == 1
+    let after_wake = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.screen_off
+            && rt.model.confirm_kind == ConfirmKind.Shutdown
+            && rt.model.power_dialog_open
+            && rt.model.pending_actions.len() == 2u64
+            && rt.model.pending_actions[0u64] == 5900
+            && rt.model.pending_actions[1u64] == 2040
+    }) { .Some(v) => v, .None => false }
+    assert after_wake
+
+    // 2. confirm
+    assert dash_nav_back(h) == 1
+    let after_confirm = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.confirm_kind == ConfirmKind.None && rt.model.power_dialog_open
+    }) { .Some(v) => v, .None => false }
+    assert after_confirm
+
+    // 3. power
+    assert dash_nav_back(h) == 1
+    let after_power = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.power_dialog_open && rt.model.eq_presets_open
+    }) { .Some(v) => v, .None => false }
+    assert after_power
+
+    // 4. eq presets
+    assert dash_nav_back(h) == 1
+    let after_eq = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.eq_presets_open && rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => false }
+    assert after_eq
+
+    // 5. quick shade
+    assert dash_nav_back(h) == 1
+    let after_shade = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.quick_shade_open && rt.model.dock_open
+    }) { .Some(v) => v, .None => false }
+    assert after_shade
+
+    // 6. dock
+    assert dash_nav_back(h) == 1
+    let after_dock = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.dock_open && !(rt.model.files.modal is .None) && rt.model.screen == Screen.Settings
+    }) { .Some(v) => v, .None => false }
+    assert after_dock
+
+    // 7. Files modal is scoped to Files, so Settings closes its sub-view first.
+    assert dash_nav_back(h) == 1
+    let after_sub = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.connections_sub == ConnectionsSubView.Overview
+            && rt.model.screen == Screen.Settings
+            && !(rt.model.files.modal is .None)
+    }) { .Some(v) => v, .None => false }
+    assert after_sub
+
+    // 8. Settings -> Home leaves the Files modal untouched.
+    assert dash_nav_back(h) == 1
+    let after_home = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.screen == Screen.Home
+            && rt.model.pending_actions.len() == 2u64
+            && !(rt.model.files.modal is .None)
+    }) { .Some(v) => v, .None => false }
+    assert after_home
+
+    // 9. Idle Home consumes nothing even with a stale Files modal.
+    assert dash_nav_back(h) == 0
+    assert dash_nav_back(h) == 0
+}
+
+test "dash_nav_back handles Files modal, selection mode, and subfolder nav" {
+    let h = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Files
+        rt.model.files.host_backed = true
+        rt.model.files.subpath = "Music"
+        rt.model.files.modal = .DeleteConfirm
+        rt.model.files.select_mode = true
+        rt.model.files.entries[0u64].selected = true
+        rt.model.pending_actions = []
+        1
+    })
+    assert dash_nav_back(h) == 1
+    let modal_closed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        (rt.model.files.modal is .None)
+            && rt.model.files.select_mode
+            && rt.model.screen == Screen.Files
+            && rt.model.pending_actions.len() == 0u64
+    }) { .Some(v) => v, .None => false }
+    assert modal_closed
+    assert dash_nav_back(h) == 1
+    let selection_cleared = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.files.select_mode
+            && !rt.model.files.entries[0u64].selected
+            && rt.model.screen == Screen.Files
+            && rt.model.pending_actions.len() == 0u64
+    }) { .Some(v) => v, .None => false }
+    assert selection_cleared
+    assert dash_nav_back(h) == 1
+    let nav_up = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.screen == Screen.Files
+            && rt.model.pending_actions.len() == 1u64
+            && rt.model.pending_actions[0u64] == ACTION_FILES_NAV_UP
+    }) { .Some(v) => v, .None => false }
+    assert nav_up
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.files.subpath = ""
+        1
+    })
+    assert dash_nav_back(h) == 1
+    let home = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.screen == Screen.Home && rt.model.pending_actions.len() == 1u64
+    }) { .Some(v) => v, .None => false }
+    assert home
+}
+
+test "dash_on_home_resume clears transient overlays and wakes a sleeping screen" {
+    let h = dash_init(1024, 600)
+    let set = match std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Files
+        rt.model.settings_section = graphite.SettingsSection.Connections
+        rt.model.connections_sub = ConnectionsSubView.Pairing
+        rt.model.dock_open = true
+        rt.model.quick_shade_open = true
+        rt.model.power_dialog_open = true
+        rt.model.eq_presets_open = true
+        rt.model.confirm_kind = ConfirmKind.ForgetDevice
+        rt.model.confirm_subject_idx = 2
+        rt.model.files.modal = .CopyDest
+        rt.model.files.entries[0u64].selected = true
+        rt.model.files.select_mode = true
+        rt.model.screen_off = true
+        rt.model.brightness = 55
+        rt.model.pending_actions = []
+        1
+    }) { .Some(v) => v, .None => 0 }
+    assert set == 1
+    assert dash_on_home_resume(h) == 1
+    let clean = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.screen == Screen.Home
+            && rt.model.connections_sub == ConnectionsSubView.Overview
+            && !rt.model.dock_open
+            && !rt.model.quick_shade_open
+            && !rt.model.power_dialog_open
+            && !rt.model.eq_presets_open
+            && rt.model.confirm_kind == ConfirmKind.None
+            && rt.model.confirm_subject_idx == 0
+            && (rt.model.files.modal is .None)
+            && !rt.model.files.select_mode
+            && !rt.model.files.entries[0u64].selected
+            && !rt.model.screen_off
+            && rt.model.pending_actions.len() == 2u64
+            && rt.model.pending_actions[0u64] == 5900
+            && rt.model.pending_actions[1u64] == 2055
+    }) { .Some(v) => v, .None => false }
+    assert clean
+    assert dash_on_home_resume(h) == 0
+}
+
+test "dash_init boots host GPS in acquiring state with zero speed" {
+    let h = dash_init(1024, 600)
+    let boot = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.host_gps_active
+            && rt.model.host_bt_active
+            && rt.model.gps_state == graphite.GpsState.Acquiring
+            && rt.model.speed_kmh == 0.0
+            && rt.model.trip_km == 0.0
+            && rt.model.trip_min == 0
+            && rt.model.avg_kmh == 0
+    }) { .Some(v) => v, .None => false }
+    assert boot
+
+    let preview = DashModel.new()
+    assert !preview.host_gps_active
+    assert !preview.host_bt_active
+    assert preview.gps_state == graphite.GpsState.Driving
+    assert preview.speed_kmh == 48.0
+}
+
+test "dash_set_gps accepts all five states and dash_set_gps_extra stores telemetry" {
+    let h = dash_init(1024, 600)
+
+    assert dash_set_gps(h, 0, 48.5, 18.4, 32, 34) == 1
+    assert match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.gps_state == graphite.GpsState.Driving
+            && rt.model.speed_kmh == 48.5
+            && rt.model.trip_km == 18.4
+            && rt.model.trip_min == 32
+            && rt.model.avg_kmh == 34
+    }) { .Some(v) => v, .None => false }
+
+    assert dash_set_gps(h, 1, 0.0, 18.4, 32, 34) == 1
+    assert match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.gps_state == graphite.GpsState.Parked
+    }) { .Some(v) => v, .None => false }
+
+    assert dash_set_gps(h, 2, 55.0, 18.4, 32, 34) == 1
+    assert match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.gps_state == graphite.GpsState.Acquiring && rt.model.speed_kmh == 0.0
+    }) { .Some(v) => v, .None => false }
+
+    assert dash_set_gps(h, 3, 55.0, 18.4, 32, 34) == 1
+    assert match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.gps_state == graphite.GpsState.SignalLost && rt.model.speed_kmh == 0.0
+    }) { .Some(v) => v, .None => false }
+
+    assert dash_set_gps(h, 4, 55.0, 18.4, 32, 34) == 1
+    assert match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.gps_state == graphite.GpsState.GpsOff && rt.model.speed_kmh == 0.0
+    }) { .Some(v) => v, .None => false }
+
+    assert dash_set_gps_extra(h, 37774900, -122419400, 137, 24, 9, 1_735_000_000) == 1
+    assert match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.gps_lat_e5 == 37774900
+            && rt.model.gps_lon_e5 == -122419400
+            && rt.model.gps_heading_deg == 137
+            && rt.model.gps_altitude_m == 24
+            && rt.model.gps_satellites == 9
+            && rt.model.gps_utc_sec == 1_735_000_000
+    }) { .Some(v) => v, .None => false }
+}
+
+test "host SpeedTrip requests location when GPS off and confirms reset trip" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.host_gps_active = true
+    m.gps_state = graphite.GpsState.GpsOff
+    m.pending_actions = []
+
+    step_home(mut sc, m, mut sh, txt)
+    let speed_id = ui.key("home_stack").child("root").child("main").child("speed")
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: speed_id })
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_REQUEST_LOCATION_PERM
+    assert m.confirm_kind == ConfirmKind.None
+
+    m.gps_state = graphite.GpsState.Driving
+    m.pending_actions = []
+    step_home(mut sc, m, mut sh, txt)
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: speed_id })
+    assert m.confirm_kind == ConfirmKind.ResetTrip
+    assert m.pending_actions.len() == 0u64
+
+    step_home(mut sc, m, mut sh, txt)
+    let confirm_id = ui.key("home_stack").child("confirm_dlg").child("mid").child("card").child("footer").child("confirm")
+    assert sc.rect_of(confirm_id) is .Some
+    dispatch_dash(mut sc, mut m, ui.Input.Tick { now_ns: 500_000_000u64 })
+    step_home(mut sc, m, mut sh, txt)
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: confirm_id })
+    assert m.confirm_kind == ConfirmKind.None
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_GPS_RESET_TRIP
+
+    m.gps_state = graphite.GpsState.Parked
+    m.pending_actions = []
+    step_home(mut sc, m, mut sh, txt)
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: speed_id })
+    assert m.confirm_kind == ConfirmKind.ResetTrip
+
+    let pm = DashModel.new()
+    pm.pending_actions = []
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut pm, DashMsg.DemoCycleSpeed, mut cmds)
+    assert pm.speed_kmh == 112.0
+    assert pm.confirm_kind == ConfirmKind.None
+}
+
+test "files search cycles kind filter without toggling sort" {
+    let m = DashModel.new()
+    m.files.sort_asc = false
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    on(mut m, DashMsg.FilesCycleKindFilter, mut cmds)
+    assert m.files.kind_filter == .Folders
+    assert !m.files.sort_asc
+    assert m.status_toast == "Filter: Folders"
+
+    on(mut m, DashMsg.FilesCycleKindFilter, mut cmds)
+    assert m.files.kind_filter == .Audio
+    assert m.status_toast == "Filter: Audio"
+
+    on(mut m, DashMsg.FilesCycleKindFilter, mut cmds)
+    assert m.files.kind_filter == .Video
+    assert m.status_toast == "Filter: Video"
+
+    on(mut m, DashMsg.FilesCycleKindFilter, mut cmds)
+    assert m.files.kind_filter == .Images
+    assert m.status_toast == "Filter: Images"
+
+    on(mut m, DashMsg.FilesCycleKindFilter, mut cmds)
+    assert m.files.kind_filter == .All
+    assert m.status_toast == "Filter: All"
+
+    assert file_kind_matches_filter(.Folder, .Folders)
+    assert !file_kind_matches_filter(.Audio, .Folders)
+    assert file_kind_matches_filter(.Audio, .Audio)
+    assert file_kind_matches_filter(.Image, .Images)
+}
+
+test "ShowBtInfoToast shows BT name and PIN without opening pairing" {
+    let m = DashModel.new()
+    m.connections_sub = ConnectionsSubView.Overview
+    m.pending_actions = []
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.ShowBtInfoToast, mut cmds)
+    assert m.connections_sub == ConnectionsSubView.Overview
+    assert m.pending_actions.len() == 0u64
+    assert m.status_toast == "BT: Lifan 320 · PIN 1234"
+    assert m.toast_ttl > 0.0
+}
+
+test "Blood-originated toasts auto-dismiss after 3 seconds" {
+    let h = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        let cmds = ui.Cmds.new<DashMsg>()
+        on(mut rt.model, DashMsg.ShowBtInfoToast, mut cmds)
+        rt.scene.invalidate()
+        1
+    })
+    let set_bt = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.status_toast == "BT: Lifan 320 · PIN 1234" && rt.model.toast_ttl > 0.0
+    }) { .Some(v) => v, .None => false }
+    assert set_bt
+    let _ = dash_frame(h, 1_000_000_000u64)
+    let mid = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.status_toast.len() > 0u64
+            && rt.model.toast_ttl > 0.0
+            && rt.model.toast_ttl < 3.0
+    }) { .Some(v) => v, .None => false }
+    assert mid
+    let _ = dash_frame(h, 2_100_000_000u64)
+    let cleared = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.status_toast.len() == 0u64 && rt.model.toast_ttl == 0.0
+    }) { .Some(v) => v, .None => false }
+    assert cleared
+
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        let cmds = ui.Cmds.new<DashMsg>()
+        on(mut rt.model, DashMsg.FilesCycleKindFilter, mut cmds)
+        rt.scene.invalidate()
+        1
+    })
+    let set_filter = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.status_toast == "Filter: Folders" && rt.model.toast_ttl > 0.0
+    }) { .Some(v) => v, .None => false }
+    assert set_filter
+    let _ = dash_frame(h, 3_100_000_000u64)
+    let cleared_filter = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.status_toast.len() == 0u64 && rt.model.toast_ttl == 0.0
+    }) { .Some(v) => v, .None => false }
+    assert cleared_filter
+}
+
+test "dash_set_reverse_active clears transient overlays and dash_set_screen_off syncs shield" {
+    let h = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.volume_hud_visible = true
+        rt.model.volume_hud_remaining_ns = 999u64
+        rt.model.status_toast = "BT toast"
+        rt.model.toast_ttl = 2.0
+        rt.model.quick_shade_open = true
+        1
+    })
+    assert dash_set_reverse_active(h, 1) == 1
+    let cleared = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.volume_hud_visible
+            && rt.model.volume_hud_remaining_ns == 0u64
+            && rt.model.status_toast.len() == 0u64
+            && rt.model.toast_ttl == 0.0
+            && !rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => false }
+    assert cleared
+    assert dash_set_screen_off(h, 1) == 1
+    let off = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.screen_off) {
+        .Some(v) => v, .None => false
+    }
+    assert off
+    assert dash_set_screen_off(h, 0) == 1
+    assert dash_set_brightness(h, 140) == 1
+    let on = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.screen_off && rt.model.brightness == 100
+    }) { .Some(v) => v, .None => false }
+    assert on
 }

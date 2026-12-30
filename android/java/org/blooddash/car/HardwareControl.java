@@ -9,6 +9,7 @@ import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -39,6 +40,11 @@ public class HardwareControl {
         void onMuteToggle();
         void onVoiceDial();
         void onStatusMessage(String message);
+        void onWakeRequested();
+        void onReverseStateChanged(boolean active);
+        void onVolumeChanged(int pct, boolean muted);
+        void onScreenOffChanged(boolean off);
+        void onBrightnessChanged(int pct);
     }
 
     private static final String TAG = "BloodDash";
@@ -49,6 +55,14 @@ public class HardwareControl {
     public static final String ACTION_KEY_VALUE = "com.nwd.action.ACTION_KEY_VALUE";
     public static final String ACTION_SET_MUTE = "com.nwd.action.ACTION_SET_MUTE";
     public static final String ACTION_SETTING_SERVICE = "com.nwd.setting.service.ACTION_SETTING_SERVICE";
+    public static final String ACTION_MCU_STATE_CHANGE = "com.nwd.action.ACTION_MCU_STATE_CHANGE";
+    public static final String ACTION_BACKCAR_STATE_CHANGE = "com.nwd.action.ACTION_BACKCAR_STATE_CHANGE";
+    public static final String ACTION_MUTE_STATE_CHANGE = "com.nwd.action.ACTION_MUTE_STATE_CHANGE";
+    public static final String ACTION_VOLUME_STATE_CHANGE = "com.nwd.action.ACTION_VOLUME_STATE_CHANGE";
+    public static final String ACTION_LIGHT_STATE_CHANGE = "com.nwd.action.ACTION_LIGHT_STATE_CHANGE";
+
+    private static final String EXTRA_SELF = "extra_blood_dash_self";
+    private static final String KEY_SYSTEM_LIGHT = "SYSTEM_LIGHT";
 
     private static final String SETTING_SERVICE_PKG = "com.nwd.setting.service";
     private static final String SETTING_FEATURE_STUB = "com.nwd.setting.service.SettingFeature$Stub";
@@ -117,6 +131,7 @@ public class HardwareControl {
     private static final int PICTURE_PRESET_MAX = 2;
     private static final int STAGE_MIN = -7;
     private static final int STAGE_MAX = 7;
+    private static final int MAX_CLAMP_STEPS = 40;
 
     // Defaults mirror Blood `DashModel` so fresh installs never clobber UI defaults.
     private static final int[] DEFAULT_EQ_BANDS = {6, -3, 3};
@@ -145,6 +160,16 @@ public class HardwareControl {
     private int lastNwdVolume = -1;
     private float lastWindowBrightness = 0.8f;
     private boolean screenOff = false;
+    private boolean released = false;
+    private boolean reverseActive = false;
+    private int reverseSavedVolume = -1;
+    private boolean reverseSavedMuted = false;
+    private boolean reverseMuteApplied = false;
+    private boolean reverseLowerApplied = false;
+    private Runnable volumeClampRunnable;
+    private int lastSyncedVolumePct = -1;
+    private boolean lastSyncedMuted = false;
+    private ContentObserver headlightObserver;
 
     private Object settingFeature = null;
     private boolean settingServiceBound = false;
@@ -174,9 +199,48 @@ public class HardwareControl {
         public void onReceive(Context c, Intent intent) {
             if (intent == null) return;
             if (!ACTION_KEY_VALUE.equals(intent.getAction())) return;
+            if (intent.getBooleanExtra(EXTRA_SELF, false)) return;
             int key = readKeyValue(intent);
             int type = readKeyType(intent);
             handleHardwareKey(key, type);
+        }
+    };
+
+    private final BroadcastReceiver stateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent intent) {
+            if (intent == null || intent.getAction() == null) return;
+            String action = intent.getAction();
+            if (ACTION_MCU_STATE_CHANGE.equals(action)) {
+                int state = readIntExtra(intent, "extra_mcu_state", -1);
+                if (state == 1) {
+                    cancelVolumeClamp();
+                    if (screenOff) {
+                        setScreenOff(false);
+                    }
+                    enforceWakeVolumeCap();
+                } else if (state == 3) {
+                    cancelVolumeClamp();
+                    flushPrefsAndBlackout();
+                }
+            } else if (ACTION_BACKCAR_STATE_CHANGE.equals(action)) {
+                int state = readIntExtra(intent, "extra_backcar_state", -1);
+                if (state == 1) {
+                    handleReverseEngage();
+                } else if (state == 0) {
+                    handleReverseExit();
+                }
+            } else if (ACTION_MUTE_STATE_CHANGE.equals(action)) {
+                int muteState = readIntExtra(intent, "extra_mute_state", -1);
+                if (muteState >= 0) {
+                    syncExternalMute(muteState != 0);
+                }
+            } else if (ACTION_VOLUME_STATE_CHANGE.equals(action)) {
+                syncExternalVolume();
+            } else if (ACTION_LIGHT_STATE_CHANGE.equals(action)) {
+                int light = readIntExtra(intent, "extra_light_state", readHeadlightState() ? 1 : 0);
+                applyHeadlightAutoDim(light != 0);
+            }
         }
     };
 
@@ -193,7 +257,54 @@ public class HardwareControl {
         } catch (Exception e) {
             Log.w(TAG, "Unable to register key receiver: " + e.getMessage());
         }
+        IntentFilter stateFilter = new IntentFilter();
+        stateFilter.addAction(ACTION_MCU_STATE_CHANGE);
+        stateFilter.addAction(ACTION_BACKCAR_STATE_CHANGE);
+        stateFilter.addAction(ACTION_MUTE_STATE_CHANGE);
+        stateFilter.addAction(ACTION_VOLUME_STATE_CHANGE);
+        stateFilter.addAction(ACTION_LIGHT_STATE_CHANGE);
+        try {
+            context.registerReceiver(stateReceiver, stateFilter);
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to register hardware state receiver: " + e.getMessage());
+        }
+        headlightObserver = new ContentObserver(mainHandler) {
+            @Override
+            public void onChange(boolean selfChange) {
+                if (!released) {
+                    applyHeadlightAutoDim(readHeadlightState());
+                }
+            }
+        };
+        try {
+            context.getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor(KEY_SYSTEM_LIGHT), false, headlightObserver);
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to observe headlight state: " + e.getMessage());
+        }
+        lastSyncedVolumePct = getMediaVolumePct();
+        lastSyncedMuted = isMuted();
         bindSettingService();
+    }
+
+    private static int readIntExtra(Intent intent, String key, int fallback) {
+        Bundle extras = intent.getExtras();
+        if (extras != null) {
+            Object raw = extras.get(key);
+            if (raw instanceof Byte) return ((Byte) raw).intValue();
+            if (raw instanceof Integer) return ((Integer) raw).intValue();
+            if (raw instanceof Short) return ((Short) raw).intValue();
+            if (raw instanceof Boolean) return ((Boolean) raw) ? 1 : 0;
+            if (raw instanceof String) {
+                try {
+                    return Integer.parseInt(((String) raw).trim());
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        int value = intent.getIntExtra(key, Integer.MIN_VALUE);
+        if (value != Integer.MIN_VALUE) return value;
+        return fallback;
     }
 
     private void bindSettingService() {
@@ -249,6 +360,11 @@ public class HardwareControl {
     private void handleHardwareKey(int key, int type) {
         Listener l = listener;
         if (l == null) return;
+        if (screenOff) {
+            setScreenOff(false);
+            l.onWakeRequested();
+            return;
+        }
         switch (key) {
             case KEY_NEXT:
             case KEY_SEEK_INCREASE:
@@ -347,9 +463,16 @@ public class HardwareControl {
                     audioParamType,
                     nwdValue
             );
+            if (handledByBinder && channel == CHANNEL_MEDIA) {
+                lastNwdVolume = nwdValue;
+            }
         }
         if (channel == CHANNEL_MEDIA && !handledByBinder) {
             sendNwdVolume(fraction);
+        }
+        if (channel == CHANNEL_MEDIA) {
+            lastSyncedVolumePct = getMediaVolumePct();
+            lastSyncedMuted = isMuted();
         }
     }
 
@@ -422,6 +545,7 @@ public class HardwareControl {
             Intent intent = new Intent(ACTION_KEY_VALUE);
             intent.putExtra("extra_key_value", (byte) key);
             intent.putExtra("extra_key_type", (byte) 0);
+            intent.putExtra(EXTRA_SELF, true);
             context.sendBroadcast(intent);
         }
         lastNwdVolume = target;
@@ -437,10 +561,16 @@ public class HardwareControl {
             am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
         }
         boolean nowMuted = !wasMuted;
-        Intent intent = new Intent(ACTION_SET_MUTE);
-        intent.putExtra("extra_mute", nowMuted);
-        context.sendBroadcast(intent);
+        broadcastSetMute(nowMuted);
+        lastSyncedVolumePct = getMediaVolumePct();
+        lastSyncedMuted = nowMuted;
         return nowMuted;
+    }
+
+    private void broadcastSetMute(boolean muted) {
+        Intent intent = new Intent(ACTION_SET_MUTE);
+        intent.putExtra("extra_mute", muted);
+        context.sendBroadcast(intent);
     }
 
     // ---------------------------------------------------------------- eq & sound stage
@@ -500,6 +630,7 @@ public class HardwareControl {
     public void setBrightness(float fraction) {
         float clamped = clamp01(fraction);
         lastWindowBrightness = clamped;
+        boolean wasScreenOff = screenOff;
         screenOff = false;
 
         Window window = activity.getWindow();
@@ -513,6 +644,13 @@ public class HardwareControl {
         applyBacklightBroadcast("brightness", value);
         putSystemInt("display_brightness", value);
         invokeHardwareInt("setLcdBrightness", value);
+        Listener l = listener;
+        if (l != null) {
+            l.onBrightnessChanged(value);
+            if (wasScreenOff) {
+                l.onScreenOffChanged(false);
+            }
+        }
     }
 
     /** Sets day backlight brightness (normalized 0.0..1.0). */
@@ -563,7 +701,12 @@ public class HardwareControl {
     /** Toggles automatic dimming when headlights turn on (SYSTEM_LIGHT). */
     public void setHeadlightAutoDim(boolean enabled) {
         prefs.edit().putBoolean(PREF_HEADLIGHT_AUTO_DIM, enabled).apply();
-        putSystemInt("SYSTEM_LIGHT", enabled ? 1 : 0);
+        if (released) return;
+        if (enabled) {
+            applyHeadlightAutoDim(readHeadlightState());
+        } else if (!screenOff && readHeadlightState()) {
+            setBrightness(isNightDimEnabled() ? getNightBrightness() : getDayBrightness());
+        }
     }
 
     public boolean isHeadlightAutoDimEnabled() {
@@ -594,6 +737,7 @@ public class HardwareControl {
 
     /** Switches panel backlight off (true) or back on (false). */
     public void setScreenOff(boolean off) {
+        boolean changed = screenOff != off;
         screenOff = off;
         boolean backlightOn = !off;
 
@@ -610,6 +754,12 @@ public class HardwareControl {
 
         putSystemInt("mcu_back_light_state", backlightOn ? 1 : 0);
         invokeSettingFeature("setBackLightSwitch", new Class<?>[]{boolean.class}, backlightOn);
+        if (changed) {
+            Listener l = listener;
+            if (l != null) {
+                l.onScreenOffChanged(off);
+            }
+        }
     }
 
     public boolean isScreenOff() {
@@ -620,6 +770,7 @@ public class HardwareControl {
     public void shutDownUnit() {
         setScreenOff(true);
 
+        final boolean wasMuted = isMuted();
         AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
         if (am != null) {
             if (am.isMusicActive()) {
@@ -627,7 +778,7 @@ public class HardwareControl {
                 if (l != null) l.onMediaPause();
             }
             try {
-                if (!am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                if (!wasMuted && !am.isStreamMute(AudioManager.STREAM_MUSIC)) {
                     am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
                     Intent muteIntent = new Intent(ACTION_SET_MUTE);
                     muteIntent.putExtra("extra_mute", true);
@@ -637,17 +788,37 @@ public class HardwareControl {
             }
         }
 
-        if (isEmulator()) {
-            notifyStatus("Shut down requested (emulator mock)");
-            return;
-        }
         notifyStatus("Shutting down");
         new Thread(new Runnable() {
             @Override
             public void run() {
-                boolean ok = runShutdownCommand();
+                boolean ok = isEmulator() ? false : runShutdownCommand();
                 if (!ok) {
-                    postStatus("Shut down failed (root unavailable)");
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (released) return;
+                            setScreenOff(false);
+                            if (!wasMuted) {
+                                AudioManager manager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+                                if (manager != null) {
+                                    try {
+                                        if (manager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                                            manager.adjustStreamVolume(
+                                                    AudioManager.STREAM_MUSIC,
+                                                    AudioManager.ADJUST_UNMUTE,
+                                                    0);
+                                            broadcastSetMute(false);
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            }
+                            notifyStatus("Shutdown requires root");
+                            Listener l = listener;
+                            if (l != null) l.onWakeRequested();
+                        }
+                    });
                 }
             }
         }, "unit-shutdown").start();
@@ -733,6 +904,244 @@ public class HardwareControl {
         intent.putExtra("extra_param", param);
         intent.putExtra(param, value);
         context.sendBroadcast(intent);
+    }
+
+    // ---------------------------------------------------------------- hardware state sync & reverse handling
+
+    private boolean readHeadlightState() {
+        try {
+            return Settings.System.getInt(context.getContentResolver(), KEY_SYSTEM_LIGHT, 0) != 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void applyHeadlightAutoDim(boolean headlightsOn) {
+        if (released || screenOff || !isHeadlightAutoDimEnabled()) return;
+        boolean night = headlightsOn || isNightDimEnabled();
+        float target = night ? getNightBrightness() : getDayBrightness();
+        if (Math.abs(lastWindowBrightness - target) < 0.001f) return;
+        setBrightness(target);
+    }
+
+    private void flushPrefsAndBlackout() {
+        try {
+            prefs.edit().commit();
+        } catch (Throwable ignored) {
+        }
+        setScreenOff(true);
+    }
+
+    private void enforceWakeVolumeCap() {
+        if (isMuted()) return;
+        float cap = clamp01(getChannelVolume(CHANNEL_WAKE));
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) {
+            if (getChannelVolume(CHANNEL_MEDIA) > cap) {
+                setChannelVolume(CHANNEL_MEDIA, cap);
+                notifyBloodVolume(getMediaVolumePct(), isMuted());
+            }
+            return;
+        }
+        try {
+            if (am.isStreamMute(AudioManager.STREAM_MUSIC)) return;
+        } catch (Throwable ignored) {
+            return;
+        }
+        int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        int current = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        int target = max > 0 ? clamp(Math.round(max * cap), 0, max) : 0;
+        if (current <= target) return;
+        final AudioManager manager = am;
+        final int targetVol = target;
+        final float capFraction = cap;
+        volumeClampRunnable = new Runnable() {
+            private int steps = 0;
+
+            @Override
+            public void run() {
+                volumeClampRunnable = null;
+                if (released) return;
+                if (isMuted()) return;
+                int cur;
+                try {
+                    if (manager.isStreamMute(AudioManager.STREAM_MUSIC)) return;
+                    cur = manager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                } catch (Throwable ignored) {
+                    return;
+                }
+                if (cur <= targetVol) {
+                    if (isMuted()) return;
+                    setChannelVolume(CHANNEL_MEDIA, capFraction);
+                    notifyBloodVolume(getMediaVolumePct(), isMuted());
+                    return;
+                }
+                if (steps >= MAX_CLAMP_STEPS) return;
+                try {
+                    manager.setStreamVolume(AudioManager.STREAM_MUSIC, cur - 1, 0);
+                } catch (Throwable ignored) {
+                    return;
+                }
+                int after;
+                try {
+                    after = manager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                } catch (Throwable ignored) {
+                    return;
+                }
+                if (after >= cur) return;
+                steps++;
+                if (steps >= MAX_CLAMP_STEPS) return;
+                volumeClampRunnable = this;
+                mainHandler.postDelayed(this, 35L);
+            }
+        };
+        mainHandler.post(volumeClampRunnable);
+    }
+
+    private void cancelVolumeClamp() {
+        if (volumeClampRunnable != null) {
+            mainHandler.removeCallbacks(volumeClampRunnable);
+            volumeClampRunnable = null;
+        }
+    }
+
+    private void notifyBloodVolume(int pct, boolean muted) {
+        lastSyncedVolumePct = pct;
+        lastSyncedMuted = muted;
+        Listener l = listener;
+        if (l != null) l.onVolumeChanged(pct, muted);
+    }
+
+    private void syncExternalMute(boolean muted) {
+        if (released || reverseActive) return;
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) {
+            try {
+                boolean currentMute = am.isStreamMute(AudioManager.STREAM_MUSIC);
+                if (currentMute != muted) {
+                    am.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            muted ? AudioManager.ADJUST_MUTE : AudioManager.ADJUST_UNMUTE,
+                            0);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        int pct = getMediaVolumePct();
+        if (pct == lastSyncedVolumePct && muted == lastSyncedMuted) return;
+        notifyBloodVolume(pct, muted);
+    }
+
+    private void syncExternalVolume() {
+        if (released || reverseActive) return;
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        int pct = getMediaVolumePct();
+        boolean muted = isMuted();
+        float fraction = pct / 100f;
+        prefs.edit().putFloat(PREF_VOL_PREFIX + CHANNEL_MEDIA, fraction).apply();
+        lastNwdVolume = clamp(Math.round(fraction * NWD_MAX_VOLUME), 0, NWD_MAX_VOLUME);
+        if (pct == lastSyncedVolumePct && muted == lastSyncedMuted) return;
+        notifyBloodVolume(pct, muted);
+    }
+
+    private void applyNwdVolume(int targetNwd) {
+        int target = clamp(targetNwd, 0, NWD_MAX_VOLUME);
+        if (invokeSettingFeature(
+                "setAudioParam",
+                new Class<?>[]{int.class, int.class},
+                AUDIO_PARA_SYSTEM_VOLUME,
+                target)) {
+            lastNwdVolume = target;
+            return;
+        }
+        sendNwdVolume((float) target / (float) NWD_MAX_VOLUME);
+    }
+
+    private void handleReverseEngage() {
+        if (released || reverseActive) return;
+        reverseActive = true;
+        reverseSavedVolume = -1;
+        reverseSavedMuted = false;
+        reverseMuteApplied = false;
+        reverseLowerApplied = false;
+        Listener l = listener;
+        if (l != null) l.onReverseStateChanged(true);
+
+        int mode = getReverseAudioMode();
+        if (mode == REVERSE_AUDIO_KEEP) return;
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        try {
+            reverseSavedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            reverseSavedMuted = am.isStreamMute(AudioManager.STREAM_MUSIC);
+            if (mode == REVERSE_AUDIO_MUTE) {
+                if (!reverseSavedMuted) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+                    broadcastSetMute(true);
+                    reverseMuteApplied = true;
+                }
+            } else if (mode == REVERSE_AUDIO_LOWER && !reverseSavedMuted) {
+                int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                int half = Math.max(0, reverseSavedVolume / 2);
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, half, 0);
+                if (max > 0) {
+                    applyNwdVolume(Math.round((float) half * NWD_MAX_VOLUME / (float) max));
+                }
+                reverseLowerApplied = true;
+            }
+            lastSyncedVolumePct = getMediaVolumePct();
+            lastSyncedMuted = isMuted();
+        } catch (Throwable t) {
+            Log.w(TAG, "Reverse audio enforcement failed: " + t.getMessage());
+        }
+    }
+
+    private void handleReverseExit() {
+        if (released || !reverseActive) return;
+        reverseActive = false;
+        boolean changedVolume = false;
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am != null && reverseSavedVolume >= 0) {
+            try {
+                if (reverseMuteApplied) {
+                    if (!reverseSavedMuted) {
+                        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+                        broadcastSetMute(false);
+                    }
+                    changedVolume = true;
+                } else if (reverseLowerApplied) {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, reverseSavedVolume, 0);
+                    int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                    if (max > 0) {
+                        applyNwdVolume(Math.round((float) reverseSavedVolume * NWD_MAX_VOLUME / (float) max));
+                    }
+                    if (am.isStreamMute(AudioManager.STREAM_MUSIC) != reverseSavedMuted) {
+                        am.adjustStreamVolume(
+                                AudioManager.STREAM_MUSIC,
+                                reverseSavedMuted ? AudioManager.ADJUST_MUTE : AudioManager.ADJUST_UNMUTE,
+                                0);
+                        broadcastSetMute(reverseSavedMuted);
+                    }
+                    changedVolume = true;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Reverse audio restore failed: " + t.getMessage());
+            }
+        }
+        reverseSavedVolume = -1;
+        reverseSavedMuted = false;
+        reverseMuteApplied = false;
+        reverseLowerApplied = false;
+        lastSyncedVolumePct = getMediaVolumePct();
+        lastSyncedMuted = isMuted();
+        Listener l = listener;
+        if (l != null) {
+            l.onReverseStateChanged(false);
+            if (changedVolume) {
+                l.onVolumeChanged(lastSyncedVolumePct, lastSyncedMuted);
+            }
+        }
     }
 
     // ---------------------------------------------------------------- car & reverse camera
@@ -862,10 +1271,16 @@ public class HardwareControl {
         Runnable uiApply = new Runnable() {
             @Override
             public void run() {
+                if (released) return;
                 try {
                     setBrightness(activeBrightness);
                 } catch (Throwable t) {
                     Log.w(TAG, "Unable to apply startup brightness: " + t.getMessage());
+                }
+                try {
+                    setHeadlightAutoDim(isHeadlightAutoDimEnabled());
+                } catch (Throwable t) {
+                    Log.w(TAG, "Unable to apply headlight auto-dim: " + t.getMessage());
                 }
             }
         };
@@ -881,7 +1296,6 @@ public class HardwareControl {
             putSystemInt("mcu_back_light_day", dayVal);
             invokeSettingFeature("setDayBackLight", new Class<?>[]{int.class}, dayVal);
             putSystemInt("mcu_back_light_night", nightVal);
-            setHeadlightAutoDim(isHeadlightAutoDimEnabled());
             setPictureParams(getContrastPct(), getSaturationPct());
 
             for (int ch = CHANNEL_MEDIA; ch <= CHANNEL_WAKE; ch++) {
@@ -999,10 +1413,23 @@ public class HardwareControl {
     }
 
     public void release() {
+        released = true;
+        cancelVolumeClamp();
         mainHandler.removeCallbacksAndMessages(null);
         try {
             context.unregisterReceiver(keyReceiver);
         } catch (Exception ignored) {
+        }
+        try {
+            context.unregisterReceiver(stateReceiver);
+        } catch (Exception ignored) {
+        }
+        if (headlightObserver != null) {
+            try {
+                context.getContentResolver().unregisterContentObserver(headlightObserver);
+            } catch (Exception ignored) {
+            }
+            headlightObserver = null;
         }
         if (settingServiceBound) {
             try {

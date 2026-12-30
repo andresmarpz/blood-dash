@@ -300,7 +300,7 @@ test "connections overview dispatches phone nav, pair mode, wifi, reconnect, and
     assert s.last == SVTestMsg.ToggleAutoReconnect
 
     sv_click_id(mut scene, mut s, net_card.child("bt_name_pin").child("row"), draw_test_connections)
-    assert s.last == SVTestMsg.OpenPairing
+    assert s.last == SVTestMsg.EditBtName
 }
 
 test "connections phone details handles connected phone, other devices, and empty fallback" {

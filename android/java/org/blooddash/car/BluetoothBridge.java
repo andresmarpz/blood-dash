@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.os.Handler;
@@ -70,6 +71,7 @@ public class BluetoothBridge {
     private static final String ACTION_A2DP_CONTROL = "com.nwd.ACTION_A2DP_CONTROL_COMMAND";
     private static final String ACTION_DISCONNECT_BT = "com.nwd.ACTION_DICONNECT_BT_COMMAND";
     private static final String ACTION_BT_VOICE_DIAL = "com.nwd.ACTION_BT_VOICE_DIAL";
+    private static final String ACTION_HFP_OPERATION = "com.nwd.bluetooth.hfp.operation";
     private static final String ACTION_BT_INCOMING_CALL = "com.bt.ACTION_BT_INCOMING_CALL";
     private static final String ACTION_BT_INCOMING_NUMBER = "com.bt.ACTION_BT_INCOMING_NUMBER";
     private static final String ACTION_BT_INCOMING_NAME = "com.bt.ACTION_BT_INCOMING_NAME";
@@ -102,6 +104,7 @@ public class BluetoothBridge {
     private boolean released = false;
     private boolean mockMode = false;
     private boolean serialEnabled = false;
+    private boolean btServicePresent = false;
     private volatile boolean serialAvailable = false;
 
     private int btState = BT_DISCONNECTED;
@@ -147,30 +150,32 @@ public class BluetoothBridge {
     private final Runnable reconnectRunnable = new Runnable() {
         @Override
         public void run() {
-            reconnectPending = false;
-            if (released || !autoReconnect) return;
-            if (isConnected() || pairedNames.isEmpty() || manualDisconnect) return;
-            reconnectAttempts++;
-            if (mockMode) {
-                mockConnect(activePairedIdx, true);
-                return;
-            }
-            setBtState(BT_CONNECTING);
-            setToast("Reconnecting Bluetooth");
-            if (serialAvailable) {
-                sendAt("AT#MG");
-                if (activeAddr.length() == 12) {
-                    sendAt("AT#MI" + activeAddr);
-                } else {
-                    sendAt("AT#MI");
+            synchronized (BluetoothBridge.this) {
+                reconnectPending = false;
+                if (released || !autoReconnect) return;
+                if (isConnected() || pairedNames.isEmpty() || manualDisconnect) return;
+                reconnectAttempts++;
+                if (mockMode) {
+                    mockConnect(activePairedIdx, true);
+                    return;
                 }
-                sendAt("AT#DC");
-            } else {
-                reconnectViaBroadcast();
-            }
-            notifyState();
-            if (!isConnected()) {
-                scheduleReconnectNext();
+                setBtState(BT_CONNECTING);
+                setToast("Reconnecting Bluetooth");
+                if (serialAvailable) {
+                    sendAt("AT#MG");
+                    if (activeAddr.length() == 12) {
+                        sendAt("AT#MI" + activeAddr);
+                    } else {
+                        sendAt("AT#MI");
+                    }
+                    sendAt("AT#DC");
+                } else {
+                    reconnectViaBroadcast();
+                }
+                notifyState();
+                if (!isConnected()) {
+                    scheduleReconnectNext();
+                }
             }
         }
     };
@@ -231,15 +236,18 @@ public class BluetoothBridge {
         context.registerReceiver(btReceiver, filter);
 
         boolean hasSerial = new File(GOC_SERIAL).exists();
-        boolean hasBc03 = isPackageInstalled(BC03_PACKAGE);
-        if (!hasSerial && !hasBc03) {
+        boolean bc03Active = isBc03Active();
+        if (!hasSerial && !bc03Active) {
             mockMode = true;
             initMockState();
             return;
         }
 
         mockMode = false;
-        serialEnabled = hasSerial;
+        btServicePresent = bc03Active;
+        // The stock com.bt.bc03 service owns /dev/goc_serial. Opening it here would
+        // create a competing UART reader and corrupt firmware frames.
+        serialEnabled = hasSerial && !bc03Active;
         if (serialEnabled) {
             startSerialThreads();
             sendAt("AT#MG");
@@ -252,22 +260,34 @@ public class BluetoothBridge {
         }
     }
 
-    private boolean isPackageInstalled(String pkg) {
+    private boolean isBc03Active() {
         try {
-            context.getPackageManager().getPackageInfo(pkg, 0);
-            return true;
-        } catch (PackageManager.NameNotFoundException e) {
-            return false;
+            PackageManager pm = context.getPackageManager();
+            ApplicationInfo info = pm.getApplicationInfo(BC03_PACKAGE, 0);
+            if (!info.enabled) return false;
+            int setting = pm.getApplicationEnabledSetting(BC03_PACKAGE);
+            return setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                    && setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                    && setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED;
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private boolean hasCommandTransport() {
+        return mockMode || serialAvailable || btServicePresent;
+    }
+
+    private void reportServiceUnavailable() {
+        statusToast = "Bluetooth service unavailable";
+        notifyState();
     }
 
     public boolean isMockMode() {
         return mockMode;
     }
 
-    public boolean isConnected() {
+    public synchronized boolean isConnected() {
         return btState == BT_CONNECTED;
     }
 
@@ -340,7 +360,7 @@ public class BluetoothBridge {
 
     // ---------------------------------------------------------------- commands
 
-    public void enterPairMode() {
+    public synchronized void enterPairMode() {
         manualDisconnect = false;
         if (btState != BT_PAIRING) {
             pairingReturnState = btState;
@@ -353,50 +373,57 @@ public class BluetoothBridge {
             mainHandler.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (released || !mockMode || token != mockPairToken || btState != BT_PAIRING) return;
-                    if (pairedNames.size() >= MAX_PAIRED) {
-                        statusToast = "Pairing mode: list full";
+                    synchronized (BluetoothBridge.this) {
+                        if (released || !mockMode || token != mockPairToken || btState != BT_PAIRING) return;
+                        if (pairedNames.size() >= MAX_PAIRED) {
+                            statusToast = "Pairing mode: list full";
+                            notifyState();
+                            return;
+                        }
+                        String name = "New Phone";
+                        int suffix = 2;
+                        while (pairedNames.contains(name)) {
+                            name = "New Phone " + suffix;
+                            suffix++;
+                        }
+                        pairedNames.add(name);
+                        pairedAddrs.add(String.format("0000%08X", pairedNames.size() * 0x11111111));
+                        statusToast = "Paired " + name;
                         notifyState();
-                        return;
                     }
-                    String name = "New Phone";
-                    int suffix = 2;
-                    while (pairedNames.contains(name)) {
-                        name = "New Phone " + suffix;
-                        suffix++;
-                    }
-                    pairedNames.add(name);
-                    pairedAddrs.add(String.format("0000%08X", pairedNames.size() * 0x11111111));
-                    statusToast = "Paired " + name;
-                    notifyState();
                 }
             }, 2200L);
             mainHandler.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (released || !mockMode || token != mockPairToken || btState != BT_PAIRING) return;
-                    if (pairingReturnState == BT_CONNECTED && !pairedNames.isEmpty()) {
-                        activePairedIdx = clampIndex(activePairedIdx);
-                        activeAddr = pairedAddrs.get(activePairedIdx);
-                        btDevice = pairedNames.get(activePairedIdx);
-                        btState = BT_CONNECTED;
-                        setPlayingState(true);
-                    } else {
-                        btState = BT_DISCONNECTED;
+                    synchronized (BluetoothBridge.this) {
+                        if (released || !mockMode || token != mockPairToken || btState != BT_PAIRING) return;
+                        if (pairingReturnState == BT_CONNECTED && !pairedNames.isEmpty()) {
+                            activePairedIdx = clampIndex(activePairedIdx);
+                            activeAddr = pairedAddrs.get(activePairedIdx);
+                            btDevice = pairedNames.get(activePairedIdx);
+                            btState = BT_CONNECTED;
+                            setPlayingState(true);
+                        } else {
+                            btState = BT_DISCONNECTED;
+                        }
+                        statusToast = "Pairing mode ended";
+                        notifyState();
                     }
-                    statusToast = "Pairing mode ended";
-                    notifyState();
                 }
             }, 5000L);
             return;
         }
 
+        if (!serialAvailable) {
+            setToast("Pairing mode requires serial BT control");
+            notifyState();
+            return;
+        }
         btState = BT_PAIRING;
         setToast("Pairing mode active");
-        if (serialAvailable) {
-            sendAt("AT#DS1");
-            sendAt("AT#SD");
-        }
+        sendAt("AT#DS1");
+        sendAt("AT#SD");
         notifyState();
         mainHandler.postDelayed(new Runnable() {
             @Override
@@ -408,7 +435,7 @@ public class BluetoothBridge {
         }, 60000L);
     }
 
-    private void finishPairingState() {
+    private synchronized void finishPairingState() {
         if (btState != BT_PAIRING) return;
         if (hfpLinked || a2dpLinked || avrcpLinked) {
             btState = BT_CONNECTED;
@@ -420,7 +447,7 @@ public class BluetoothBridge {
         notifyState();
     }
 
-    public void reconnect() {
+    public synchronized void reconnect() {
         manualDisconnect = false;
         cancelReconnect();
         if (mockMode) {
@@ -454,7 +481,7 @@ public class BluetoothBridge {
         notifyState();
     }
 
-    public void disconnect() {
+    public synchronized void disconnect() {
         manualDisconnect = true;
         cancelReconnect();
         mockConnectToken++;
@@ -481,7 +508,7 @@ public class BluetoothBridge {
         notifyState();
     }
 
-    public void connectDevice(int index) {
+    public synchronized void connectDevice(int index) {
         if (mockMode) {
             manualDisconnect = false;
             mockConnect(index, true);
@@ -514,10 +541,19 @@ public class BluetoothBridge {
         scheduleReconnect(9000L);
     }
 
-    public void forgetDevice(int index) {
+    public synchronized void forgetDevice(int index) {
         if (index < 0 || index >= pairedNames.size()) {
             setToast("No device to forget");
             notifyState();
+            return;
+        }
+        if (!mockMode && !serialAvailable && btServicePresent) {
+            setToast("Unpair unavailable while stock BT service owns radio");
+            notifyState();
+            return;
+        }
+        if (!mockMode && !serialAvailable && !btServicePresent) {
+            reportServiceUnavailable();
             return;
         }
         String name = pairedNames.get(index);
@@ -561,7 +597,7 @@ public class BluetoothBridge {
         }
     }
 
-    public void nextTrack() {
+    public synchronized void nextTrack() {
         if (mockMode) {
             mockTrackIdx = (mockTrackIdx + 1) % MOCK_TRACK_TITLES.length;
             setPlayingState(true);
@@ -578,7 +614,7 @@ public class BluetoothBridge {
         notifyState();
     }
 
-    public void previousTrack() {
+    public synchronized void previousTrack() {
         if (mockMode) {
             mockTrackIdx = (mockTrackIdx - 1 + MOCK_TRACK_TITLES.length) % MOCK_TRACK_TITLES.length;
             setPlayingState(true);
@@ -595,7 +631,7 @@ public class BluetoothBridge {
         notifyState();
     }
 
-    public void playPause() {
+    public synchronized void playPause() {
         if (mockMode) {
             setPlayingState(!isPlaying);
             statusToast = isPlaying ? "Playing" : "Paused";
@@ -612,7 +648,7 @@ public class BluetoothBridge {
         notifyState();
     }
 
-    public void play() {
+    public synchronized void play() {
         if (mockMode) {
             setPlayingState(true);
             notifyState();
@@ -627,7 +663,7 @@ public class BluetoothBridge {
         notifyState();
     }
 
-    public void pause() {
+    public synchronized void pause() {
         if (mockMode) {
             setPlayingState(false);
             notifyState();
@@ -642,7 +678,7 @@ public class BluetoothBridge {
         notifyState();
     }
 
-    public void voiceDial() {
+    public synchronized void voiceDial() {
         if (mockMode) {
             statusToast = "Voice dial";
             notifyState();
@@ -654,30 +690,72 @@ public class BluetoothBridge {
         context.sendBroadcast(new Intent(ACTION_BT_VOICE_DIAL));
     }
 
-    public void answerCall() {
-        enterActiveCall(callCaller);
-        statusToast = "Call answered";
-        if (!mockMode && serialAvailable) {
+    public synchronized void answerCall() {
+        if (!hasCommandTransport()) {
+            reportServiceUnavailable();
+            return;
+        }
+        if (mockMode) {
+            enterActiveCall(callCaller);
+        } else if (serialAvailable) {
             sendAt("AT#CE");
+        } else {
+            sendHfpOperation(2);
         }
+        statusToast = "Call answered";
         notifyState();
     }
 
-    public void hangUpCall() {
-        clearCallState();
-        statusToast = "Call ended";
-        if (!mockMode && serialAvailable) {
+    public synchronized void hangUpCall() {
+        if (!hasCommandTransport()) {
+            reportServiceUnavailable();
+            return;
+        }
+        if (mockMode) {
+            clearCallState();
+        } else if (serialAvailable) {
             sendAt("AT#CG");
+        } else {
+            sendHfpOperation(3);
         }
+        statusToast = "Call ended";
         notifyState();
     }
 
-    public void toggleCallMute() {
+    public synchronized void toggleCallMute() {
+        if (!hasCommandTransport()) {
+            reportServiceUnavailable();
+            return;
+        }
+        if (mockMode) {
+            callMuted = !callMuted;
+            applyMicMute(callMuted);
+            statusToast = callMuted ? "Call muted" : "Call unmuted";
+            notifyState();
+            return;
+        }
+        if (!serialAvailable) {
+            if (audioManager == null) {
+                statusToast = "Call mute unavailable";
+                notifyState();
+                return;
+            }
+            try {
+                audioManager.setMicrophoneMute(!callMuted);
+                callMuted = audioManager.isMicrophoneMute();
+            } catch (Exception e) {
+                Log.w(TAG, "setMicrophoneMute failed: " + e.getMessage());
+                statusToast = "Call mute unavailable";
+                notifyState();
+                return;
+            }
+            statusToast = callMuted ? "Call muted" : "Call unmuted";
+            notifyState();
+            return;
+        }
         callMuted = !callMuted;
         applyMicMute(callMuted);
-        if (!mockMode && serialAvailable) {
-            sendAt(callMuted ? "AT#CM0" : "AT#CM1");
-        }
+        sendAt(callMuted ? "AT#CM0" : "AT#CM1");
         statusToast = callMuted ? "Call muted" : "Call unmuted";
         notifyState();
     }
@@ -802,9 +880,13 @@ public class BluetoothBridge {
     }
 
     private void reconnectViaBroadcast() {
-        Intent intent = new Intent(ACTION_BT_START_SERVICE);
-        intent.setPackage(BC03_PACKAGE);
-        context.sendBroadcast(intent);
+        try {
+            Intent intent = new Intent(ACTION_BT_START_SERVICE);
+            intent.setPackage(BC03_PACKAGE);
+            context.startService(intent);
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to start BC03 service: " + e.getMessage());
+        }
         broadcastQueryId3();
     }
 
@@ -820,7 +902,14 @@ public class BluetoothBridge {
         context.sendBroadcast(intent);
     }
 
-    private void handleBroadcast(Intent intent) {
+    private void sendHfpOperation(int operation) {
+        Intent intent = new Intent(ACTION_HFP_OPERATION);
+        intent.setPackage(BC03_PACKAGE);
+        intent.putExtra("extra_hfp_operation", operation);
+        context.sendBroadcast(intent);
+    }
+
+    private synchronized void handleBroadcast(Intent intent) {
         if (released) return;
         String action = intent.getAction();
         if (Intent.ACTION_SCREEN_ON.equals(action)) {
@@ -833,10 +922,18 @@ public class BluetoothBridge {
         if (ACTION_BT_STATE_CHANGE.equals(action)) {
             int state = intent.getIntExtra("extra_bt_state", -1);
             if (state == 3) {
-                hfpLinked = true;
-                if (btState < BT_CONNECTED) {
-                    setBtState(BT_CONNECTED);
-                    notifyState();
+                // State 3 means the Bluetooth module is open/idle, not HFP connected.
+                if (!hfpLinked && !a2dpLinked && !avrcpLinked && btState != BT_PAIRING) {
+                    if (btState == BT_CONNECTED) {
+                        setDisconnectedState();
+                        notifyState();
+                    } else if (btState == BT_CONNECTING) {
+                        setBtState(BT_DISCONNECTED);
+                        notifyState();
+                    }
+                    if (autoReconnect && !manualDisconnect && !pairedNames.isEmpty()) {
+                        scheduleReconnect(500L);
+                    }
                 }
             } else if (state == 0) {
                 hfpLinked = false;
@@ -845,7 +942,7 @@ public class BluetoothBridge {
                 setDisconnectedState();
                 notifyState();
             } else if (state == 1 || state == 2) {
-                if (btState == BT_DISCONNECTED) {
+                if (btState == BT_DISCONNECTED && state == 2) {
                     setBtState(BT_CONNECTING);
                     notifyState();
                 }
@@ -1067,7 +1164,7 @@ public class BluetoothBridge {
         return "";
     }
 
-    private void rememberPaired(String name, String address) {
+    private synchronized void rememberPaired(String name, String address) {
         if (address.length() != 12 || name.length() == 0) return;
         for (int i = 0; i < pairedAddrs.size(); i++) {
             if (pairedAddrs.get(i).equalsIgnoreCase(address)) {
@@ -1087,7 +1184,7 @@ public class BluetoothBridge {
         }
     }
 
-    private void handleSerialFrame(byte[] raw) {
+    private synchronized void handleSerialFrame(byte[] raw) {
         if (raw.length < 2) return;
         String op = new String(raw, 0, 2, StandardCharsets.UTF_8);
         if ("MI".equals(op)) {
@@ -1308,7 +1405,7 @@ public class BluetoothBridge {
         notifyState();
     }
 
-    private void handleMxFrame(String rest) {
+    private synchronized void handleMxFrame(String rest) {
         if (rest.length() < 2) return;
         int idx = rest.charAt(0) - '0';
         if (idx < 0 || idx > 9) return;
@@ -1377,7 +1474,7 @@ public class BluetoothBridge {
 
     // ---------------------------------------------------------------- reconnect
 
-    private void scheduleReconnect(long delayMs) {
+    private synchronized void scheduleReconnect(long delayMs) {
         if (released || !autoReconnect) return;
         if (manualDisconnect || isConnected() || pairedNames.isEmpty()) return;
         if (reconnectPending) return;
@@ -1385,7 +1482,7 @@ public class BluetoothBridge {
         mainHandler.postDelayed(reconnectRunnable, delayMs);
     }
 
-    private void scheduleReconnectNext() {
+    private synchronized void scheduleReconnectNext() {
         if (released || !autoReconnect || isConnected() || pairedNames.isEmpty() || manualDisconnect) return;
         if (reconnectPending) return;
         int shift = Math.min(reconnectAttempts - 1, 5);
@@ -1404,7 +1501,7 @@ public class BluetoothBridge {
 
     // ---------------------------------------------------------------- mock path
 
-    private void initMockState() {
+    private synchronized void initMockState() {
         pairedNames.clear();
         pairedAddrs.clear();
         pairedNames.add("iPhone");
@@ -1431,14 +1528,14 @@ public class BluetoothBridge {
         resetTrackProgress(MOCK_TRACK_DURATIONS[mockTrackIdx % MOCK_TRACK_DURATIONS.length]);
     }
 
-    private int clampIndex(int index) {
+    private synchronized int clampIndex(int index) {
         if (pairedNames.isEmpty()) return 0;
         if (index < 0) return 0;
         if (index >= pairedNames.size()) return pairedNames.size() - 1;
         return index;
     }
 
-    private void mockConnect(final int index, boolean showReconnectToast) {
+    private synchronized void mockConnect(final int index, boolean showReconnectToast) {
         final int idx = clampIndex(index);
         if (pairedNames.isEmpty()) {
             statusToast = "No paired device";
@@ -1459,17 +1556,19 @@ public class BluetoothBridge {
         mainHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (released || !mockMode || token != mockConnectToken) return;
-                hfpLinked = true;
-                a2dpLinked = true;
-                avrcpLinked = true;
-                btState = BT_CONNECTED;
-                btDevice = name;
-                setPlayingState(true);
-                statusToast = "Connected to " + name;
-                mockTrackIdx = 0;
-                applyMockTrack();
-                notifyState();
+                synchronized (BluetoothBridge.this) {
+                    if (released || !mockMode || token != mockConnectToken) return;
+                    hfpLinked = true;
+                    a2dpLinked = true;
+                    avrcpLinked = true;
+                    btState = BT_CONNECTED;
+                    btDevice = name;
+                    setPlayingState(true);
+                    statusToast = "Connected to " + name;
+                    mockTrackIdx = 0;
+                    applyMockTrack();
+                    notifyState();
+                }
             }
         }, 900L);
     }
@@ -1478,7 +1577,7 @@ public class BluetoothBridge {
         btState = state;
     }
 
-    private void setToast(String message) {
+    private synchronized void setToast(String message) {
         statusToast = message;
     }
 

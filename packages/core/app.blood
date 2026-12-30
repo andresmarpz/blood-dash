@@ -37,6 +37,8 @@ pub const ACTION_APP_GALLERY: i32 = 7404
 pub const ACTION_APP_CALENDAR: i32 = 7405
 pub const ACTION_APP_CLOCK: i32 = 7406
 pub const ACTION_APP_TERMINAL: i32 = 7407
+pub const ACTION_GPS_RESET_TRIP: i32 = 7501
+pub const ACTION_REQUEST_LOCATION_PERM: i32 = 7502
 pub const ACTION_VOLUME_HUD_POS_BASE: i32 = 5960
 pub const VOLUME_HUD_DURATION_NS: u64 = 2_400_000_000u64
 
@@ -70,6 +72,7 @@ pub enum DashMsg {
     OpenPowerDialog
     ClosePowerDialog
     PowerSelect { action: graphite.PowerAction }
+    WakeScreen
     OpenConfirm { kind: ConfirmKind, subject_idx: i32 }
     CloseConfirm
     ExecuteConfirm
@@ -103,6 +106,7 @@ pub enum DashMsg {
     OpenPhoneDetails { idx: i32 }
     OpenPairing
     CancelPairing
+    ShowBtInfoToast
     OpenWifiSettings
     ConnectPhone { idx: i32 }
     DisconnectPhone { idx: i32 }
@@ -142,6 +146,7 @@ pub enum DashMsg {
     // Files browser
     FilesSelectRoot { root: StorageRoot }
     FilesRowClick { idx: u64 }
+    FilesCycleKindFilter
     FilesToggleSort
     FilesToggleSelect
     FilesDoneSelect
@@ -186,6 +191,7 @@ pub struct DashModel {
     pub wifi_conn_idx: i32 = 0
     pub bt_state: i32 = 2         // 0=off/disc, 1=connecting, 2=connected, 3=pairing
     pub carplay_state: i32 = 2    // 0=idle, 1=connecting, 2=connected, 3=stalled
+    pub carplay_wireless: bool = false
     pub is_playing: bool = true
     pub muted: bool = false
     pub night_dim: bool = false
@@ -247,6 +253,14 @@ pub struct DashModel {
     pub trip_km: f32 = 18.4
     pub trip_min: i32 = 32
     pub avg_kmh: i32 = 34
+    pub host_gps_active: bool = false
+    pub host_bt_active: bool = false
+    pub gps_lat_e5: i32 = 0
+    pub gps_lon_e5: i32 = 0
+    pub gps_heading_deg: i32 = -1
+    pub gps_altitude_m: i32 = 0
+    pub gps_satellites: i32 = 0
+    pub gps_utc_sec: i64 = 0
 
     pub bt_device: str = "Andrés’ iPhone"
     pub paired_count: i32 = 2
@@ -255,6 +269,7 @@ pub struct DashModel {
     pub track_title: str = "Neon Drive"
     pub track_artist: str = "Synthwave Radio"
     pub status_toast: str = ""
+    pub toast_ttl: f32 = 0.0
 
     pub pending_actions: Vec<i32> = []
 }
@@ -416,7 +431,7 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                 "hero",
                 graphite.HomeProjectionProps<DashMsg> {
                     state: projection_state_of(s.carplay_state)
-                    connection: graphite.ConnectionKind.Usb
+                    connection: if s.carplay_wireless { graphite.ConnectionKind.Wireless } else { graphite.ConnectionKind.Usb }
                     phone_name: s.bt_device.clone()
                     on_cta: DashMsg.OpenCarPlay
                 },
@@ -522,41 +537,7 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
             }
         }
 
-        // Power modal dialog
-        if s.power_dialog_open {
-            graphite.dialog(
-                mut v,
-                "power_dlg",
-                "Power",
-                600.0,
-                20.0,
-                .Some(DashMsg.ClosePowerDialog),
-                |mut v| {
-                    graphite.power_row(mut v, "sleep", graphite.PowerAction.ScreenOff, DashMsg.PowerSelect { action: graphite.PowerAction.ScreenOff })
-                    graphite.power_row(mut v, "reboot", graphite.PowerAction.RestartSystem, DashMsg.PowerSelect { action: graphite.PowerAction.RestartSystem })
-                    graphite.power_row(mut v, "off", graphite.PowerAction.ShutDown, DashMsg.PowerSelect { action: graphite.PowerAction.ShutDown })
-                },
-                |mut v| {
-                    graphite.compact_button(mut v, "cancel", "Cancel", graphite.CompactTone.Normal, false, 112.0, false, DashMsg.ClosePowerDialog)
-                },
-            )
-        }
-
-        // Confirmation modal dialog
-        if s.confirm_kind != ConfirmKind.None {
-            confirm_dialog(
-                mut v,
-                "home_confirm",
-                s.confirm_kind,
-                confirm_subject_name(s),
-                DashMsg.CloseConfirm,
-                DashMsg.ExecuteConfirm,
-            )
-        }
-
-        draw_quick_shade(s, mut v)
-        draw_status_toast(s, mut v)
-        draw_volume_hud(s, mut v)
+        draw_global_overlays(s, mut v)
     }
 }
 
@@ -636,7 +617,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     on_open_pairing: DashMsg.OpenPairing
                     on_open_wifi: DashMsg.OpenWifiSettings
                     on_toggle_auto_reconnect: DashMsg.ToggleAutoReconnect
-                    on_edit_bt_name: DashMsg.OpenPairing
+                    on_edit_bt_name: DashMsg.ShowBtInfoToast
                     on_cancel_pairing: DashMsg.CancelPairing
                     on_choose_wifi: DashMsg.ScanWifi
                     on_open_saved_networks: DashMsg.OpenAndroidSettings
@@ -785,20 +766,7 @@ priv fn draw_settings(s: DashModel, mut v: ui.View<DashMsg>) {
             )
         }
 
-        if s.confirm_kind != ConfirmKind.None {
-            confirm_dialog(
-                mut v,
-                "settings_confirm",
-                s.confirm_kind,
-                confirm_subject_name(s),
-                DashMsg.CloseConfirm,
-                DashMsg.ExecuteConfirm,
-            )
-        }
-
-        draw_quick_shade(s, mut v)
-        draw_status_toast(s, mut v)
-        draw_volume_hud(s, mut v)
+        draw_global_overlays(s, mut v)
     }
 }
 
@@ -898,6 +866,88 @@ priv fn draw_status_toast(s: DashModel, mut v: ui.View<DashMsg>) {
     }
 }
 
+priv fn draw_global_call_banner(s: DashModel, mut v: ui.View<DashMsg>) {
+    let wrap_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+    })
+    v.col(
+        "global_call_banner",
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            pad: ui.Insets { left: graphite.SPACE_EDGE, top: 10.0, right: graphite.SPACE_EDGE, bottom: 0.0 }
+            style: wrap_st
+        },
+    ) { mut v =>
+        call_topbar_banner(
+            mut v,
+            "call",
+            CallBannerProps<DashMsg> {
+                state: s.call_state
+                caller: s.call_caller.clone()
+                elapsed_s: s.call_elapsed_s
+                call_muted: s.call_muted
+                on_answer: DashMsg.AnswerCall
+                on_decline: DashMsg.DeclineOrHangupCall
+                on_mute: DashMsg.ToggleCallMute
+                on_hangup: DashMsg.DeclineOrHangupCall
+            },
+        )
+    }
+}
+
+/// Shared global overlay layer invoked from every screen stack (lowest to highest precedence):
+/// floating call banner, quick shade, power modal, confirm modal, toast, volume HUD, wake shield.
+priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
+    if s.screen != Screen.Home && s.call_state != CallState.None {
+        draw_global_call_banner(s, mut v)
+    }
+
+    draw_quick_shade(s, mut v)
+
+    if s.power_dialog_open {
+        graphite.dialog(
+            mut v,
+            "power_dlg",
+            "Power",
+            600.0,
+            20.0,
+            .Some(DashMsg.ClosePowerDialog),
+            |mut v| {
+                graphite.power_row(mut v, "sleep", graphite.PowerAction.ScreenOff, DashMsg.PowerSelect { action: graphite.PowerAction.ScreenOff })
+                graphite.power_row(mut v, "reboot", graphite.PowerAction.RestartSystem, DashMsg.PowerSelect { action: graphite.PowerAction.RestartSystem })
+                graphite.power_row(mut v, "off", graphite.PowerAction.ShutDown, DashMsg.PowerSelect { action: graphite.PowerAction.ShutDown })
+            },
+            |mut v| {
+                graphite.compact_button(mut v, "cancel", "Cancel", graphite.CompactTone.Normal, false, 112.0, false, DashMsg.ClosePowerDialog)
+            },
+        )
+    }
+
+    if s.confirm_kind != ConfirmKind.None {
+        confirm_dialog(
+            mut v,
+            "confirm_dlg",
+            s.confirm_kind,
+            confirm_subject_name(s),
+            DashMsg.CloseConfirm,
+            DashMsg.ExecuteConfirm,
+        )
+    }
+
+    draw_status_toast(s, mut v)
+    draw_volume_hud(s, mut v)
+
+    wake_shield_overlay(
+        mut v,
+        "wake_shield",
+        s.screen_off,
+        fmt_clock(s.hour, s.minute),
+        DashMsg.WakeScreen,
+    )
+}
+
 pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
     match s.screen {
         Screen.Home => draw_home(s, mut v)
@@ -912,9 +962,7 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
                     DashMsg.CycleAppCategory,
                     |app| DashMsg.LaunchApp { app },
                 )
-                draw_quick_shade(s, mut v)
-                draw_status_toast(s, mut v)
-                draw_volume_hud(s, mut v)
+                draw_global_overlays(s, mut v)
             }
         }
         Screen.Files => {
@@ -925,7 +973,7 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
                     s.files,
                     FilesViewActions<DashMsg> {
                         on_back: DashMsg.BackHome
-                        on_search: DashMsg.FilesToggleSort
+                        on_search: DashMsg.FilesCycleKindFilter
                         on_toggle_sort: DashMsg.FilesToggleSort
                         on_toggle_select: DashMsg.FilesToggleSelect
                         on_open_copy: DashMsg.FilesOpenCopy
@@ -941,9 +989,7 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
                     |root| DashMsg.FilesSelectRoot { root },
                     |idx| DashMsg.FilesRowClick { idx },
                 )
-                draw_quick_shade(s, mut v)
-                draw_status_toast(s, mut v)
-                draw_volume_hud(s, mut v)
+                draw_global_overlays(s, mut v)
             }
         }
     }
@@ -955,6 +1001,11 @@ priv fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
 
 priv fn clamp_pct(v: i32) -> i32 {
     clamp_i32(v, 0, 100)
+}
+
+priv fn set_toast(mut s: DashModel, text: str) {
+    s.status_toast = text.clone()
+    s.toast_ttl = 3.0
 }
 
 pub const SETTINGS_COUNT: u64 = 27u64
@@ -995,11 +1046,110 @@ pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 27]) {
     m.brightness = if m.night_dim { m.night_brightness } else { m.day_brightness }
 }
 
+/// Wakes the screen from the black wake shield and restores active brightness/backlight.
+/// Returns true when the screen was off and has now been woken.
+pub fn wake_screen(mut s: DashModel) -> bool {
+    if !s.screen_off {
+        return false
+    }
+    s.screen_off = false
+    let target = clamp_pct(s.brightness)
+    s.brightness = target
+    s.pending_actions.push(5900)
+    s.pending_actions.push(2000 + target)
+    true
+}
+
+/// Handles Android Back in strict overlay/sub-view/screen priority order.
+/// Returns true when Back was handled, false when already idle on Home.
+pub fn nav_back(mut s: DashModel) -> bool {
+    if s.screen_off {
+        return wake_screen(mut s)
+    }
+    if s.confirm_kind != ConfirmKind.None {
+        s.confirm_kind = ConfirmKind.None
+        return true
+    }
+    if s.power_dialog_open {
+        s.power_dialog_open = false
+        return true
+    }
+    if s.eq_presets_open {
+        s.eq_presets_open = false
+        return true
+    }
+    if s.quick_shade_open {
+        s.quick_shade_open = false
+        return true
+    }
+    if s.dock_open {
+        s.dock_open = false
+        return true
+    }
+    if s.screen == Screen.Files && !(s.files.modal is .None) {
+        s.files.close_modal()
+        return true
+    }
+    if s.screen == Screen.Files && s.files.select_mode {
+        s.files.select_mode = false
+        s.files.clear_selection()
+        return true
+    }
+    if s.screen == Screen.Files && s.files.subpath.len() > 0u64 {
+        s.pending_actions.push(ACTION_FILES_NAV_UP)
+        return true
+    }
+    if s.screen == Screen.Settings
+        && s.settings_section == graphite.SettingsSection.Connections
+        && s.connections_sub != ConnectionsSubView.Overview
+    {
+        s.connections_sub = ConnectionsSubView.Overview
+        return true
+    }
+    if s.screen != Screen.Home {
+        s.connections_sub = ConnectionsSubView.Overview
+        s.screen = Screen.Home
+        return true
+    }
+    false
+}
+
+/// Dismisses transient overlays and returns to Home when the launcher is resumed via physical Home.
+pub fn on_home_resume(mut s: DashModel) -> bool {
+    let changed = s.screen != Screen.Home
+        || s.connections_sub != ConnectionsSubView.Overview
+        || s.dock_open
+        || s.quick_shade_open
+        || s.power_dialog_open
+        || s.eq_presets_open
+        || s.confirm_kind != ConfirmKind.None
+        || !(s.files.modal is .None)
+        || s.files.select_mode
+    s.screen = Screen.Home
+    s.connections_sub = ConnectionsSubView.Overview
+    s.dock_open = false
+    s.quick_shade_open = false
+    s.power_dialog_open = false
+    s.eq_presets_open = false
+    s.confirm_kind = ConfirmKind.None
+    s.confirm_subject_idx = 0
+    if !(s.files.modal is .None) {
+        s.files.close_modal()
+    }
+    if s.files.select_mode {
+        s.files.select_mode = false
+        s.files.clear_selection()
+    }
+    let woke = wake_screen(mut s)
+    changed || woke
+}
+
 pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
     match move msg {
         DashMsg.OpenCarPlay => {
             if s.carplay_state == 3 {
-                s.pending_actions.push(ACTION_RESTART_CARPLAY)
+                s.confirm_kind = ConfirmKind.RestartCarPlay
+                s.confirm_subject_idx = 0
             } else {
                 s.pending_actions.push(ACTION_CARPLAY)
             }
@@ -1077,6 +1227,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.power_dialog_open = true
         }
         DashMsg.ClosePowerDialog => s.power_dialog_open = false
+        DashMsg.WakeScreen => {
+            let _ = wake_screen(mut s)
+        }
         DashMsg.PowerSelect { action } => {
             s.power_dialog_open = false
             s.quick_shade_open = false
@@ -1112,23 +1265,30 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                     s.pending_actions.push(30 + clamped)
                     s.connections_sub = ConnectionsSubView.Overview
                 }
+                ConfirmKind.ResetTrip => s.pending_actions.push(ACTION_GPS_RESET_TRIP)
                 ConfirmKind.None => {}
             }
         }
 
         // Calls & media
         DashMsg.AnswerCall => {
-            s.call_state = CallState.Active
-            s.call_elapsed_s = 0
+            if !s.host_bt_active {
+                s.call_state = CallState.Active
+                s.call_elapsed_s = 0
+            }
             s.pending_actions.push(ACTION_CALL_ANSWER)
         }
         DashMsg.DeclineOrHangupCall => {
-            s.call_state = CallState.None
-            s.call_muted = false
+            if !s.host_bt_active {
+                s.call_state = CallState.None
+                s.call_muted = false
+            }
             s.pending_actions.push(ACTION_CALL_HANGUP)
         }
         DashMsg.ToggleCallMute => {
-            s.call_muted = !s.call_muted
+            if !s.host_bt_active {
+                s.call_muted = !s.call_muted
+            }
             s.pending_actions.push(ACTION_CALL_MUTE)
         }
         DashMsg.MediaPrev => s.pending_actions.push(ACTION_MEDIA_PREV)
@@ -1161,15 +1321,24 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
         }
         DashMsg.DemoCycleSpeed => {
-            s.gps_state = graphite.GpsState.Driving
-            s.speed_kmh = if s.speed_kmh < 40.0 {
-                48.0
-            } else if s.speed_kmh < 90.0 {
-                112.0
-            } else if s.speed_kmh < 150.0 {
-                164.0
+            if s.host_gps_active {
+                if s.gps_state == graphite.GpsState.GpsOff {
+                    s.pending_actions.push(ACTION_REQUEST_LOCATION_PERM)
+                } else {
+                    s.confirm_kind = ConfirmKind.ResetTrip
+                    s.confirm_subject_idx = 0
+                }
             } else {
-                0.0
+                s.gps_state = graphite.GpsState.Driving
+                s.speed_kmh = if s.speed_kmh < 40.0 {
+                    48.0
+                } else if s.speed_kmh < 90.0 {
+                    112.0
+                } else if s.speed_kmh < 150.0 {
+                    164.0
+                } else {
+                    0.0
+                }
             }
         }
 
@@ -1211,6 +1380,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.pending_actions.push(ACTION_BT_PAIR)
         }
         DashMsg.CancelPairing => s.connections_sub = ConnectionsSubView.Overview
+        DashMsg.ShowBtInfoToast => {
+            set_toast(mut s, "BT: ${s.bt_name} · PIN ${s.bt_pin}")
+        }
         DashMsg.OpenWifiSettings => s.connections_sub = ConnectionsSubView.Wifi
         DashMsg.ConnectPhone { idx } => {
             let c = if idx < 0 { 0 } else if idx > 3 { 3 } else { idx }
@@ -1382,6 +1554,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
 
         // Files browser
         DashMsg.FilesSelectRoot { root } => {
+            s.files.kind_filter = .All
             if s.files.host_backed {
                 s.files.root = root
                 s.files.select_mode = false
@@ -1404,6 +1577,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                     s.pending_actions.push(ACTION_FILES_OPEN_ENTRY_BASE + hidx)
                 }
             }
+        }
+        DashMsg.FilesCycleKindFilter => {
+            let label = s.files.cycle_kind_filter()
+            set_toast(mut s, "Filter: ${label}")
         }
         DashMsg.FilesToggleSort => s.files.toggle_sort()
         DashMsg.FilesToggleSelect => s.files.toggle_select_mode()
