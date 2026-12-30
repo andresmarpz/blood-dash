@@ -2230,6 +2230,7 @@ priv fn draw_choice_three<Msg: std.Clone>(
 pub struct SystemSettingsProps {
     pub quick_wake: bool = true
     pub touch_beep: bool = false
+    pub default_home: bool = true
 }
 
 pub struct SystemSettingsCallbacks<Msg> {
@@ -2239,6 +2240,7 @@ pub struct SystemSettingsCallbacks<Msg> {
     pub on_toggle_quick_wake: Msg
     pub on_toggle_touch_beep: Msg
     pub on_open_android_settings: Msg
+    pub on_set_default_home: Option<Msg> = .None
 }
 
 priv fn draw_recovery_row<Msg: std.Clone>(
@@ -2334,6 +2336,40 @@ pub fn draw_system_settings<Msg: std.Clone>(
             false,
             cb.on_open_android_settings.clone(),
         )
+    }
+
+    // Group: Default launcher
+    {
+        let grp = v.open_col("home_group", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Home")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        let outer = v.open_col("default_home", ui.Box { w: .Fill, h: .Hug })
+        defer v.end(move outer)
+        let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+        let label = if props.default_home { "Default launcher: Blood Dash" } else { "Default launcher" }
+        let detail = if props.default_home { "" } else { "Another launcher is default" }
+        sv_draw_copy(mut v, label, detail)
+        if !props.default_home {
+            match cb.on_set_default_home.clone() {
+                .Some(msg) => {
+                    graphite.compact_button(
+                        mut v,
+                        "set_default",
+                        "Set as default",
+                        graphite.CompactTone.Primary,
+                        false,
+                        0.0,
+                        false,
+                        msg,
+                    )
+                }
+                .None => {}
+            }
+        }
+        v.end(move r)
+        sv_draw_divider(mut v, false)
     }
 }
 

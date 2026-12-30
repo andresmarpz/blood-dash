@@ -385,8 +385,11 @@ pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
                 || rt.model.timezone_query.len() > 0u64
                 || rt.model.night_panel_open
                 || rt.model.trips_modal_open
+                || rt.model.apps.details_open
             {
                 rt.model.night_panel_open = false
+                rt.model.apps.details_open = false
+                rt.model.apps.details_package = ""
                 rt.model.volume_hud_visible = false
                 rt.model.volume_hud_remaining_ns = 0u64
                 rt.model.status_toast = ""
@@ -690,6 +693,100 @@ pub fn dash_files_commit(handle: u64) -> i32 {
 pub fn dash_files_is_host_selected(handle: u64, host_idx: i32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |rt| {
         if FilesModel.is_host_selected(rt.model.files, host_idx) { 1 } else { 0 }
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_files_paging")
+pub fn dash_files_paging(handle: u64, page: i32, total_entries: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        FilesModel.set_host_paging(mut rt.model.files, page, total_entries)
+        rt.scene.invalidate()
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_default_home")
+pub fn dash_set_default_home(handle: u64, is_default: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let v = is_default != 0
+        if rt.model.apps.default_home != v {
+            rt.model.apps.default_home = v
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_apps_begin")
+pub fn dash_apps_begin(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        AppsModel.replace_begin(mut rt.model.apps)
+        rt.scene.invalidate()
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_apps_push_entry")
+pub fn dash_apps_push_entry(
+    handle: u64,
+    label_ptr: u64,
+    label_len: i32,
+    pkg_ptr: u64,
+    pkg_len: i32,
+    ver_ptr: u64,
+    ver_len: i32,
+    cat_ptr: u64,
+    cat_len: i32,
+    is_system: i32,
+    is_protected: i32,
+    favorite: i32,
+) -> i32 {
+    if label_len < 0 || (label_len > 0 && label_ptr == 0u64) { return 0 }
+    if pkg_len <= 0 || pkg_ptr == 0u64 { return 0 }
+    if ver_len < 0 || (ver_len > 0 && ver_ptr == 0u64) { return 0 }
+    if cat_len < 0 || (cat_len > 0 && cat_ptr == 0u64) { return 0 }
+    provide { std.Unsafe } {
+        match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+            let label = read_utf8_ptr(label_ptr, label_len, 128u64)
+            let pkg = read_utf8_ptr(pkg_ptr, pkg_len, 160u64)
+            let ver = read_utf8_ptr(ver_ptr, ver_len, 64u64)
+            let cat = read_utf8_ptr(cat_ptr, cat_len, 32u64)
+            AppsModel.replace_push(
+                mut rt.model.apps,
+                label,
+                pkg,
+                ver,
+                cat,
+                is_system != 0,
+                is_protected != 0,
+                favorite != 0,
+            )
+            1
+        }) {
+            .Some(v) => v
+            .None => 0
+        }
+    }
+}
+
+@export("dash_apps_commit")
+pub fn dash_apps_commit(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        AppsModel.replace_commit(mut rt.model.apps)
+        rt.scene.invalidate()
+        1
     }) {
         .Some(v) => v
         .None => 0
@@ -1200,7 +1297,13 @@ priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
     if m.timezone_picker_open {
         return x >= 132.0 && x <= 892.0 && y >= 150.0 && y <= 550.0
     }
-    if y < 92.0 || x < 280.0 {
+    if y < 92.0 {
+        return false
+    }
+    if m.screen == Screen.AppLibrary {
+        return !m.apps.details_open
+    }
+    if x < 280.0 {
         return false
     }
     match m.screen {
@@ -1233,6 +1336,7 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
                 || rt.model.keyboard.open
                 || rt.model.call_dtmf_open
                 || rt.model.night_panel_open
+                || rt.model.apps.details_open
                 || (rt.model.screen == Screen.Files && !(rt.model.files.modal is .None))
             if !rt.model.screen_off && !rt.model.quick_shade_open && !modal_blocked && y <= 36.0 {
                 rt.shade_drag_active = true
@@ -1410,7 +1514,7 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
 @export("dash_scroll")
 pub fn dash_scroll(handle: u64, x: f32, y: f32, dx: f32, dy: f32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-        if rt.model.screen_off || rt.model.night_panel_open || rt.model.keyboard.open || rt.model.call_dtmf_open {
+        if rt.model.screen_off || rt.model.night_panel_open || rt.model.keyboard.open || rt.model.call_dtmf_open || rt.model.apps.details_open {
             return 0
         }
         let inp = ui.Input.Wheel { x, y, dy, dx, precise: true }

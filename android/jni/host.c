@@ -226,6 +226,8 @@ static WasmBuf g_wb_clips = {0, 0};
 static WasmBuf g_wb_text = {0, 0};
 static WasmBuf g_wb_str = {0, 0};
 static WasmBuf g_wb_str2 = {0, 0};
+static WasmBuf g_wb_str3 = {0, 0};
+static WasmBuf g_wb_str4 = {0, 0};
 static WasmBuf g_wb_adv = {0, 0};
 static WasmBuf g_wb_settings = {0, 0};
 
@@ -2173,6 +2175,74 @@ Java_org_blooddash_car_DashActivity_nativeFilesIsHostSelected(
     u32 sel = w2c_blood__dash_dash_files_is_host_selected(&g_inst, g_handle, (u32)hostIdx);
     pthread_mutex_unlock(&g_lock);
     return (jint)sel;
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeFilesPaging(
+        JNIEnv* env, jobject thiz, jint page, jint totalEntries) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_files_paging(&g_inst, g_handle, (u32)page, (u32)totalEntries);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeAppsBegin(JNIEnv* env, jobject thiz) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_apps_begin(&g_inst, g_handle);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeAppsPushEntry(
+        JNIEnv* env, jobject thiz,
+        jstring label, jstring packageName, jstring versionName, jstring categoryTag,
+        jint isSystem, jint isProtected, jint favorite) {
+    (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || !g_handle) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    jsize label_len = 0, pkg_len = 0, ver_len = 0, cat_len = 0;
+    u32 label_ptr = copy_jstring_to_wb(env, &g_wb_str, label, 128, &label_len);
+    u32 pkg_ptr = copy_jstring_to_wb(env, &g_wb_str2, packageName, 160, &pkg_len);
+    u32 ver_ptr = copy_jstring_to_wb(env, &g_wb_str3, versionName, 64, &ver_len);
+    u32 cat_ptr = copy_jstring_to_wb(env, &g_wb_str4, categoryTag, 32, &cat_len);
+    w2c_blood__dash_dash_apps_push_entry(
+        &g_inst, g_handle,
+        (u64)label_ptr, (u32)label_len,
+        (u64)pkg_ptr, (u32)pkg_len,
+        (u64)ver_ptr, (u32)ver_len,
+        (u64)cat_ptr, (u32)cat_len,
+        (u32)isSystem, (u32)isProtected, (u32)favorite);
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeAppsCommit(JNIEnv* env, jobject thiz) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_apps_commit(&g_inst, g_handle);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetDefaultHome(
+        JNIEnv* env, jobject thiz, jboolean isDefault) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_default_home(&g_inst, g_handle, isDefault ? 1u : 0u);
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT jint JNICALL

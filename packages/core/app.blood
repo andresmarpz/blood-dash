@@ -76,6 +76,24 @@ pub const ACTION_FILES_NAV_UP: i32 = 7210
 pub const ACTION_FILES_OPEN_ENTRY_BASE: i32 = 7220
 pub const ACTION_FILES_COPY_BASE: i32 = 7300
 pub const ACTION_FILES_DELETE: i32 = 7310
+pub const ACTION_FILES_EJECT_USB: i32 = 7311
+pub const ACTION_FILES_SET_PAGE_BASE: i32 = 7320
+pub const ACTION_REPAIR_DEFAULT_HOME: i32 = 7410
+
+// UTF-8 host command queue IDs consumed by DashActivity/AppManagerBridge/FilesBridge.
+pub const CMD_APP_LAUNCH: i32 = 5501
+pub const CMD_APP_FORCE_STOP: i32 = 5502
+pub const CMD_APP_CLEAR_CACHE: i32 = 5503
+pub const CMD_APP_UNINSTALL: i32 = 5504
+pub const CMD_APP_TOGGLE_FAVORITE: i32 = 5505
+pub const CMD_FILES_MKDIR: i32 = 5510
+pub const CMD_FILES_RENAME: i32 = 5511
+
+// Keyboard purpose IDs for App Library, Files search, and file-name editors.
+pub const KEY_PURPOSE_APP_SEARCH: i32 = 5401
+pub const KEY_PURPOSE_FILES_SEARCH: i32 = 5402
+pub const KEY_PURPOSE_FILES_MKDIR: i32 = 5403
+pub const KEY_PURPOSE_FILES_RENAME: i32 = 5404
 pub const ACTION_APP_NEWPIPE: i32 = 7401
 pub const ACTION_APP_MAPS: i32 = 7402
 pub const ACTION_APP_MUSIC: i32 = 7403
@@ -257,6 +275,17 @@ pub enum DashMsg {
     // App Library & Dock
     CycleAppCategory
     LaunchApp { app: graphite.AppId }
+    AppsOpenSearch
+    AppsClearSearch
+    AppsSetFilter { filter: AppFilter }
+    AppsLaunch { package: str }
+    AppsOpenDetails { package: str }
+    AppsCloseDetails
+    AppsToggleFavorite { package: str }
+    AppsForceStop { package: str }
+    AppsClearCache { package: str }
+    AppsUninstall { package: str }
+    RepairDefaultHome
     CycleDockSlot { idx: i32 }
     CycleShadeSlot { idx: i32 }
     ResetShortcuts
@@ -266,6 +295,13 @@ pub enum DashMsg {
     FilesSelectRoot { root: StorageRoot }
     FilesRowClick { idx: u64 }
     FilesCycleKindFilter
+    FilesOpenSearch
+    FilesClearSearch
+    FilesNewFolder
+    FilesOpenRename
+    FilesPrevPage
+    FilesNextPage
+    FilesOpenEject
     FilesToggleSort
     FilesToggleSelect
     FilesDoneSelect
@@ -300,6 +336,7 @@ pub struct DashModel {
     pub connections_sub: ConnectionsSubView = ConnectionsSubView.Overview
     pub sound_tab: graphite.SoundTab = graphite.SoundTab.Eq
     pub app_category: AppCategory = AppCategory.All
+    pub apps: AppsModel = AppsModel {}
     pub files: FilesModel = FilesModel.demo()
     pub keyboard: graphite.KeyboardState = graphite.KeyboardState.new()
 
@@ -481,6 +518,7 @@ pub struct DashModel {
 
 pub fn DashModel.new() -> DashModel {
     let m = DashModel {}
+    m.apps = AppsModel.new()
     // Desktop/preview mock saved networks; Android host replaces these via string slot 15.
     m.wifi_saved.push("Andrés’ iPhone")
     m.wifi_saved.push("Home-5G")
@@ -493,6 +531,7 @@ pub fn DashModel.new() -> DashModel {
 pub fn DashModel.dismiss_keyboard(mut m: DashModel) {
     m.keyboard.close()
     m.wifi_pending_ssid = ""
+    m.files.rename_host_idx = -1
 }
 
 pub fn DashModel.forget_local_ssid(mut m: DashModel, ssid: str) {
@@ -780,6 +819,13 @@ pub fn is_motion_locked(m: DashModel) -> bool {
         && !m.passenger_override
         && m.speed_kmh > 15.0
         && (m.gps_state is graphite.GpsState.Driving)
+}
+
+/// APK installation is parked-only: refused above 2 km/h, while Driving, or when Motion Lock is active.
+pub fn is_apk_install_blocked(m: DashModel) -> bool {
+    m.speed_kmh > 2.0
+        || (m.gps_state is graphite.GpsState.Driving)
+        || is_motion_locked(m)
 }
 
 pub fn motion_lock_status_label(s: DashModel) -> str {
@@ -2067,6 +2113,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     SystemSettingsProps {
                         quick_wake: s.quick_wake
                         touch_beep: s.touch_beep
+                        default_home: s.apps.default_home
                     },
                     SystemSettingsCallbacks<DashMsg> {
                         on_restart_carplay: DashMsg.OpenConfirm { kind: ConfirmKind.RestartCarPlay, subject_idx: 0 }
@@ -2075,6 +2122,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                         on_toggle_quick_wake: DashMsg.ToggleQuickWake
                         on_toggle_touch_beep: DashMsg.ToggleTouchBeep
                         on_open_android_settings: DashMsg.OpenAndroidSettings
+                        on_set_default_home: .Some(DashMsg.RepairDefaultHome)
                     },
                 )
             } else {
@@ -2466,17 +2514,42 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
         Screen.Settings => draw_settings(s, mut v)
         Screen.AppLibrary => {
             v.stack("app_lib_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                draw_app_library_clock_carplay(
+                draw_app_library_dynamic(
                     mut v,
                     "app_lib",
                     format_clock(s.clock_hour, s.clock_minute, s.clock_24h),
-                    s.app_category,
+                    s.apps,
                     model_carplay_connected(s),
-                    .Some(DashMsg.LaunchCarPlay),
-                    DashMsg.BackHome,
-                    DashMsg.CycleAppCategory,
-                    |app| DashMsg.LaunchApp { app },
+                    AppsViewActions<DashMsg> {
+                        on_back: DashMsg.BackHome
+                        on_carplay: .Some(DashMsg.LaunchCarPlay)
+                        on_search: DashMsg.AppsOpenSearch
+                        on_clear_search: DashMsg.AppsClearSearch
+                        on_filter_all: DashMsg.AppsSetFilter { filter: AppFilter.All }
+                        on_filter_pinned: DashMsg.AppsSetFilter { filter: AppFilter.Pinned }
+                        on_filter_user: DashMsg.AppsSetFilter { filter: AppFilter.User }
+                        on_filter_system: DashMsg.AppsSetFilter { filter: AppFilter.System }
+                    },
+                    |pkg| DashMsg.AppsLaunch { package: pkg.clone() },
+                    |pkg| DashMsg.AppsOpenDetails { package: pkg.clone() },
                 )
+                if s.apps.details_open {
+                    let didx = AppsModel.find_package(s.apps, s.apps.details_package.clone())
+                    if didx >= 0 {
+                        let u = didx.to_u64()
+                        app_details_modal(
+                            mut v,
+                            "app_details_dlg",
+                            s.apps.entries[u],
+                            DashMsg.AppsCloseDetails,
+                            DashMsg.AppsLaunch { package: s.apps.entries[u].package_name.clone() },
+                            DashMsg.AppsToggleFavorite { package: s.apps.entries[u].package_name.clone() },
+                            DashMsg.AppsForceStop { package: s.apps.entries[u].package_name.clone() },
+                            DashMsg.AppsClearCache { package: s.apps.entries[u].package_name.clone() },
+                            DashMsg.AppsUninstall { package: s.apps.entries[u].package_name.clone() },
+                        )
+                    }
+                }
                 draw_global_overlays(s, mut v)
             }
         }
@@ -2491,7 +2564,7 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
                     s.files,
                     FilesViewActions<DashMsg> {
                         on_back: DashMsg.BackHome
-                        on_search: DashMsg.FilesCycleKindFilter
+                        on_search: DashMsg.FilesOpenSearch
                         on_toggle_sort: DashMsg.FilesToggleSort
                         on_toggle_select: DashMsg.FilesToggleSelect
                         on_open_copy: DashMsg.FilesOpenCopy
@@ -2503,6 +2576,13 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
                         on_confirm_copy: DashMsg.FilesConfirmCopy
                         on_confirm_delete: DashMsg.FilesConfirmDelete
                         on_cancel_modal: DashMsg.FilesCancelModal
+                        on_cycle_kind_filter: .Some(DashMsg.FilesCycleKindFilter)
+                        on_clear_search: .Some(DashMsg.FilesClearSearch)
+                        on_new_folder: .Some(DashMsg.FilesNewFolder)
+                        on_rename: .Some(DashMsg.FilesOpenRename)
+                        on_open_eject: .Some(DashMsg.FilesOpenEject)
+                        on_prev_page: .Some(DashMsg.FilesPrevPage)
+                        on_next_page: .Some(DashMsg.FilesNextPage)
                     },
                     |root| DashMsg.FilesSelectRoot { root },
                     |idx| DashMsg.FilesRowClick { idx },
@@ -2524,6 +2604,24 @@ priv fn clamp_pct(v: i32) -> i32 {
 priv fn set_toast(mut s: DashModel, text: str) {
     s.status_toast = text.clone()
     s.toast_ttl = 3.0
+}
+
+priv fn sync_search_from_keyboard(mut s: DashModel) {
+    if !s.keyboard.open {
+        return
+    }
+    let purpose = s.keyboard.purpose_id
+    if purpose == KEY_PURPOSE_APP_SEARCH {
+        s.apps.search_query = s.keyboard.value.clone()
+    } else if purpose == KEY_PURPOSE_FILES_SEARCH {
+        s.files.search_query = s.keyboard.value.clone()
+        if s.files.page != 0 {
+            s.files.page = 0
+            if s.files.host_backed {
+                s.pending_actions.push(ACTION_FILES_SET_PAGE_BASE)
+            }
+        }
+    }
 }
 
 priv fn bt_guard_serial(mut s: DashModel) -> bool {
@@ -2705,6 +2803,10 @@ pub fn nav_back(mut s: DashModel) -> bool {
         s.dock_open = false
         return true
     }
+    if s.screen == Screen.AppLibrary && s.apps.details_open {
+        s.apps.close_details()
+        return true
+    }
     if s.screen == Screen.Files && !(s.files.modal is .None) {
         s.files.close_modal()
         return true
@@ -2744,6 +2846,7 @@ pub fn on_home_resume(mut s: DashModel) -> bool {
         || s.timezone_picker_open
         || s.timezone_query.len() > 0u64
         || s.confirm_kind != ConfirmKind.None
+        || s.apps.details_open
         || !(s.files.modal is .None)
         || s.files.select_mode
         || s.keyboard.open
@@ -2767,6 +2870,9 @@ pub fn on_home_resume(mut s: DashModel) -> bool {
     s.confirm_kind = ConfirmKind.None
     s.confirm_subject_idx = 0
     s.dismiss_keyboard()
+    if s.apps.details_open {
+        s.apps.close_details()
+    }
     if !(s.files.modal is .None) {
         s.files.close_modal()
     }
@@ -2806,6 +2912,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.OpenVideo => s.pending_actions.push(ACTION_VIDEO)
         DashMsg.OpenAppLibrary => {
             s.dock_open = false
+            s.apps.close_details()
             s.screen = Screen.AppLibrary
         }
         DashMsg.OpenFiles => {
@@ -2861,7 +2968,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
         }
         DashMsg.BackHome => {
-            if s.screen == Screen.Files && s.files.host_backed && s.files.subpath.len() > 0u64 {
+            if s.screen == Screen.AppLibrary && s.apps.details_open {
+                s.apps.close_details()
+            } else if s.screen == Screen.Files && s.files.host_backed && s.files.subpath.len() > 0u64 {
                 s.pending_actions.push(ACTION_FILES_NAV_UP)
             } else {
                 s.connections_sub = ConnectionsSubView.Overview
@@ -2947,6 +3056,11 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 ConfirmKind.ResetBtModule => {
                     if bt_guard_reset(mut s) {
                         s.pending_actions.push(ACTION_BT_RESET_MODULE)
+                    }
+                }
+                ConfirmKind.EjectUsb => {
+                    if s.files.root == .UsbDrive && s.files.usb_mounted {
+                        s.pending_actions.push(ACTION_FILES_EJECT_USB)
                     }
                 }
                 ConfirmKind.None => {}
@@ -3699,10 +3813,90 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 }
             }
         }
+        DashMsg.AppsOpenSearch => {
+            s.keyboard.open_text(
+                KEY_PURPOSE_APP_SEARCH,
+                "Search apps",
+                "Filter by name or package",
+                s.apps.search_query.clone(),
+                "Search apps",
+                false,
+                0,
+                48,
+                "Search",
+            )
+        }
+        DashMsg.AppsClearSearch => s.apps.search_query = ""
+        DashMsg.AppsSetFilter { filter } => s.apps.filter = filter
+        DashMsg.AppsLaunch { package } => {
+            if app_package_valid(package) && AppsModel.find_package(s.apps, package.clone()) >= 0 {
+                let pkg = package.clone()
+                s.push_command(CMD_APP_LAUNCH, pkg)
+                s.apps.close_details()
+            }
+        }
+        DashMsg.AppsOpenDetails { package } => s.apps.open_details(package)
+        DashMsg.AppsCloseDetails => s.apps.close_details()
+        DashMsg.AppsToggleFavorite { package } => {
+            if app_package_valid(package) {
+                let pkg = package.clone()
+                if s.apps.toggle_favorite_package(pkg) {
+                    s.push_command(CMD_APP_TOGGLE_FAVORITE, package)
+                }
+            }
+        }
+        DashMsg.AppsForceStop { package } => {
+            let idx = AppsModel.find_package(s.apps, package.clone())
+            if idx < 0 {
+                return
+            }
+            if s.apps.entries[idx.to_u64()].is_protected {
+                set_toast(mut s, "Protected system app cannot be force-stopped")
+                return
+            }
+            if motion_guard(mut s) {
+                return
+            }
+            s.push_command(CMD_APP_FORCE_STOP, package)
+        }
+        DashMsg.AppsClearCache { package } => {
+            let idx = AppsModel.find_package(s.apps, package.clone())
+            if idx < 0 {
+                return
+            }
+            if s.apps.entries[idx.to_u64()].is_protected {
+                set_toast(mut s, "Protected system app cannot clear cache")
+                return
+            }
+            if motion_guard(mut s) {
+                return
+            }
+            s.push_command(CMD_APP_CLEAR_CACHE, package)
+        }
+        DashMsg.AppsUninstall { package } => {
+            let idx = AppsModel.find_package(s.apps, package.clone())
+            if idx < 0 {
+                return
+            }
+            let e = s.apps.entries[idx.to_u64()]
+            if e.is_protected || e.is_system {
+                set_toast(mut s, "System app cannot be uninstalled")
+                return
+            }
+            if motion_guard(mut s) {
+                return
+            }
+            s.push_command(CMD_APP_UNINSTALL, package)
+        }
+        DashMsg.RepairDefaultHome => s.pending_actions.push(ACTION_REPAIR_DEFAULT_HOME)
 
         // Files browser
         DashMsg.FilesSelectRoot { root } => {
             s.files.kind_filter = .All
+            s.files.search_query = ""
+            s.files.page = 0
+            s.files.total_entries = 0
+            s.files.rename_host_idx = -1
             if s.files.host_backed {
                 s.files.root = root
                 s.files.select_mode = false
@@ -3720,7 +3914,12 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             if s.files.select_mode {
                 s.files.toggle_entry_selected(idx)
             } else if s.files.host_backed && idx < s.files.entries.len() {
-                let hidx = s.files.entries[idx].host_idx
+                let e = s.files.entries[idx]
+                if file_entry_is_apk(e.name.clone()) && is_apk_install_blocked(s) {
+                    set_toast(mut s, "Park the vehicle to install APK files")
+                    return
+                }
+                let hidx = e.host_idx
                 if hidx >= 0 && hidx < 80 {
                     s.pending_actions.push(ACTION_FILES_OPEN_ENTRY_BASE + hidx)
                 }
@@ -3729,6 +3928,100 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.FilesCycleKindFilter => {
             let label = s.files.cycle_kind_filter()
             set_toast(mut s, "Filter: ${label}")
+        }
+        DashMsg.FilesOpenSearch => {
+            s.keyboard.open_text(
+                KEY_PURPOSE_FILES_SEARCH,
+                "Search files",
+                s.files.breadcrumb(),
+                s.files.search_query.clone(),
+                "Name contains",
+                false,
+                0,
+                48,
+                "Search",
+            )
+        }
+        DashMsg.FilesClearSearch => {
+            s.files.search_query = ""
+            if s.files.page != 0 {
+                s.files.page = 0
+                if s.files.host_backed {
+                    s.pending_actions.push(ACTION_FILES_SET_PAGE_BASE)
+                }
+            }
+        }
+        DashMsg.FilesNewFolder => {
+            if motion_guard(mut s) {
+                return
+            }
+            s.keyboard.open_text(
+                KEY_PURPOSE_FILES_MKDIR,
+                "New folder",
+                s.files.breadcrumb(),
+                "",
+                "Folder name",
+                false,
+                1,
+                64,
+                "Create",
+            )
+        }
+        DashMsg.FilesOpenRename => {
+            if motion_guard(mut s) {
+                return
+            }
+            if FilesModel.selected_count(s.files) != 1 {
+                set_toast(mut s, "Select one item to rename")
+                return
+            }
+            let idx = -1
+            let i: i32 = 0
+            let total: i32 = s.files.entries.len().to_i32()
+            while i < total {
+                if s.files.entries[i.to_u64()].selected {
+                    idx = i
+                }
+                i += 1
+            }
+            if idx < 0 {
+                return
+            }
+            let item = s.files.entries[idx.to_u64()]
+            s.files.rename_host_idx = item.host_idx
+            s.keyboard.open_text(
+                KEY_PURPOSE_FILES_RENAME,
+                "Rename item",
+                FilesModel.breadcrumb(s.files),
+                item.name.clone(),
+                "New name",
+                false,
+                1,
+                96,
+                "Rename",
+            )
+        }
+        DashMsg.FilesPrevPage => {
+            if s.files.prev_page() {
+                if s.files.host_backed {
+                    s.pending_actions.push(ACTION_FILES_SET_PAGE_BASE + s.files.page)
+                }
+            }
+        }
+        DashMsg.FilesNextPage => {
+            if s.files.next_page() {
+                if s.files.host_backed {
+                    s.pending_actions.push(ACTION_FILES_SET_PAGE_BASE + s.files.page)
+                }
+            }
+        }
+        DashMsg.FilesOpenEject => {
+            if s.files.root == .UsbDrive && s.files.usb_mounted {
+                s.confirm_kind = ConfirmKind.EjectUsb
+                s.confirm_subject_idx = 0
+            } else {
+                set_toast(mut s, "No USB drive mounted")
+            }
         }
         DashMsg.FilesToggleSort => s.files.toggle_sort()
         DashMsg.FilesToggleSelect => s.files.toggle_select_mode()
@@ -3771,9 +4064,18 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.FilesCancelModal => s.files.close_modal()
 
         // On-screen keyboard
-        DashMsg.KeyChar { ch } => s.keyboard.push_char(ch)
-        DashMsg.KeyBackspace => s.keyboard.backspace()
-        DashMsg.KeyClear => s.keyboard.clear()
+        DashMsg.KeyChar { ch } => {
+            s.keyboard.push_char(ch)
+            sync_search_from_keyboard(mut s)
+        }
+        DashMsg.KeyBackspace => {
+            s.keyboard.backspace()
+            sync_search_from_keyboard(mut s)
+        }
+        DashMsg.KeyClear => {
+            s.keyboard.clear()
+            sync_search_from_keyboard(mut s)
+        }
         DashMsg.KeyShift => s.keyboard.toggle_shift()
         DashMsg.KeySymbols => s.keyboard.toggle_symbols()
         DashMsg.KeyReveal => s.keyboard.toggle_reveal()
@@ -3833,6 +4135,54 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                     let query = s.keyboard.value.clone()
                     s.keyboard.close()
                     s.timezone_query = query
+                } else if purpose == KEY_PURPOSE_APP_SEARCH {
+                    let query = s.keyboard.value.clone()
+                    s.keyboard.close()
+                    s.apps.search_query = query
+                } else if purpose == KEY_PURPOSE_FILES_SEARCH {
+                    let query = s.keyboard.value.clone()
+                    s.keyboard.close()
+                    s.files.search_query = query
+                    if s.files.page != 0 {
+                        s.files.page = 0
+                        if s.files.host_backed {
+                            s.pending_actions.push(ACTION_FILES_SET_PAGE_BASE)
+                        }
+                    }
+                } else if purpose == KEY_PURPOSE_FILES_MKDIR {
+                    let name = s.keyboard.value.clone()
+                    s.keyboard.close()
+                    if !valid_file_name(name) {
+                        set_toast(mut s, "Invalid folder name")
+                    } else if s.files.host_backed {
+                        s.push_command(CMD_FILES_MKDIR, name)
+                        set_toast(mut s, "Creating folder…")
+                    } else if FilesModel.create_local_folder(mut s.files, name) {
+                        set_toast(mut s, "Folder created")
+                    } else {
+                        set_toast(mut s, "Folder already exists")
+                    }
+                } else if purpose == KEY_PURPOSE_FILES_RENAME {
+                    let new_name = s.keyboard.value.clone()
+                    let hidx = s.files.rename_host_idx
+                    s.keyboard.close()
+                    s.files.rename_host_idx = -1
+                    if !valid_file_name(new_name) {
+                        set_toast(mut s, "Invalid name")
+                    } else if s.files.host_backed {
+                        if hidx < 0 {
+                            set_toast(mut s, "Select one item to rename")
+                        } else {
+                            let payload = "${hidx}
+${new_name}"
+                            s.push_command(CMD_FILES_RENAME, payload)
+                            set_toast(mut s, "Renaming…")
+                        }
+                    } else if FilesModel.rename_selected_local(mut s.files, new_name) {
+                        set_toast(mut s, "Renamed")
+                    } else {
+                        set_toast(mut s, "Rename failed")
+                    }
                 } else {
                     s.keyboard.close()
                 }

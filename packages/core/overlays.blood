@@ -348,6 +348,7 @@ pub enum ConfirmKind {
     ResetTrip
     ResetBtModule
     MotionLockOverride
+    EjectUsb
 }
 
 pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
@@ -361,6 +362,7 @@ pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
         ConfirmKind.ResetTrip => "Reset trip stats?"
         ConfirmKind.ResetBtModule => "Reset Bluetooth module?"
         ConfirmKind.MotionLockOverride => "Driving safety lock"
+        ConfirmKind.EjectUsb => "Eject USB drive?"
     }
 }
 
@@ -375,6 +377,7 @@ pub fn confirm_body(kind: ConfirmKind) -> str {
         ConfirmKind.ResetTrip => "Distance, time, and average speed will return to zero."
         ConfirmKind.ResetBtModule => "The Bluetooth module will restart and disconnect active phones."
         ConfirmKind.MotionLockOverride => "Controls that need attention are locked above 15 km/h. Unlock only when you are a passenger."
+        ConfirmKind.EjectUsb => "USB storage will be unmounted. Close open files before removing the drive."
     }
 }
 
@@ -389,12 +392,13 @@ pub fn confirm_button_label(kind: ConfirmKind) -> str {
         ConfirmKind.ResetTrip => "Reset"
         ConfirmKind.ResetBtModule => "Reset"
         ConfirmKind.MotionLockOverride => "I'm a passenger (unlock)"
+        ConfirmKind.EjectUsb => "Eject"
     }
 }
 
 pub fn confirm_button_tone(kind: ConfirmKind) -> graphite.CompactTone {
     match kind {
-        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule => graphite.CompactTone.Danger
+        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule | ConfirmKind.EjectUsb => graphite.CompactTone.Danger
         ConfirmKind.MotionLockOverride => graphite.CompactTone.Primary
         _ => graphite.CompactTone.Primary
     }

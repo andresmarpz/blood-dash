@@ -138,6 +138,7 @@ public class DashActivity extends Activity {
     private GpsMonitor gpsMonitor;
     private WifiBridge wifiBridge;
     private FilesBridge filesBridge;
+    private AppManagerBridge appManagerBridge;
     private int pendingFilesRootId = -1;
 
     private int btState = 0;
@@ -338,6 +339,18 @@ public class DashActivity extends Activity {
 
     private native int nativeFilesIsHostSelected(int hostIdx);
 
+    private native void nativeFilesPaging(int page, int totalEntries);
+
+    private native void nativeAppsBegin();
+
+    private native void nativeAppsPushEntry(
+            String label, String packageName, String versionName, String categoryTag,
+            int isSystem, int isProtected, int favorite);
+
+    private native void nativeAppsCommit();
+
+    private native void nativeSetDefaultHome(boolean isDefault);
+
     private native int nativeWakeScreen();
 
     private native void nativeSetScreenOff(boolean off);
@@ -443,6 +456,7 @@ public class DashActivity extends Activity {
                             nativeSetString(28, hardwareControl.getShortcutsSerialized());
                             nativeSetHeadlights(hardwareControl.isHeadlightOn());
                         }
+                        if (appManagerBridge != null) appManagerBridge.onResume();
                         drainActions();
                     }
                 });
@@ -590,6 +604,26 @@ public class DashActivity extends Activity {
             }
             if (cmdId == WifiBridge.CMD_WIFI_DISCONNECT) {
                 wifiBridge.disconnectCurrent();
+                return;
+            }
+        }
+        if (appManagerBridge != null && appManagerBridge.handleCommand(cmdId, payload)) {
+            return;
+        }
+        if (filesBridge != null) {
+            if (cmdId == FilesBridge.CMD_FILES_MKDIR) {
+                filesBridge.createFolder(payload);
+                return;
+            }
+            if (cmdId == FilesBridge.CMD_FILES_RENAME) {
+                int sep = payload.indexOf('\n');
+                if (sep > 0) {
+                    try {
+                        int hostIdx = Integer.parseInt(payload.substring(0, sep));
+                        filesBridge.renameEntry(hostIdx, payload.substring(sep + 1));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
                 return;
             }
         }
@@ -873,6 +907,13 @@ public class DashActivity extends Activity {
             }
 
             @Override
+            public void paging(int page, int totalEntries) {
+                if (surfaceReady) {
+                    nativeFilesPaging(page, totalEntries);
+                }
+            }
+
+            @Override
             public void pushEntry(int kindId, String name, String meta, int hostIdx) {
                 if (surfaceReady) {
                     nativeFilesPushEntry(kindId, name, meta, hostIdx);
@@ -898,6 +939,46 @@ public class DashActivity extends Activity {
             }
         });
         filesBridge.start();
+
+        appManagerBridge = new AppManagerBridge(this);
+        appManagerBridge.setSink(new AppManagerBridge.Sink() {
+            @Override
+            public void begin() {
+                if (surfaceReady) nativeAppsBegin();
+            }
+
+            @Override
+            public void pushEntry(
+                    String label, String packageName, String versionName, String categoryTag,
+                    boolean isSystem, boolean isProtected, boolean favorite) {
+                if (surfaceReady) {
+                    nativeAppsPushEntry(label, packageName, versionName, categoryTag,
+                            isSystem ? 1 : 0, isProtected ? 1 : 0, favorite ? 1 : 0);
+                }
+            }
+
+            @Override
+            public void commit() {
+                if (surfaceReady) {
+                    nativeAppsCommit();
+                    if (glView != null) glView.requestRender();
+                }
+            }
+
+            @Override
+            public void onDefaultHomeChanged(boolean isDefault) {
+                if (surfaceReady) {
+                    nativeSetDefaultHome(isDefault);
+                    if (glView != null) glView.requestRender();
+                }
+            }
+
+            @Override
+            public void onStatusMessage(String message) {
+                showStatusToast(message);
+            }
+        });
+        appManagerBridge.start();
     }
 
     private void pushGpsState() {
@@ -1030,6 +1111,7 @@ public class DashActivity extends Activity {
             hardwareControl.setScreenOff(false);
         }
         nativeOnHomeResume();
+        if (appManagerBridge != null) appManagerBridge.onResume();
         drainActions();
         if (glView != null) {
             glView.requestRender();
@@ -1218,6 +1300,9 @@ public class DashActivity extends Activity {
         if (gpsMonitor != null && gpsMonitor.hasLocationPermission()) {
             gpsMonitor.start();
         }
+        if (appManagerBridge != null) {
+            appManagerBridge.onResume();
+        }
         if (!startupLocationRequested && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                 && !hasFineLocationPermission()) {
             startupLocationRequested = true;
@@ -1252,6 +1337,7 @@ public class DashActivity extends Activity {
         if (gpsMonitor != null) gpsMonitor.release();
         if (wifiBridge != null) wifiBridge.stop();
         if (filesBridge != null) filesBridge.stop();
+        if (appManagerBridge != null) appManagerBridge.stop();
         super.onDestroy();
     }
 
@@ -1444,6 +1530,10 @@ public class DashActivity extends Activity {
                 if (filesBridge != null) filesBridge.copySelected(code - 7300);
             } else if (code == 7310) {
                 if (filesBridge != null) filesBridge.deleteSelected();
+            } else if (code == FilesBridge.ACTION_FILES_EJECT_USB) {
+                if (filesBridge != null) filesBridge.ejectUsb();
+            } else if (code >= 7320 && code <= 7399) {
+                if (filesBridge != null) filesBridge.setPage(code - 7320);
             } else if (code == 7401) {
                 if (!tryLaunchFirstAvailable(NEWPIPE_PACKAGES, null)) {
                     if (hardwareControl == null || !hardwareControl.launchVideoApp()) {
@@ -1462,6 +1552,8 @@ public class DashActivity extends Activity {
                 launchFirstAvailable(CLOCK_PACKAGES, AlarmClock.ACTION_SHOW_ALARMS, "Clock");
             } else if (code == 7407) {
                 launchFirstAvailable(TERMINAL_PACKAGES, null, "Terminal");
+            } else if (code == AppManagerBridge.ACTION_REPAIR_DEFAULT_HOME) {
+                if (appManagerBridge != null) appManagerBridge.repairDefaultHome();
             } else if (code == 7501) {
                 if (gpsMonitor != null) gpsMonitor.resetTrip();
                 if (hardwareControl != null) hardwareControl.clearSavedActiveTrip();

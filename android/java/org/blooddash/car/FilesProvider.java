@@ -196,6 +196,7 @@ public class FilesProvider extends ContentProvider {
         int dot = path.lastIndexOf('.');
         if (dot < 0 || dot >= path.length() - 1) return "*/*";
         String ext = path.substring(dot + 1).toLowerCase(Locale.US);
+        if ("apk".equals(ext)) return "application/vnd.android.package-archive";
         String mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
         if (mapped != null && mapped.length() > 0) return mapped;
         if ("m3u".equals(ext) || "m3u8".equals(ext)) return "audio/x-mpegurl";

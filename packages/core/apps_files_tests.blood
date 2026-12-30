@@ -1,0 +1,620 @@
+/// App management and file operations.
+namespace core
+
+priv fn library_test_write_at(handle: u64, offset: u64, text: str) -> u64 needs { std.Unsafe } {
+    let base = match std.hot.try_with_box_mut<DashRuntime, u64>(handle, |rt| {
+        rt.last_cmd_payload_ptr
+    }) {
+        .Some(v) => v
+        .None => 0u64
+    }
+    if base == 0u64 {
+        return 0u64
+    }
+    let ptr = base + offset
+    let dst = std.ffi.MutPtr.from_raw<u8>(ptr)
+    let i: u64 = 0u64
+    let n = text.len()
+    while i < n {
+        dst.add(i).write(text.byte(i))
+        i += 1u64
+    }
+    ptr
+}
+
+priv fn library_test_step(mut sc: ui.Scene<DashMsg>, m: DashModel, mut sh: ui.FakeShell, txt: DashText) {
+    sc.invalidate()
+    let _ = sc.step_with(m, mut sh, txt, draw)
+}
+
+priv fn library_test_dispatch(mut sc: ui.Scene<DashMsg>, mut m: DashModel, ev: ui.Input) {
+    sc.input_with(mut m, ev, draw, |mut s, move msg, move cmds| {
+        on(mut s, move msg, mut cmds)
+        move cmds
+    })
+}
+
+priv fn library_test_click(mut sc: ui.Scene<DashMsg>, mut m: DashModel, id: ui.Id) {
+    library_test_dispatch(mut sc, mut m, ui.Input.Activate { id })
+}
+
+priv fn library_test_rect_opt(sc: ui.Scene<DashMsg>, id: ui.Id) -> Option<ui.Rect> {
+    sc.rect_of(id)
+}
+
+priv fn library_test_tap(mut sc: ui.Scene<DashMsg>, mut m: DashModel, id: ui.Id) {
+    let r = match sc.rect_of(id) {
+        .Some(rr) => rr
+        .None => ui.Rect.zero()
+    }
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    library_test_dispatch(mut sc, mut m, ui.Input.Down { x: cx, y: cy })
+    library_test_dispatch(mut sc, mut m, ui.Input.Up { x: cx, y: cy })
+}
+
+priv fn library_test_set_file(mut m: DashModel, name: str, kind: FileKind, meta: str, host_idx: i32) {
+    FilesModel.begin_host(mut m.files, .Internal, true, "", "12.0 GB free")
+    FilesModel.push_host_entry(mut m.files, kind, name, meta, host_idx)
+    FilesModel.commit_host(mut m.files)
+}
+
+test "dynamic App Library streams 65+ apps through FFI without slot limits and filters/pins in Blood" {
+    let h = dash_init(1024, 600)
+    let demo_count = match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| {
+        rt.model.apps.entries.len()
+    }) { .Some(v) => v, .None => 0u64 }
+    assert demo_count == 10u64
+
+    // Invalid pointer arguments are rejected cleanly.
+    assert dash_apps_begin(h) == 1
+    assert dash_apps_push_entry(h, 0u64, 0, 0u64, 4, 0u64, 0, 0u64, 0, 0, 0, 0) == 0
+    assert dash_apps_commit(h) == 1
+
+    assert dash_apps_begin(h) == 1
+    let i: i32 = 0
+    while i < 65 {
+        let label = "App ${i}"
+        let pkg = "com.test.app${i}"
+        let fav = i == 64 || i == 2
+        let sys = i == 3
+        let prot = i == 3
+        let ver = "1.${i}"
+        let cat = "App"
+        let p_label = provide { std.Unsafe } { library_test_write_at(h, 0u64, label) }
+        let p_pkg = provide { std.Unsafe } { library_test_write_at(h, 64u64, pkg) }
+        let p_ver = provide { std.Unsafe } { library_test_write_at(h, 160u64, ver) }
+        let p_cat = provide { std.Unsafe } { library_test_write_at(h, 224u64, cat) }
+        let ok = dash_apps_push_entry(
+            h,
+            p_label,
+            label.len().to_i32(),
+            p_pkg,
+            pkg.len().to_i32(),
+            p_ver,
+            ver.len().to_i32(),
+            p_cat,
+            cat.len().to_i32(),
+            if sys { 1 } else { 0 },
+            if prot { 1 } else { 0 },
+            if fav { 1 } else { 0 },
+        )
+        assert ok == 1
+        i += 1
+    }
+    assert dash_apps_commit(h) == 1
+
+    let streamed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model.apps
+        let pinned = m.entries[0u64].favorite && m.entries[1u64].favorite
+        let ordered = m.entries[0u64].package_name == "com.test.app2"
+            && m.entries[1u64].package_name == "com.test.app64"
+        let count_ok = m.entries.len() == 65u64
+        let sys_idx = AppsModel.find_package(m, "com.test.app3")
+        let user_idx = AppsModel.find_package(m, "com.test.app2")
+        let user_filter = user_idx >= 0 && app_entry_matches_filter(m.entries[user_idx.to_u64()], .User)
+        let system_filter = sys_idx >= 0 && app_entry_matches_filter(m.entries[sys_idx.to_u64()], .System)
+        let protected_ok = sys_idx >= 0 && m.entries[sys_idx.to_u64()].is_protected
+        let all_count = AppsModel.visible_count(m)
+        m.host_active && pinned && ordered && count_ok && all_count == 65u64
+            && user_filter && system_filter && protected_ok
+    }) { .Some(v) => v, .None => false }
+    assert streamed
+
+    // Streamed entries filter by package/name in Blood and preserve all 65 entries.
+    let filtered = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |mut rt| {
+        rt.model.apps.filter = .Pinned
+        let pinned_count = AppsModel.visible_count(rt.model.apps)
+        rt.model.apps.filter = .All
+        rt.model.apps.search_query = "app64"
+        let searched = AppsModel.visible_count(rt.model.apps)
+        rt.model.apps.search_query = ""
+        let all = AppsModel.visible_count(rt.model.apps)
+        let found = AppsModel.find_package(rt.model.apps, "com.test.app10") >= 0
+        pinned_count == 2u64 && searched == 1u64 && all == 65u64 && found
+    }) { .Some(v) => v, .None => false }
+    assert filtered
+}
+
+test "app library renders dynamic grid, filters, live search, launch command, and App Details modal" {
+    let sc = ui.Scene.open<DashMsg>(512u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.AppLibrary
+    library_test_step(mut sc, m, mut sh, txt)
+
+    let root = ui.key("app_lib_stack").child("app_lib")
+    let grid = root.child("grid")
+    assert library_test_rect_opt(sc, grid.child("row_0").child("tile_0")) is .Some
+    assert library_test_rect_opt(sc, grid.child("row_3").child("tile_9")) is .Some
+
+    // Filter pill switches to Pinned and shows only the 2 favorites.
+    library_test_click(mut sc, mut m, root.child("hdr").child("filter").child("filter_pinned"))
+    assert m.apps.filter == AppFilter.Pinned
+    assert AppsModel.visible_count(m.apps) == 2u64
+    library_test_step(mut sc, m, mut sh, txt)
+    assert library_test_rect_opt(sc, grid.child("row_0").child("tile_1")) is .Some
+    assert library_test_rect_opt(sc, grid.child("row_0").child("tile_2")) is .None
+
+    // Search opens the keyboard and filters live, with a clear chip.
+    library_test_click(mut sc, mut m, root.child("hdr").child("filter").child("filter_all"))
+    library_test_click(mut sc, mut m, root.child("hdr").child("filter").child("search_btn"))
+    assert m.keyboard.open && m.keyboard.purpose_id == KEY_PURPOSE_APP_SEARCH
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.KeyChar { ch: "s" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "p" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "o" }, mut cmds)
+    assert m.apps.search_query == "spo"
+    assert AppsModel.visible_count(m.apps) == 1u64
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert !m.keyboard.open
+    library_test_step(mut sc, m, mut sh, txt)
+    assert library_test_rect_opt(sc, root.child("search_chip")) is .Some
+    library_test_click(mut sc, mut m, root.child("search_chip").child("chip"))
+    assert m.apps.search_query == ""
+
+    // Launch tile emits CMD_APP_LAUNCH with the package name.
+    library_test_step(mut sc, m, mut sh, txt)
+    library_test_click(mut sc, mut m, grid.child("row_0").child("tile_0").child("open"))
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_APP_LAUNCH
+    assert m.pending_commands[0u64].payload == "com.zjinnova.zlink"
+
+    // Manage opens the centered App Details modal for the protected app.
+    library_test_step(mut sc, m, mut sh, txt)
+    let manage_id = grid.child("row_0").child("tile_0").child("actions").child("manage")
+    assert library_test_rect_opt(sc, manage_id) is .Some
+    library_test_tap(mut sc, mut m, manage_id)
+    assert m.apps.details_open
+    assert m.apps.details_package == "com.zjinnova.zlink"
+    library_test_step(mut sc, m, mut sh, txt)
+    let dlg = ui.key("app_lib_stack").child("app_details_dlg")
+    let card = dlg.child("mid").child("card")
+    assert library_test_rect_opt(sc, card.child("body").child("info").child("badges").child("prot_badge")) is .Some
+    assert library_test_rect_opt(sc, card.child("body").child("actions").child("row_manage").child("force_stop")) is .Some
+    assert library_test_rect_opt(sc, card.child("body").child("actions").child("row_manage").child("uninstall")) is .Some
+
+    // Protected apps refuse destructive commands honestly.
+    m.pending_commands = []
+    on(mut m, DashMsg.AppsForceStop { package: "com.zjinnova.zlink" }, mut cmds)
+    assert std.text.contains(m.status_toast, "Protected")
+    on(mut m, DashMsg.AppsClearCache { package: "com.zjinnova.zlink" }, mut cmds)
+    assert std.text.contains(m.status_toast, "Protected")
+    on(mut m, DashMsg.AppsUninstall { package: "com.zjinnova.zlink" }, mut cmds)
+    assert m.pending_commands.len() == 0u64
+    assert std.text.contains(m.status_toast, "System")
+    m.speed_kmh = 0.0
+    m.gps_state = graphite.GpsState.Parked
+    m.apps.filter = .All
+    m.apps.search_query = ""
+
+    // Back closes the modal; Home resume and Reverse also close it.
+    assert nav_back(mut m)
+    assert !m.apps.details_open
+    on(mut m, DashMsg.AppsOpenDetails { package: "com.android.settings" }, mut cmds)
+    assert m.apps.details_open
+    assert on_home_resume(mut m)
+    assert !m.apps.details_open
+    on(mut m, DashMsg.AppsOpenDetails { package: "com.spotify.music" }, mut cmds)
+    assert m.apps.details_open
+    let h = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.apps.open_details("com.spotify.music")
+        rt.scene.invalidate()
+        1
+    })
+    assert dash_set_reverse_active(h, 1) == 1
+    let closed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.apps.details_open && rt.model.apps.details_package == ""
+    }) { .Some(v) => v, .None => false }
+    assert closed
+}
+
+test "App Details modal blocks Quick Shade, scroll, and touch drag; touch scroll enabled when closed" {
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 16_000_000u64)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.AppLibrary
+        rt.model.apps.open_details("com.spotify.music")
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    assert dash_scroll(h, 500.0, 300.0, 0.0, 120.0) == 0
+    let _ = dash_touch(h, 0, 500.0, 12.0)
+    let _ = dash_touch(h, 1, 500.0, 72.0)
+    let _ = dash_touch(h, 2, 500.0, 72.0)
+    let shade_blocked = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => false }
+    assert shade_blocked
+
+    // Close modal -> touch scroll is enabled for App Library grid.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.apps.close_details()
+        rt.scene.invalidate()
+        1
+    })
+    let m2 = DashModel.new()
+    m2.screen = Screen.AppLibrary
+    assert can_touch_scroll(m2, 180.0, 300.0)
+    m2.apps.details_open = true
+    assert !can_touch_scroll(m2, 500.0, 300.0)
+    m2.apps.details_open = false
+    m2.screen = Screen.Files
+    m2.files.modal = .None
+    assert can_touch_scroll(m2, 500.0, 300.0)
+    m2.files.modal = .DeleteConfirm
+    assert !can_touch_scroll(m2, 500.0, 300.0)
+}
+
+test "app detail destructive actions honor Motion Lock and emit UTF-8 app commands when parked" {
+    let m = DashModel.new()
+    m.apps.default_home = false
+    let cmds = ui.Cmds.new<DashMsg>()
+    // Driving speed 48 locks destructive app actions behind Motion Lock override.
+    on(mut m, DashMsg.AppsForceStop { package: "com.spotify.music" }, mut cmds)
+    assert m.pending_commands.len() == 0u64
+    assert m.confirm_kind == ConfirmKind.MotionLockOverride
+    m.confirm_kind = ConfirmKind.None
+
+    m.speed_kmh = 0.0
+    m.gps_state = graphite.GpsState.Parked
+    on(mut m, DashMsg.AppsForceStop { package: "com.spotify.music" }, mut cmds)
+    on(mut m, DashMsg.AppsClearCache { package: "com.spotify.music" }, mut cmds)
+    on(mut m, DashMsg.AppsUninstall { package: "com.spotify.music" }, mut cmds)
+    assert m.pending_commands.len() == 3u64
+    assert m.pending_commands[0u64].cmd_id == CMD_APP_FORCE_STOP
+    assert m.pending_commands[1u64].cmd_id == CMD_APP_CLEAR_CACHE
+    assert m.pending_commands[2u64].cmd_id == CMD_APP_UNINSTALL
+    assert m.pending_commands[0u64].payload == "com.spotify.music"
+
+    // System non-protected app (Files) can be force-stopped but not uninstalled.
+    m.pending_commands = []
+    on(mut m, DashMsg.AppsUninstall { package: "com.android.documentsui" }, mut cmds)
+    assert m.pending_commands.len() == 0u64
+    assert std.text.contains(m.status_toast, "System")
+    on(mut m, DashMsg.AppsForceStop { package: "com.android.documentsui" }, mut cmds)
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_APP_FORCE_STOP
+
+    // Toggle favorite updates local pinned order and emits CMD_APP_TOGGLE_FAVORITE.
+    m.pending_commands = []
+    on(mut m, DashMsg.AppsToggleFavorite { package: "com.spotify.music" }, mut cmds)
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_APP_TOGGLE_FAVORITE
+    assert m.pending_commands[0u64].payload == "com.spotify.music"
+    let spotify = AppsModel.find_package(m.apps, "com.spotify.music")
+    assert spotify >= 0
+    assert m.apps.entries[spotify.to_u64()].favorite
+}
+
+test "Files search filters live via keyboard, clears on root switch, and preserves kind filter" {
+    let sc = ui.Scene.open<DashMsg>(512u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Files
+    FilesModel.begin_host(mut m.files, .UsbDrive, true, "", "10 GB free")
+    FilesModel.push_host_entry(mut m.files, .Audio, "Night drive.mp3", "8 MB", 0)
+    FilesModel.push_host_entry(mut m.files, .Audio, "Rambla.flac", "31 MB", 1)
+    FilesModel.push_host_entry(mut m.files, .Folder, "Albums", "9 items", 2)
+    FilesModel.commit_host(mut m.files)
+    library_test_step(mut sc, m, mut sh, txt)
+
+    let root = ui.key("files_stack").child("files").child("root")
+    let list = root.child("body").child("pane").child("list")
+    library_test_click(mut sc, mut m, root.child("hdr").child("right").child("search"))
+    assert m.keyboard.open && m.keyboard.purpose_id == KEY_PURPOSE_FILES_SEARCH
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.KeyChar { ch: "r" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "a" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "m" }, mut cmds)
+    assert m.files.search_query == "ram"
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert !m.keyboard.open
+    library_test_step(mut sc, m, mut sh, txt)
+    assert library_test_rect_opt(sc, list.index(0u64)) is .Some
+    assert library_test_rect_opt(sc, list.index(1u64)) is .None
+    assert library_test_rect_opt(sc, root.child("body").child("pane").child("toolbar").child("search_chip")) is .Some
+
+    // Clear chip restores all entries.
+    library_test_click(mut sc, mut m, root.child("body").child("pane").child("toolbar").child("search_chip"))
+    assert m.files.search_query == ""
+    library_test_step(mut sc, m, mut sh, txt)
+    assert library_test_rect_opt(sc, list.index(1u64)) is .Some
+
+    // Kind filter still cycles independently.
+    library_test_click(mut sc, mut m, root.child("body").child("pane").child("toolbar").child("kind_filter"))
+    assert m.files.kind_filter == .Folders
+    assert m.files.search_query == ""
+    library_test_step(mut sc, m, mut sh, txt)
+    assert library_test_rect_opt(sc, list.index(0u64)) is .Some
+    assert library_test_rect_opt(sc, list.index(1u64)) is .None
+
+    // Root switch resets search_query.
+    m.files.search_query = "night"
+    on(mut m, DashMsg.FilesSelectRoot { root: StorageRoot.Internal }, mut cmds)
+    assert m.files.search_query == ""
+    assert m.files.kind_filter == .All
+}
+
+test "New Folder and Rename validate names and emit UTF-8 commands with Motion Lock guards" {
+    assert valid_file_name("Playlists")
+    assert !valid_file_name("")
+    assert !valid_file_name(".")
+    assert !valid_file_name("..")
+    assert !valid_file_name("../evil")
+    assert !valid_file_name("a/b")
+    assert !valid_file_name("a\\b")
+    assert !valid_file_name("bad\tname")
+
+    let m = DashModel.new()
+    m.gps_state = graphite.GpsState.Parked
+    m.speed_kmh = 0.0
+    let cmds = ui.Cmds.new<DashMsg>()
+    FilesModel.begin_host(mut m.files, .Internal, true, "", "12 GB free")
+    FilesModel.push_host_entry(mut m.files, .Folder, "Albums", "3 items", 0)
+    FilesModel.push_host_entry(mut m.files, .Audio, "Track.mp3", "4 MB", 1)
+    FilesModel.commit_host(mut m.files)
+
+    on(mut m, DashMsg.FilesNewFolder, mut cmds)
+    assert m.keyboard.open && m.keyboard.purpose_id == KEY_PURPOSE_FILES_MKDIR
+    m.keyboard.value = "../evil"
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert !m.keyboard.open
+    assert m.pending_commands.len() == 0u64
+    assert std.text.contains(m.status_toast, "Invalid")
+
+    on(mut m, DashMsg.FilesNewFolder, mut cmds)
+    m.keyboard.value = "Albums"
+    // Valid name emits CMD_FILES_MKDIR.
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_FILES_MKDIR
+    assert m.pending_commands[0u64].payload == "Albums"
+
+    // Rename requires exactly one selected item.
+    m.pending_commands = []
+    on(mut m, DashMsg.FilesOpenRename, mut cmds)
+    assert !m.keyboard.open
+    assert std.text.contains(m.status_toast, "Select one item")
+    m.files.select_mode = true
+    FilesModel.toggle_entry_selected(mut m.files, 0u64)
+    on(mut m, DashMsg.FilesOpenRename, mut cmds)
+    assert m.keyboard.open && m.keyboard.purpose_id == KEY_PURPOSE_FILES_RENAME
+    assert m.keyboard.value == "Albums"
+    m.keyboard.value = "a/b"
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert m.pending_commands.len() == 0u64
+    assert std.text.contains(m.status_toast, "Invalid")
+
+    m.files.select_mode = true
+    FilesModel.clear_selection(mut m.files)
+    FilesModel.toggle_entry_selected(mut m.files, 0u64)
+    on(mut m, DashMsg.FilesOpenRename, mut cmds)
+    m.keyboard.value = "Renamed"
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_FILES_RENAME
+    assert m.pending_commands[0u64].payload == "0\nRenamed"
+
+    // Motion Lock blocks both editors while driving.
+    m.speed_kmh = 48.0
+    m.gps_state = graphite.GpsState.Driving
+    m.confirm_kind = ConfirmKind.None
+    m.pending_commands = []
+    on(mut m, DashMsg.FilesNewFolder, mut cmds)
+    assert !m.keyboard.open && m.confirm_kind == ConfirmKind.MotionLockOverride
+    assert m.pending_commands.len() == 0u64
+    m.confirm_kind = ConfirmKind.None
+    on(mut m, DashMsg.FilesOpenRename, mut cmds)
+    assert !m.keyboard.open && m.confirm_kind == ConfirmKind.MotionLockOverride
+    assert m.pending_commands.len() == 0u64
+}
+
+test "Files pagination windows >80 entries with Prev/Next controls and host paging FFI" {
+    let m = DashModel.new()
+    let cmds = ui.Cmds.new<DashMsg>()
+    m.files.entries = []
+    let i: i32 = 0
+    while i < 200 {
+        FilesModel.push_host_entry(mut m.files, .Audio, "Track ${i}.mp3", "3 MB", i)
+        i += 1
+    }
+    m.files.host_backed = false
+    FilesModel.commit_host(mut m.files)
+    assert FilesModel.effective_total(m.files) == 200
+    assert FilesModel.page_count(m.files) == 3
+    assert !FilesModel.prev_page(mut m.files)
+    assert m.files.page == 0
+    assert FilesModel.next_page(mut m.files)
+    assert m.files.page == 1
+    assert FilesModel.next_page(mut m.files)
+    assert m.files.page == 2
+    assert !FilesModel.next_page(mut m.files)
+    assert FilesModel.prev_page(mut m.files)
+    assert m.files.page == 1
+    m.files.page = 0
+
+    // UI renders only 80 rows on page 1 and pager controls at the bottom.
+    let sc = ui.Scene.open<DashMsg>(512u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    m.screen = Screen.Files
+    library_test_step(mut sc, m, mut sh, txt)
+    let pane = ui.key("files_stack").child("files").child("root").child("body").child("pane")
+    let list = pane.child("list")
+    assert library_test_rect_opt(sc, list.index(79u64)) is .Some
+    assert library_test_rect_opt(sc, list.index(80u64)) is .None
+    assert library_test_rect_opt(sc, pane.child("pager")) is .Some
+    assert library_test_rect_opt(sc, pane.child("pager").child("prev_page")) is .Some
+    assert library_test_rect_opt(sc, pane.child("pager").child("next_page")) is .Some
+    assert m.pending_actions.len() == 0u64
+
+    // Next page switches page and asks host for the page slice.
+    m.files.host_backed = false
+    on(mut m, DashMsg.FilesNextPage, mut cmds)
+    assert m.files.page == 1
+    library_test_step(mut sc, m, mut sh, txt)
+    assert library_test_rect_opt(sc, list.index(79u64)) is .Some
+
+    // Host paged model: total_entries comes from FFI and Next emits page action.
+    let h = dash_init(1024, 600)
+    assert dash_files_begin(h, 1, 1, 0u64, 0, 0u64, 0) == 1
+    assert dash_files_paging(h, 1, 200) == 1
+    assert dash_files_commit(h) == 1
+    let host_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.files.page == 1 && rt.model.files.total_entries == 200
+            && FilesModel.page_count(rt.model.files) == 3
+    }) { .Some(v) => v, .None => false }
+    assert host_ok
+
+    let mh = DashModel.new()
+    mh.screen = Screen.Files
+    FilesModel.begin_host(mut mh.files, .UsbDrive, true, "", "10 GB free")
+    FilesModel.set_host_paging(mut mh.files, 0, 200)
+    FilesModel.push_host_entry(mut mh.files, .Audio, "A.mp3", "3 MB", 0)
+    FilesModel.commit_host(mut mh.files)
+    library_test_step(mut sc, mh, mut sh, txt)
+    let pane_h = ui.key("files_stack").child("files").child("root").child("body").child("pane")
+    library_test_click(mut sc, mut mh, pane_h.child("pager").child("next_page"))
+    assert mh.files.page == 1
+    assert mh.pending_actions.len() == 1u64
+    assert mh.pending_actions[0u64] == ACTION_FILES_SET_PAGE_BASE + 1
+}
+
+test "USB Eject shows guarded confirm dialog on mounted USB root and emits eject action" {
+    let sc = ui.Scene.open<DashMsg>(512u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Files
+    FilesModel.begin_host(mut m.files, .UsbDrive, true, "", "48 GB free")
+    FilesModel.push_host_entry(mut m.files, .Audio, "Song.mp3", "5 MB", 0)
+    FilesModel.commit_host(mut m.files)
+    library_test_step(mut sc, m, mut sh, txt)
+    let pane = ui.key("files_stack").child("files").child("root").child("body").child("pane")
+    let eject = pane.child("toolbar").child("eject_usb")
+    assert library_test_rect_opt(sc, eject) is .Some
+    library_test_click(mut sc, mut m, eject)
+    assert m.confirm_kind == ConfirmKind.EjectUsb
+    assert confirm_title(ConfirmKind.EjectUsb, "") == "Eject USB drive?"
+    assert confirm_button_label(ConfirmKind.EjectUsb) == "Eject"
+    assert confirm_button_tone(ConfirmKind.EjectUsb) == graphite.CompactTone.Danger
+    library_test_step(mut sc, m, mut sh, txt)
+    assert library_test_rect_opt(sc, ui.key("files_stack").child("confirm_dlg").child("mid").child("card")) is .Some
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
+    assert m.confirm_kind == ConfirmKind.None
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_FILES_EJECT_USB
+    assert ACTION_FILES_EJECT_USB == 7311
+
+    // Unmounted USB root hides the Eject button.
+    m.files.usb_mounted = false
+    library_test_step(mut sc, m, mut sh, txt)
+    assert library_test_rect_opt(sc, eject) is .None
+    on(mut m, DashMsg.FilesOpenEject, mut cmds)
+    assert m.confirm_kind == ConfirmKind.None
+    assert std.text.contains(m.status_toast, "No USB")
+}
+
+test "APK install is strictly parked-only while normal files stay openable" {
+    assert file_entry_is_apk("installer.apk")
+    assert file_entry_is_apk("UPDATE.APK")
+    assert !file_entry_is_apk("apk.txt")
+
+    let m = DashModel.new()
+    let cmds = ui.Cmds.new<DashMsg>()
+    FilesModel.begin_host(mut m.files, .UsbDrive, true, "", "10 GB free")
+    FilesModel.push_host_entry(mut m.files, .Other, "installer.apk", "8 MB", 0)
+    FilesModel.push_host_entry(mut m.files, .Audio, "Song.mp3", "4 MB", 1)
+    FilesModel.commit_host(mut m.files)
+
+    // Driving with speed > 2 blocks APK install with exact toast and no action.
+    m.gps_state = graphite.GpsState.Driving
+    m.speed_kmh = 20.0
+    assert is_apk_install_blocked(m)
+    on(mut m, DashMsg.FilesRowClick { idx: 0u64 }, mut cmds)
+    assert m.pending_actions.len() == 0u64
+    assert m.status_toast == "Park the vehicle to install APK files"
+
+    // Parked but still creeping above 2 km/h is blocked.
+    m.gps_state = graphite.GpsState.Parked
+    m.speed_kmh = 5.0
+    on(mut m, DashMsg.FilesRowClick { idx: 0u64 }, mut cmds)
+    assert m.pending_actions.len() == 0u64
+
+    // Parked at 0 km/h allows APK open intent.
+    m.speed_kmh = 0.0
+    on(mut m, DashMsg.FilesRowClick { idx: 0u64 }, mut cmds)
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_FILES_OPEN_ENTRY_BASE + 0
+
+    // Non-APK files can still open while driving.
+    m.gps_state = graphite.GpsState.Driving
+    m.speed_kmh = 48.0
+    m.pending_actions = []
+    on(mut m, DashMsg.FilesRowClick { idx: 1u64 }, mut cmds)
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_FILES_OPEN_ENTRY_BASE + 1
+}
+
+test "Settings System General shows Default launcher row and 1-tap repair action" {
+    let sc = ui.Scene.open<DashMsg>(512u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.System
+    m.system_tab = SystemTab.General
+    library_test_step(mut sc, m, mut sh, txt)
+    let sys = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("system")
+    let row = sys.child("home_group").child("card").child("default_home").child("row")
+    assert library_test_rect_opt(sc, row) is .Some
+    assert library_test_rect_opt(sc, row.child("set_default")) is .None
+
+    // Another launcher default shows Set as default button and emits repair action.
+    m.apps.default_home = false
+    library_test_step(mut sc, m, mut sh, txt)
+    assert library_test_rect_opt(sc, row.child("set_default")) is .Some
+    library_test_click(mut sc, mut m, row.child("set_default"))
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_REPAIR_DEFAULT_HOME
+    assert ACTION_REPAIR_DEFAULT_HOME == 7410
+
+    // FFI status pushes default-home flag into Blood.
+    let h = dash_init(1024, 600)
+    assert dash_set_default_home(h, 0) == 1
+    let pushed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.apps.default_home
+    }) { .Some(v) => v, .None => false }
+    assert pushed
+}
