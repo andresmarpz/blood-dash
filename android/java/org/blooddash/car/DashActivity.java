@@ -65,6 +65,8 @@ public class DashActivity extends Activity {
 
     private static class FontAtlas {
         byte[] pixels;
+        int w;
+        int h;
         float[] advances;
         float ascent;
         float descent;
@@ -162,7 +164,7 @@ public class DashActivity extends Activity {
                 for (int i = 0; i < FONT_SLOTS; i++) {
                     FontAtlas fa = fontAtlases[i];
                     if (fa != null) {
-                        nativeSetFontAtlas(i, fa.pixels, FONT_W, FONT_H,
+                        nativeSetFontAtlas(i, fa.pixels, fa.w, fa.h,
                                 fa.advances, fa.ascent, fa.descent, fa.leading, fa.capHeight);
                     }
                 }
@@ -580,52 +582,67 @@ public class DashActivity extends Activity {
         return extra < EXTRA_CODEPOINTS.length ? EXTRA_CODEPOINTS[extra] : 32;
     }
 
-    private FontAtlas bakeFontAtlas(Typeface tf) {
-        Bitmap bitmap = Bitmap.createBitmap(FONT_W, FONT_H, Bitmap.Config.ARGB_8888);
+    private FontAtlas bakeFontAtlas(Typeface tf, int scale) {
+        int fw = FONT_W * scale;
+        int fh = FONT_H * scale;
+        int cell = FONT_CELL * scale;
+        float rasterPx = FONT_RASTER_PX * scale;
+        float padX = 4f * scale;
+        float baselineY = 50f * scale;
+
+        Bitmap bitmap = Bitmap.createBitmap(fw, fh, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
 
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         paint.setTypeface(tf);
         paint.setColor(0xFFFFFFFF);
-        paint.setTextSize(FONT_RASTER_PX);
+        paint.setTextSize(rasterPx);
         paint.setTextAlign(Paint.Align.LEFT);
 
         Paint.FontMetrics fm = paint.getFontMetrics();
         FontAtlas fa = new FontAtlas();
-        fa.ascent = fm.ascent < 0f ? (-fm.ascent / FONT_RASTER_PX) : 0.92f;
-        fa.descent = fm.descent > 0f ? (fm.descent / FONT_RASTER_PX) : 0.24f;
-        fa.leading = fm.leading > 0f ? (fm.leading / FONT_RASTER_PX) : 0.0f;
+        fa.w = fw;
+        fa.h = fh;
+        fa.ascent = fm.ascent < 0f ? (-fm.ascent / rasterPx) : 0.92f;
+        fa.descent = fm.descent > 0f ? (fm.descent / rasterPx) : 0.24f;
+        fa.leading = fm.leading > 0f ? (fm.leading / rasterPx) : 0.0f;
 
         Rect capBounds = new Rect();
         paint.getTextBounds("H", 0, 1, capBounds);
-        fa.capHeight = capBounds.height() > 0 ? (capBounds.height() / FONT_RASTER_PX) : 0.727f;
+        fa.capHeight = capBounds.height() > 0 ? (capBounds.height() / rasterPx) : 0.727f;
 
         fa.advances = new float[GLYPH_COUNT];
         for (int i = 0; i < GLYPH_COUNT; i++) {
             String glyph = new String(Character.toChars(glyphCodePoint(i)));
-            fa.advances[i] = paint.measureText(glyph) / FONT_RASTER_PX;
+            fa.advances[i] = paint.measureText(glyph) / rasterPx;
             int col = i % FONT_COLS;
             int row = i / FONT_COLS;
-            canvas.drawText(glyph, col * FONT_CELL + 4f, row * FONT_CELL + 50f, paint);
+            canvas.drawText(glyph, col * cell + padX, row * cell + baselineY, paint);
         }
 
-        int[] pixels = new int[FONT_W * FONT_H];
-        bitmap.getPixels(pixels, 0, FONT_W, 0, 0, FONT_W, FONT_H);
-        fa.pixels = new byte[FONT_W * FONT_H];
-        for (int i = 0; i < pixels.length; i++) {
-            fa.pixels[i] = (byte) ((pixels[i] >>> 24) & 0xFF);
+        int[] rowBuf = new int[fw];
+        fa.pixels = new byte[fw * fh];
+        for (int y = 0; y < fh; y++) {
+            bitmap.getPixels(rowBuf, 0, fw, 0, y, fw, 1);
+            int dstOff = y * fw;
+            for (int x = 0; x < fw; x++) {
+                fa.pixels[dstOff + x] = (byte) ((rowBuf[x] >>> 24) & 0xFF);
+            }
         }
         bitmap.recycle();
         return fa;
     }
 
     private void buildFontAtlases() {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int minDim = Math.min(dm.widthPixels, dm.heightPixels);
+        int atlasScale = (minDim >= 900) ? 2 : 1;
         Typeface interMed = loadAssetTypeface("fonts/Inter-Medium.ttf", "sans-serif-medium", Typeface.NORMAL);
         Typeface interSemi = loadAssetTypeface("fonts/Inter-SemiBold.ttf", "sans-serif", Typeface.BOLD);
         Typeface jbMono = loadAssetTypeface("fonts/JetBrainsMono-Medium.ttf", "monospace", Typeface.NORMAL);
-        fontAtlases[0] = bakeFontAtlas(interMed);
-        fontAtlases[1] = bakeFontAtlas(interSemi);
-        fontAtlases[2] = bakeFontAtlas(jbMono);
+        fontAtlases[0] = bakeFontAtlas(interMed, atlasScale);
+        fontAtlases[1] = bakeFontAtlas(interSemi, atlasScale);
+        fontAtlases[2] = bakeFontAtlas(jbMono, atlasScale);
     }
 
     private void buildIconAtlas() {

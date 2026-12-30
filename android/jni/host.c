@@ -23,6 +23,9 @@
  * fragment shaders stay minimal.
  */
 
+#define LOGICAL_W 1024.0f
+#define LOGICAL_H 600.0f
+
 #define FONT_SLOTS 3
 #define FONT_RASTER_PX 48.0f
 #define FONT_CELL 64.0f
@@ -149,6 +152,7 @@ typedef struct {
     GLint u_clip_rect;
     GLint u_clip_radii;
     GLint u_has_rclip;
+    GLint u_dpr;
 } QuadShader;
 
 typedef struct {
@@ -157,6 +161,7 @@ typedef struct {
     GLint u_clip_rect;
     GLint u_clip_radii;
     GLint u_has_rclip;
+    GLint u_dpr;
 } ColorShader;
 
 typedef struct {
@@ -190,6 +195,9 @@ static int g_wasm_ready = 0;
 static u64 g_handle = 0;
 static int g_width = 1024;
 static int g_height = 600;
+static float g_scale_x = 1.0f;
+static float g_scale_y = 1.0f;
+static float g_dpr = 1.0f;
 
 static FontSlot g_fonts[FONT_SLOTS];
 static uint8_t* g_icon_pixels = NULL;
@@ -419,6 +427,7 @@ static int setup_gl(void) {
         "uniform vec4 u_clip_rect;\n"
         "uniform vec4 u_clip_radii;\n"
         "uniform float u_has_rclip;\n"
+        "uniform float u_dpr;\n"
         "float pick_r(vec2 p, vec4 r) {\n"
         "  vec2 pair = (p.x > 0.0) ? r.yz : r.xw;\n"
         "  return max((p.y > 0.0) ? pair.y : pair.x, 0.0);\n"
@@ -435,7 +444,7 @@ static int setup_gl(void) {
         "    vec2 cp = v_pos - (u_clip_rect.xy + chs);\n"
         "    float cr = pick_r(cp, u_clip_radii);\n"
         "    float cd = rrect_sdf(cp, chs, cr);\n"
-        "    clip_a = clamp(0.5 - cd, 0.0, 1.0);\n"
+        "    clip_a = clamp(0.5 - cd * u_dpr, 0.0, 1.0);\n"
         "    if (clip_a <= 0.001) discard;\n"
         "  }\n"
         "  vec2 hs = u_rect.zw * 0.5;\n"
@@ -450,7 +459,7 @@ static int setup_gl(void) {
         "  }\n"
         "  float r = pick_r(p, u_radii);\n"
         "  float d = rrect_sdf(p, hs, r);\n"
-        "  float outer_a = clamp(0.5 - d, 0.0, 1.0);\n"
+        "  float outer_a = clamp(0.5 - d * u_dpr, 0.0, 1.0);\n"
         "  if (outer_a <= 0.001) discard;\n"
         "  vec4 col = u_color;\n"
         "  if (kind > 4.5) {\n"
@@ -460,7 +469,7 @@ static int setup_gl(void) {
         "    col = mix(u_color, u_color2, t);\n"
         "    float rim = u_params.w;\n"
         "    if (rim > 0.001 && u_params.y > 0.01) {\n"
-        "      float inner_a = clamp(0.5 - (d + u_params.y), 0.0, 1.0);\n"
+        "      float inner_a = clamp(0.5 - (d + u_params.y) * u_dpr, 0.0, 1.0);\n"
         "      float ba = clamp(outer_a - inner_a, 0.0, 1.0) * rim;\n"
         "      col.rgb = mix(col.rgb, vec3(1.0), ba);\n"
         "    }\n"
@@ -469,7 +478,7 @@ static int setup_gl(void) {
         "  }\n"
         "  float bw = u_params.y;\n"
         "  if (bw > 0.01 && u_color2.a > 0.001) {\n"
-        "    float inner_a = clamp(0.5 - (d + bw), 0.0, 1.0);\n"
+        "    float inner_a = clamp(0.5 - (d + bw) * u_dpr, 0.0, 1.0);\n"
         "    float border_m = clamp(outer_a - inner_a, 0.0, 1.0);\n"
         "    float fa = col.a * inner_a;\n"
         "    float ba = u_color2.a * border_m;\n"
@@ -503,6 +512,7 @@ static int setup_gl(void) {
         "uniform vec4 u_clip_rect;\n"
         "uniform vec4 u_clip_radii;\n"
         "uniform float u_has_rclip;\n"
+        "uniform float u_dpr;\n"
         "float pick_r(vec2 p, vec4 r) {\n"
         "  vec2 pair = (p.x > 0.0) ? r.yz : r.xw;\n"
         "  return max((p.y > 0.0) ? pair.y : pair.x, 0.0);\n"
@@ -515,7 +525,7 @@ static int setup_gl(void) {
         "    float cr = min(pick_r(cp, u_clip_radii), min(chs.x, chs.y));\n"
         "    vec2 q = abs(cp) - (chs - vec2(cr));\n"
         "    float cd = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - cr;\n"
-        "    ca = clamp(0.5 - cd, 0.0, 1.0);\n"
+        "    ca = clamp(0.5 - cd * u_dpr, 0.0, 1.0);\n"
         "    if (ca <= 0.001) discard;\n"
         "  }\n"
         "  gl_FragColor = vec4(v_color.rgb, v_color.a * ca);\n"
@@ -559,11 +569,13 @@ static int setup_gl(void) {
     g_quad_sh.u_clip_rect = glGetUniformLocation(g_quad_sh.prog, "u_clip_rect");
     g_quad_sh.u_clip_radii = glGetUniformLocation(g_quad_sh.prog, "u_clip_radii");
     g_quad_sh.u_has_rclip = glGetUniformLocation(g_quad_sh.prog, "u_has_rclip");
+    g_quad_sh.u_dpr = glGetUniformLocation(g_quad_sh.prog, "u_dpr");
 
     g_color_sh.u_view = glGetUniformLocation(g_color_sh.prog, "u_view");
     g_color_sh.u_clip_rect = glGetUniformLocation(g_color_sh.prog, "u_clip_rect");
     g_color_sh.u_clip_radii = glGetUniformLocation(g_color_sh.prog, "u_clip_radii");
     g_color_sh.u_has_rclip = glGetUniformLocation(g_color_sh.prog, "u_has_rclip");
+    g_color_sh.u_dpr = glGetUniformLocation(g_color_sh.prog, "u_dpr");
 
     g_tex_sh.u_view = glGetUniformLocation(g_tex_sh.prog, "u_view");
     g_tex_sh.u_color = glGetUniformLocation(g_tex_sh.prog, "u_color");
@@ -627,10 +639,10 @@ static void apply_scissor(const ResolvedClip* rc) {
         glDisable(GL_SCISSOR_TEST);
         return;
     }
-    int x0 = (int)floorf(rc->rect[0]);
-    int y0 = (int)floorf(rc->rect[1]);
-    int x1 = (int)ceilf(rc->rect[0] + rc->rect[2]);
-    int y1 = (int)ceilf(rc->rect[1] + rc->rect[3]);
+    int x0 = (int)floorf(rc->rect[0] * g_scale_x);
+    int y0 = (int)floorf(rc->rect[1] * g_scale_y);
+    int x1 = (int)ceilf((rc->rect[0] + rc->rect[2]) * g_scale_x);
+    int y1 = (int)ceilf((rc->rect[1] + rc->rect[3]) * g_scale_y);
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > g_width) x1 = g_width;
@@ -684,7 +696,7 @@ static void draw_quad_inst(const QuadInst* q) {
 
     apply_scissor(&clip);
     glUseProgram(g_quad_sh.prog);
-    glUniform2f(g_quad_sh.u_view, (float)g_width, (float)g_height);
+    glUniform2f(g_quad_sh.u_view, LOGICAL_W, LOGICAL_H);
     glUniform4fv(g_quad_sh.u_rect, 1, q->rect);
     glUniform4fv(g_quad_sh.u_radii, 1, radii);
     glUniform4fv(g_quad_sh.u_color, 1, col1);
@@ -693,6 +705,7 @@ static void draw_quad_inst(const QuadInst* q) {
     glUniform4fv(g_quad_sh.u_clip_rect, 1, clip.rect);
     glUniform4fv(g_quad_sh.u_clip_radii, 1, clip.radii);
     glUniform1f(g_quad_sh.u_has_rclip, clip.rounded ? 1.0f : 0.0f);
+    glUniform1f(g_quad_sh.u_dpr, g_dpr);
 
     glEnableVertexAttribArray(0);
     glDisableVertexAttribArray(1);
@@ -706,10 +719,11 @@ static void flush_cverts(size_t n, const ResolvedClip* clip) {
     if (n == 0) return;
     apply_scissor(clip);
     glUseProgram(g_color_sh.prog);
-    glUniform2f(g_color_sh.u_view, (float)g_width, (float)g_height);
+    glUniform2f(g_color_sh.u_view, LOGICAL_W, LOGICAL_H);
     glUniform4fv(g_color_sh.u_clip_rect, 1, clip->rect);
     glUniform4fv(g_color_sh.u_clip_radii, 1, clip->radii);
     glUniform1f(g_color_sh.u_has_rclip, clip->rounded ? 1.0f : 0.0f);
+    glUniform1f(g_color_sh.u_dpr, g_dpr);
 
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
@@ -752,9 +766,10 @@ static size_t append_aa_segment(size_t n, float x0, float y0, float x1, float y1
     float tx = dx / len, ty = dy / len;
     float nx = -ty, ny = tx;
 
-    float core_hw = hw > 0.5f ? (hw - 0.5f) : 0.0f;
-    float outer_hw = hw + 0.5f;
-    float alpha_scale = hw < 0.5f ? (hw * 2.0f) : 1.0f;
+    float aa = 0.5f / (g_dpr > 0.5f ? g_dpr : 1.0f);
+    float core_hw = hw > aa ? (hw - aa) : 0.0f;
+    float outer_hw = hw + aa;
+    float alpha_scale = hw < aa ? (hw / aa) : 1.0f;
     float solid[4] = {col[0], col[1], col[2], col[3] * alpha_scale};
     float zero[4] = {col[0], col[1], col[2], 0.0f};
 
@@ -935,7 +950,7 @@ static void draw_tquads(const TexVertex* verts, size_t count, GLuint tex,
     if (!verts || count == 0 || !tex) return;
     apply_scissor(clip);
     glUseProgram(g_tex_sh.prog);
-    glUniform2f(g_tex_sh.u_view, (float)g_width, (float)g_height);
+    glUniform2f(g_tex_sh.u_view, LOGICAL_W, LOGICAL_H);
     glUniform4fv(g_tex_sh.u_color, 1, color);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -1049,8 +1064,15 @@ static void draw_text_run(const TextRun* tr) {
     }
     if (clip.hidden) return;
 
+    float atlas_scale = (float)fs->w / 1024.0f;
+    if (atlas_scale < 0.5f) atlas_scale = 1.0f;
+    float font_cell = FONT_CELL * atlas_scale;
+    float font_raster = FONT_RASTER_PX * atlas_scale;
+    float font_baseline = FONT_BASELINE * atlas_scale;
+    float font_pad_x = FONT_PAD_X * atlas_scale;
+
     float size_pt = (float)tr->size_milli / 64.0f;
-    float scale = size_pt / FONT_RASTER_PX;
+    float scale = size_pt / font_raster;
     float ls = decode_letter_spacing(tr, size_pt);
 
     const uint8_t* bytes = g_text + tr->byte_off;
@@ -1088,11 +1110,11 @@ static void draw_text_run(const TextRun* tr) {
         baseline = ry + (rh + asc_px - desc_px) * 0.5f;
     }
 
-    float cell_px = FONT_CELL * scale;
-    float top = baseline - FONT_BASELINE * scale;
-    float glyph_pad = FONT_PAD_X * scale;
-    float cell_u = FONT_CELL / (float)fs->w;
-    float cell_v = FONT_CELL / (float)fs->h;
+    float cell_px = font_cell * scale;
+    float top = baseline - font_baseline * scale;
+    float glyph_pad = font_pad_x * scale;
+    float cell_u = font_cell / (float)fs->w;
+    float cell_v = font_cell / (float)fs->h;
 
     ensure_tverts((size_t)blen * 6);
     if (!g_tverts) return;
@@ -1471,8 +1493,12 @@ Java_org_blooddash_car_DashActivity_nativeInit(
     }
     g_width = (int)width;
     g_height = (int)height;
+    g_scale_x = (float)g_width / LOGICAL_W;
+    g_scale_y = (float)g_height / LOGICAL_H;
+    g_dpr = 0.5f * (g_scale_x + g_scale_y);
+    if (g_dpr < 0.5f) g_dpr = 1.0f;
     if (!g_handle) {
-        g_handle = w2c_blood__dash_dash_init(&g_inst, (u32)width, (u32)height);
+        g_handle = w2c_blood__dash_dash_init(&g_inst, (u32)LOGICAL_W, (u32)LOGICAL_H);
     }
     for (int i = 0; i < FONT_SLOTS; i++) {
         upload_font_metrics_to_blood(i);
@@ -1490,7 +1516,9 @@ Java_org_blooddash_car_DashActivity_nativeTouch(
         pthread_mutex_unlock(&g_lock);
         return 0;
     }
-    u32 pending = w2c_blood__dash_dash_touch(&g_inst, g_handle, (u32)kind, (f32)x, (f32)y);
+    float lx = (float)x / (g_scale_x > 0.01f ? g_scale_x : 1.0f);
+    float ly = (float)y / (g_scale_y > 0.01f ? g_scale_y : 1.0f);
+    u32 pending = w2c_blood__dash_dash_touch(&g_inst, g_handle, (u32)kind, (f32)lx, (f32)ly);
     pthread_mutex_unlock(&g_lock);
     return (jint)pending;
 }
