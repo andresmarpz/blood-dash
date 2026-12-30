@@ -1,0 +1,825 @@
+/// Graphite navigation chrome, settings sidebar rail, sound tabs, app icons, and floating dock.
+/// Uses `v.canvas_static` vector artwork for parity across macOS Metal and Mali-400 MP2 GLES2.
+namespace graphite
+
+const NAV_TAU: f32 = 6.283_185_3
+const NAV_PI: f32 = 3.141_592_7
+const NAV_TRI_SHARP: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+
+pub const RAIL_WIDTH: f32 = 244.0
+pub const RAIL_ITEM_H: f32 = 56.0
+pub const RAIL_ICON_SIZE: f32 = 25.0
+pub const HEADER_HEIGHT: f32 = 56.0
+pub const SOUND_TAB_W: f32 = 104.0
+pub const SOUND_TAB_H: f32 = 40.0
+pub const APP_KEY_DEFAULT_SIZE: f32 = 72.0
+
+// ---------- Private Vector Helpers ----------
+
+priv fn nav_dot(mut c: ui.canvas.Ctx, x: f32, y: f32, diameter: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle {
+        width: diameter
+        ink
+        caps: ui.CAP_ROUND
+    }
+    c.line(ui.canvas.Pt.new(x - 0.01, y), ui.canvas.Pt.new(x + 0.01, y), st)
+}
+
+priv fn nav_stroke_rect(
+    mut c: ui.canvas.Ctx,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    st: ui.canvas.StrokeStyle,
+) {
+    let tl = ui.canvas.Pt.new(x0, y0)
+    let tr = ui.canvas.Pt.new(x1, y0)
+    let br = ui.canvas.Pt.new(x1, y1)
+    let bl = ui.canvas.Pt.new(x0, y1)
+    c.line(tl, tr, st)
+    c.line(tr, br, st)
+    c.line(br, bl, st)
+    c.line(bl, tl, st)
+}
+
+priv fn nav_fill_rect(
+    mut c: ui.canvas.Ctx,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    ink: ui.Color,
+) {
+    let tl = ui.canvas.Pt.new(x0, y0)
+    let tr = ui.canvas.Pt.new(x1, y0)
+    let br = ui.canvas.Pt.new(x1, y1)
+    let bl = ui.canvas.Pt.new(x0, y1)
+    c.tri_solid(tl, tr, br, ink, NAV_TRI_SHARP)
+    c.tri_solid(tl, br, bl, ink, NAV_TRI_SHARP)
+}
+
+priv fn nav_fill_circle(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle {
+        width: r
+        ink
+        caps: ui.CAP_ROUND
+    }
+    c.arc(ui.canvas.Pt.new(cx, cy), r * 0.5, 0.0, NAV_TAU, st)
+}
+
+priv fn nav_chevron_left(mut c: ui.canvas.Ctx, size: f32, ink: ui.Color) {
+    let s = size / 24.0
+    let st = ui.canvas.StrokeStyle {
+        width: std.num.max<f32>(1.8, 2.2 * s)
+        ink
+        caps: ui.CAP_ROUND
+    }
+    let tip = ui.canvas.Pt.new(8.5 * s, 12.0 * s)
+    c.line(ui.canvas.Pt.new(15.0 * s, 5.5 * s), tip, st)
+    c.line(tip, ui.canvas.Pt.new(15.0 * s, 18.5 * s), st)
+}
+
+// ---------- 1. SettingsSection & Rail ----------
+
+@derive(Copy, Eq)
+pub enum SettingsSection {
+    Driving
+    Connections
+    SoundEq
+    Display
+    System
+    About
+}
+
+pub fn settings_sections() -> [SettingsSection; 6] {
+    [
+        SettingsSection.Driving,
+        SettingsSection.Connections,
+        SettingsSection.SoundEq,
+        SettingsSection.Display,
+        SettingsSection.System,
+        SettingsSection.About,
+    ]
+}
+
+pub fn settings_section_label(section: SettingsSection) -> str {
+    match section {
+        SettingsSection.Driving => "Driving"
+        SettingsSection.Connections => "Connections"
+        SettingsSection.SoundEq => "Sound & EQ"
+        SettingsSection.Display => "Display"
+        SettingsSection.System => "System"
+        SettingsSection.About => "About"
+    }
+}
+
+pub fn settings_section_key(section: SettingsSection) -> str {
+    match section {
+        SettingsSection.Driving => "driving"
+        SettingsSection.Connections => "connections"
+        SettingsSection.SoundEq => "sound_eq"
+        SettingsSection.Display => "display"
+        SettingsSection.System => "system"
+        SettingsSection.About => "about"
+    }
+}
+
+priv fn draw_rail_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    section: SettingsSection,
+    color: ui.Color,
+) {
+    let sz = RAIL_ICON_SIZE
+    v.canvas_static(key, ui.Size.new(sz, sz)) { mut c =>
+        let s = sz / 24.0
+        let st = ui.canvas.StrokeStyle {
+            width: 1.9 * s
+            ink: color
+            caps: ui.CAP_ROUND
+        }
+        match section {
+            SettingsSection.Driving => {
+                // Car silhouette: roof trapezoid, body line, fenders, and two wheels.
+                c.line(ui.canvas.Pt.new(5.5 * s, 11.0 * s), ui.canvas.Pt.new(8.0 * s, 6.2 * s), st)
+                c.line(ui.canvas.Pt.new(8.0 * s, 6.2 * s), ui.canvas.Pt.new(16.0 * s, 6.2 * s), st)
+                c.line(ui.canvas.Pt.new(16.0 * s, 6.2 * s), ui.canvas.Pt.new(18.5 * s, 11.0 * s), st)
+                c.line(ui.canvas.Pt.new(3.5 * s, 11.0 * s), ui.canvas.Pt.new(20.5 * s, 11.0 * s), st)
+                c.line(ui.canvas.Pt.new(3.5 * s, 11.0 * s), ui.canvas.Pt.new(3.5 * s, 16.0 * s), st)
+                c.line(ui.canvas.Pt.new(20.5 * s, 11.0 * s), ui.canvas.Pt.new(20.5 * s, 16.0 * s), st)
+                c.line(ui.canvas.Pt.new(3.5 * s, 16.0 * s), ui.canvas.Pt.new(5.5 * s, 16.0 * s), st)
+                c.line(ui.canvas.Pt.new(9.5 * s, 16.0 * s), ui.canvas.Pt.new(14.5 * s, 16.0 * s), st)
+                c.line(ui.canvas.Pt.new(18.5 * s, 16.0 * s), ui.canvas.Pt.new(20.5 * s, 16.0 * s), st)
+                c.arc(ui.canvas.Pt.new(7.5 * s, 16.2 * s), 2.1 * s, 0.0, NAV_TAU, st)
+                c.arc(ui.canvas.Pt.new(16.5 * s, 16.2 * s), 2.1 * s, 0.0, NAV_TAU, st)
+            }
+            SettingsSection.Connections => {
+                // Three concentric Wi-Fi arcs and base dot.
+                let cx = 12.0 * s
+                let cy = 18.0 * s
+                let a0 = -NAV_PI * 0.78
+                let a1 = -NAV_PI * 0.22
+                c.arc(ui.canvas.Pt.new(cx, cy), 12.0 * s, a0, a1, st)
+                c.arc(ui.canvas.Pt.new(cx, cy), 8.2 * s, a0, a1, st)
+                c.arc(ui.canvas.Pt.new(cx, cy), 4.4 * s, a0, a1, st)
+                nav_dot(mut c, cx, cy, 2.4 * s, color)
+            }
+            SettingsSection.SoundEq => {
+                // Five vertical equalizer bars.
+                let bar_st = ui.canvas.StrokeStyle {
+                    width: 2.0 * s
+                    ink: color
+                    caps: ui.CAP_ROUND
+                }
+                c.line(ui.canvas.Pt.new(4.5 * s, 9.5 * s), ui.canvas.Pt.new(4.5 * s, 14.5 * s), bar_st)
+                c.line(ui.canvas.Pt.new(8.25 * s, 6.0 * s), ui.canvas.Pt.new(8.25 * s, 18.0 * s), bar_st)
+                c.line(ui.canvas.Pt.new(12.0 * s, 3.8 * s), ui.canvas.Pt.new(12.0 * s, 20.2 * s), bar_st)
+                c.line(ui.canvas.Pt.new(15.75 * s, 7.5 * s), ui.canvas.Pt.new(15.75 * s, 16.5 * s), bar_st)
+                c.line(ui.canvas.Pt.new(19.5 * s, 10.2 * s), ui.canvas.Pt.new(19.5 * s, 13.8 * s), bar_st)
+            }
+            SettingsSection.Display => {
+                // Monitor frame, vertical neck, and stand foot.
+                nav_stroke_rect(mut c, 3.2 * s, 4.8 * s, 20.8 * s, 15.8 * s, st)
+                c.line(ui.canvas.Pt.new(12.0 * s, 15.8 * s), ui.canvas.Pt.new(12.0 * s, 19.2 * s), st)
+                c.line(ui.canvas.Pt.new(8.0 * s, 19.2 * s), ui.canvas.Pt.new(16.0 * s, 19.2 * s), st)
+            }
+            SettingsSection.System => {
+                // Circular refresh arrow arc + arrowhead.
+                let cx = 12.0 * s
+                let cy = 12.0 * s
+                let r = 7.4 * s
+                c.arc(ui.canvas.Pt.new(cx, cy), r, -NAV_PI * 0.25, NAV_PI * 1.42, st)
+                let tip = ui.canvas.Pt.new(cx + r * 0.72, cy - r * 0.69)
+                c.line(ui.canvas.Pt.new(tip.x - 4.4 * s, tip.y - 0.3 * s), tip, st)
+                c.line(ui.canvas.Pt.new(tip.x - 0.2 * s, tip.y - 4.4 * s), tip, st)
+            }
+            SettingsSection.About => {
+                // Info circle with dot and vertical stem.
+                c.arc(ui.canvas.Pt.new(12.0 * s, 12.0 * s), 8.6 * s, 0.0, NAV_TAU, st)
+                nav_dot(mut c, 12.0 * s, 8.2 * s, 2.2 * s, color)
+                c.line(ui.canvas.Pt.new(12.0 * s, 11.4 * s), ui.canvas.Pt.new(12.0 * s, 16.4 * s), st)
+            }
+        }
+    }
+}
+
+/// Settings left navigation rail (`244px` wide, 6 sections in order).
+pub fn settings_rail<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    active: SettingsSection,
+    on_select: (SettingsSection) -> Msg,
+) {
+    let active_row_st = v.style(ui.Style {
+        bg: .Some(c_raised())
+        radius: 15.0
+        pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 }
+    })
+    let inactive_row_st = v.style(ui.Style {
+        pressed_bg: .Some(ui.Color.srgb(0x25u8, 0x25u8, 0x25u8, 1.0))
+        radius: 15.0
+        pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 }
+    })
+    let active_txt_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let inactive_txt_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: ui.Font.sized(18.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let sections = settings_sections()
+    v.col(key, ui.Box { w: .Fixed { pt: RAIL_WIDTH }, h: .Hug, gap: 6.0 }) { mut v =>
+        let i: u64 = 0u64
+        while i < 6u64 {
+            let section = sections[i]
+            let is_active = section == active
+            let row_st = if is_active { active_row_st } else { inactive_row_st }
+            let fg = if is_active { c_ink() } else { c_quiet() }
+            let txt_st = if is_active { active_txt_st } else { inactive_txt_st }
+            let item_key = settings_section_key(section)
+            let label = settings_section_label(section)
+            let msg = on_select(section)
+            v.row(
+                item_key,
+                ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: RAIL_ITEM_H }
+                    gap: 12.0
+                    align: .Center
+                    style: row_st
+                },
+            ) { mut v =>
+                v.on_click(msg.clone())
+                draw_rail_icon(mut v, "ic", section, fg)
+                v.text("lbl", label, txt_st)
+            }
+            i += 1u64
+        }
+    }
+}
+
+// ---------- 2. SettingsHeader ----------
+
+/// Settings top header bar with `56x56` circular back button, `32px` title, and trailing slot.
+pub fn settings_header<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    on_back: Msg,
+    trailing: (mut ui.View<Msg>) -> (),
+) {
+    let back_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        pressed_bg: .Some(c_raised())
+        border_w: 1.0
+        border: .Some(c_line_subtle())
+        corners: ui.CornerShape.Circle
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: font_heading()
+        text_trim: ui.TextTrim.Cap
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: HEADER_HEIGHT }
+            align: .Center
+            justify: .SpaceBetween
+        },
+    ) { mut v =>
+        v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            v.row(
+                "back",
+                ui.Box {
+                    w: .Fixed { pt: SPACE_BUTTON }
+                    h: .Fixed { pt: SPACE_BUTTON }
+                    align: .Center
+                    justify: .Center
+                    style: back_st
+                },
+            ) { mut v =>
+                v.on_click(on_back.clone())
+                v.canvas_static("chev", ui.Size.new(24.0, 24.0)) { mut c =>
+                    nav_chevron_left(mut c, 24.0, c_ink())
+                }
+            }
+            v.text("title", title, title_st)
+        }
+        v.row("trailing", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+            trailing(mut v)
+        }
+    }
+}
+
+// ---------- 3. SoundTab & SoundTabs ----------
+
+@derive(Copy, Eq)
+pub enum SoundTab {
+    Eq
+    Volume
+    Balance
+}
+
+pub fn sound_tabs_order() -> [SoundTab; 3] {
+    [SoundTab.Eq, SoundTab.Volume, SoundTab.Balance]
+}
+
+pub fn sound_tab_label(tab: SoundTab) -> str {
+    match tab {
+        SoundTab.Eq => "EQ"
+        SoundTab.Volume => "Volume"
+        SoundTab.Balance => "Balance"
+    }
+}
+
+pub fn sound_tab_key(tab: SoundTab) -> str {
+    match tab {
+        SoundTab.Eq => "eq"
+        SoundTab.Volume => "volume"
+        SoundTab.Balance => "balance"
+    }
+}
+
+/// Segmented `EQ / Volume / Balance` tab switcher with trailing tabular clock readout.
+pub fn sound_tabs<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    active: SoundTab,
+    clock: str,
+    on_select: (SoundTab) -> Msg,
+) {
+    let tray_st = v.style(ui.Style {
+        bg: .Some(c_base())
+        radius: 12.0
+        pad: ui.Insets.all(3.0)
+    })
+    let selected_st = v.style(ui.Style {
+        bg: .Some(c_line())
+        radius: 9.0
+    })
+    let unselected_st = v.style(ui.Style {
+        pressed_bg: .Some(c_panel())
+        radius: 9.0
+    })
+    let tab_font = ui.Font.sized(17.0, ui.FACE_MEDIUM)
+    let selected_txt_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: tab_font
+        text_trim: ui.TextTrim.Cap
+    })
+    let unselected_txt_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: tab_font
+        text_trim: ui.TextTrim.Cap
+    })
+    let clock_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: ui.Font {
+            scale: 21.0 / 13.0
+            size_pt: 21.0
+            face: ui.FACE_MEDIUM
+            explicit_face: true
+            tabular_digits: true
+        }
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let tabs = sound_tabs_order()
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 32.0, align: .Center }) { mut v =>
+        v.row("tray", ui.Box { w: .Hug, h: .Hug, align: .Center, style: tray_st }) { mut v =>
+            let i: u64 = 0u64
+            while i < 3u64 {
+                let tab = tabs[i]
+                let is_sel = tab == active
+                let item_st = if is_sel { selected_st } else { unselected_st }
+                let txt_st = if is_sel { selected_txt_st } else { unselected_txt_st }
+                let tkey = sound_tab_key(tab)
+                let label = sound_tab_label(tab)
+                let msg = on_select(tab)
+                v.row(
+                    tkey,
+                    ui.Box {
+                        w: .Fixed { pt: SOUND_TAB_W }
+                        h: .Fixed { pt: SOUND_TAB_H }
+                        align: .Center
+                        justify: .Center
+                        style: item_st
+                    },
+                ) { mut v =>
+                    v.on_click(msg.clone())
+                    v.text("lbl", label, txt_st)
+                }
+                i += 1u64
+            }
+        }
+        v.text("clock", clock, clock_st)
+    }
+}
+
+// ---------- 4. AppId & AppKey ----------
+
+@derive(Copy, Eq)
+pub enum AppId {
+    YouTube
+    Maps
+    Files
+    Equalizer
+    CarPlay
+    Clock
+    Calendar
+    Gallery
+    Music
+    NewPipe
+    Settings
+    Terminal
+}
+
+pub fn all_apps() -> [AppId; 12] {
+    [
+        AppId.YouTube,
+        AppId.Maps,
+        AppId.Files,
+        AppId.Equalizer,
+        AppId.CarPlay,
+        AppId.Clock,
+        AppId.Calendar,
+        AppId.Gallery,
+        AppId.Music,
+        AppId.NewPipe,
+        AppId.Settings,
+        AppId.Terminal,
+    ]
+}
+
+pub fn app_label(id: AppId) -> str {
+    match id {
+        AppId.YouTube => "YouTube"
+        AppId.Maps => "Maps"
+        AppId.Files => "Files"
+        AppId.Equalizer => "Equalizer"
+        AppId.CarPlay => "CarPlay"
+        AppId.Clock => "Clock"
+        AppId.Calendar => "Calendar"
+        AppId.Gallery => "Gallery"
+        AppId.Music => "Music"
+        AppId.NewPipe => "NewPipe"
+        AppId.Settings => "Settings"
+        AppId.Terminal => "Terminal"
+    }
+}
+
+pub fn app_key_name(id: AppId) -> str {
+    match id {
+        AppId.YouTube => "youtube"
+        AppId.Maps => "maps"
+        AppId.Files => "files"
+        AppId.Equalizer => "equalizer"
+        AppId.CarPlay => "carplay"
+        AppId.Clock => "clock"
+        AppId.Calendar => "calendar"
+        AppId.Gallery => "gallery"
+        AppId.Music => "music"
+        AppId.NewPipe => "newpipe"
+        AppId.Settings => "settings"
+        AppId.Terminal => "terminal"
+    }
+}
+
+priv fn draw_app_glyph(mut c: ui.canvas.Ctx, id: AppId, sz: f32) {
+    let s = sz / 72.0
+    match id {
+        AppId.YouTube => {
+            // White play triangle centered over red rounded pill backdrop.
+            c.tri_solid(
+                ui.canvas.Pt.new(31.5 * s, 29.0 * s),
+                ui.canvas.Pt.new(44.5 * s, 36.0 * s),
+                ui.canvas.Pt.new(31.5 * s, 43.0 * s),
+                c_ink(),
+                NAV_TRI_SHARP,
+            )
+        }
+        AppId.Maps => {
+            // Mint teardrop pin (`#76D2B0`) with dark inner hole.
+            let mint = ui.Color.srgb(0x76u8, 0xD2u8, 0xB0u8, 1.0)
+            let hole = ui.Color.srgb(0x2Cu8, 0x2Cu8, 0x2Cu8, 1.0)
+            c.tri_solid(
+                ui.canvas.Pt.new(23.5 * s, 34.5 * s),
+                ui.canvas.Pt.new(48.5 * s, 34.5 * s),
+                ui.canvas.Pt.new(36.0 * s, 55.5 * s),
+                mint,
+                NAV_TRI_SHARP,
+            )
+            nav_fill_circle(mut c, 36.0 * s, 30.5 * s, 14.0 * s, mint)
+            nav_fill_circle(mut c, 36.0 * s, 30.5 * s, 5.2 * s, hole)
+        }
+        AppId.Files => {
+            // Amber back tab (`#DE9F3E`) + bright gold front body (`#FFD272`).
+            let back = ui.Color.srgb(0xDEu8, 0x9Fu8, 0x3Eu8, 1.0)
+            let front = ui.Color.srgb(0xFFu8, 0xD2u8, 0x72u8, 1.0)
+            let tab_st = ui.canvas.StrokeStyle { width: 5.0 * s, ink: back, caps: ui.CAP_ROUND }
+            c.line(ui.canvas.Pt.new(20.0 * s, 23.0 * s), ui.canvas.Pt.new(31.5 * s, 23.0 * s), tab_st)
+            nav_fill_rect(mut c, 17.5 * s, 23.0 * s, 54.5 * s, 44.0 * s, back)
+            nav_fill_rect(mut c, 17.5 * s, 29.5 * s, 54.5 * s, 49.5 * s, front)
+            let rim = ui.canvas.StrokeStyle {
+                width: 2.0 * s
+                ink: ui.Color.srgb(0xFFu8, 0xE6u8, 0xA8u8, 0.85)
+                caps: ui.CAP_ROUND
+            }
+            c.line(ui.canvas.Pt.new(19.0 * s, 30.5 * s), ui.canvas.Pt.new(53.0 * s, 30.5 * s), rim)
+        }
+        AppId.Equalizer => {
+            // Six vertical `#80DCAA` bars of varied heights.
+            let eq_ink = ui.Color.srgb(0x80u8, 0xDCu8, 0xAAu8, 1.0)
+            let bar_st = ui.canvas.StrokeStyle { width: 4.0 * s, ink: eq_ink, caps: ui.CAP_ROUND }
+            let xs: [f32; 6] = [18.5, 25.5, 32.5, 39.5, 46.5, 53.5]
+            let hs: [f32; 6] = [16.0, 28.0, 38.0, 22.0, 32.0, 14.0]
+            let i: u64 = 0u64
+            while i < 6u64 {
+                let x = xs[i] * s
+                let half = hs[i] * 0.5 * s
+                c.line(ui.canvas.Pt.new(x, 36.0 * s - half), ui.canvas.Pt.new(x, 36.0 * s + half), bar_st)
+                i += 1u64
+            }
+        }
+        AppId.CarPlay => {
+            // Dark navigation chevron triangle inside `#81D3AA` circle backdrop.
+            c.tri_solid(
+                ui.canvas.Pt.new(36.0 * s, 23.0 * s),
+                ui.canvas.Pt.new(47.0 * s, 45.5 * s),
+                ui.canvas.Pt.new(36.0 * s, 40.5 * s),
+                c_ink_on_light(),
+                NAV_TRI_SHARP,
+            )
+            c.tri_solid(
+                ui.canvas.Pt.new(36.0 * s, 23.0 * s),
+                ui.canvas.Pt.new(36.0 * s, 40.5 * s),
+                ui.canvas.Pt.new(25.0 * s, 45.5 * s),
+                c_ink_on_light(),
+                NAV_TRI_SHARP,
+            )
+        }
+        AppId.Clock => {
+            // `#E8E8E8` clock face with dark hour/minute hands.
+            let face = ui.Color.srgb(0xE8u8, 0xE8u8, 0xE8u8, 1.0)
+            nav_fill_circle(mut c, 36.0 * s, 36.0 * s, 20.0 * s, face)
+            let hand_st = ui.canvas.StrokeStyle {
+                width: 3.0 * s
+                ink: ui.Color.srgb(0x22u8, 0x22u8, 0x22u8, 1.0)
+                caps: ui.CAP_ROUND
+            }
+            let min_st = ui.canvas.StrokeStyle {
+                width: 2.4 * s
+                ink: ui.Color.srgb(0x22u8, 0x22u8, 0x22u8, 1.0)
+                caps: ui.CAP_ROUND
+            }
+            c.line(ui.canvas.Pt.new(36.0 * s, 36.0 * s), ui.canvas.Pt.new(27.5 * s, 29.5 * s), hand_st)
+            c.line(ui.canvas.Pt.new(36.0 * s, 36.0 * s), ui.canvas.Pt.new(45.5 * s, 25.5 * s), min_st)
+            nav_dot(mut c, 36.0 * s, 36.0 * s, 3.6 * s, ui.Color.srgb(0xFFu8, 0x67u8, 0x4Eu8, 1.0))
+        }
+        AppId.Calendar => {
+            // White card + `#FF7763` top header + binding pegs + day ticks.
+            let coral = ui.Color.srgb(0xFFu8, 0x77u8, 0x63u8, 1.0)
+            let ink_dark = ui.Color.srgb(0x48u8, 0x48u8, 0x48u8, 1.0)
+            nav_fill_rect(mut c, 19.0 * s, 21.0 * s, 53.0 * s, 52.0 * s, c_ink())
+            nav_fill_rect(mut c, 19.0 * s, 21.0 * s, 53.0 * s, 31.0 * s, coral)
+            let peg_st = ui.canvas.StrokeStyle { width: 3.0 * s, ink: c_silver(), caps: ui.CAP_ROUND }
+            c.line(ui.canvas.Pt.new(27.0 * s, 17.5 * s), ui.canvas.Pt.new(27.0 * s, 23.0 * s), peg_st)
+            c.line(ui.canvas.Pt.new(45.0 * s, 17.5 * s), ui.canvas.Pt.new(45.0 * s, 23.0 * s), peg_st)
+            let row: i32 = 0
+            while row < 2 {
+                let col: i32 = 0
+                while col < 3 {
+                    let dx = (27.0 + col.to_f32() * 9.0) * s
+                    let dy = (38.0 + row.to_f32() * 8.0) * s
+                    let dot_ink = if row == 0 && col == 1 { coral } else { ink_dark }
+                    nav_dot(mut c, dx, dy, 4.0 * s, dot_ink)
+                    col += 1
+                }
+                row += 1
+            }
+        }
+        AppId.Gallery => {
+            // `#ADCCE5` sky, `#FFDF91` sun, and `#458584` layered mountains.
+            let sky = ui.Color.srgb(0xADu8, 0xCCu8, 0xE5u8, 1.0)
+            let sun = ui.Color.srgb(0xFFu8, 0xDFu8, 0x91u8, 1.0)
+            let peak_back = ui.Color.srgb(0x45u8, 0x85u8, 0x84u8, 1.0)
+            let peak_front = ui.Color.srgb(0x2Fu8, 0x66u8, 0x66u8, 1.0)
+            nav_fill_rect(mut c, 17.0 * s, 19.0 * s, 55.0 * s, 53.0 * s, sky)
+            nav_fill_circle(mut c, 45.0 * s, 29.0 * s, 6.2 * s, sun)
+            c.tri_solid(
+                ui.canvas.Pt.new(17.0 * s, 53.0 * s),
+                ui.canvas.Pt.new(31.0 * s, 32.5 * s),
+                ui.canvas.Pt.new(47.0 * s, 53.0 * s),
+                peak_back,
+                NAV_TRI_SHARP,
+            )
+            c.tri_solid(
+                ui.canvas.Pt.new(33.0 * s, 53.0 * s),
+                ui.canvas.Pt.new(45.5 * s, 38.0 * s),
+                ui.canvas.Pt.new(55.0 * s, 53.0 * s),
+                peak_front,
+                NAV_TRI_SHARP,
+            )
+        }
+        AppId.Music => {
+            // `#FF97A7` double beamed eighth note.
+            let pink = ui.Color.srgb(0xFFu8, 0x97u8, 0xA7u8, 1.0)
+            let stem_st = ui.canvas.StrokeStyle { width: 3.6 * s, ink: pink, caps: ui.CAP_ROUND }
+            let beam_st = ui.canvas.StrokeStyle { width: 5.5 * s, ink: pink, caps: ui.CAP_ROUND }
+            c.line(ui.canvas.Pt.new(28.5 * s, 24.5 * s), ui.canvas.Pt.new(28.5 * s, 45.0 * s), stem_st)
+            c.line(ui.canvas.Pt.new(47.5 * s, 19.5 * s), ui.canvas.Pt.new(47.5 * s, 40.5 * s), stem_st)
+            c.line(ui.canvas.Pt.new(28.5 * s, 24.5 * s), ui.canvas.Pt.new(47.5 * s, 19.5 * s), beam_st)
+            nav_fill_circle(mut c, 24.5 * s, 45.5 * s, 6.2 * s, pink)
+            nav_fill_circle(mut c, 43.5 * s, 41.0 * s, 6.2 * s, pink)
+        }
+        AppId.NewPipe => {
+            // `#FF674E` play triangle with crisp white inner play cutout.
+            let vermilion = ui.Color.srgb(0xFFu8, 0x67u8, 0x4Eu8, 1.0)
+            let outer_st = ui.canvas.StrokeStyle { width: 5.0 * s, ink: vermilion, caps: ui.CAP_ROUND }
+            let a = ui.canvas.Pt.new(25.0 * s, 20.5 * s)
+            let b = ui.canvas.Pt.new(50.5 * s, 36.0 * s)
+            let p = ui.canvas.Pt.new(25.0 * s, 51.5 * s)
+            c.tri_solid(a, b, p, vermilion, NAV_TRI_SHARP)
+            c.line(a, b, outer_st)
+            c.line(b, p, outer_st)
+            c.line(p, a, outer_st)
+            c.tri_solid(
+                ui.canvas.Pt.new(30.5 * s, 29.0 * s),
+                ui.canvas.Pt.new(42.0 * s, 36.0 * s),
+                ui.canvas.Pt.new(30.5 * s, 43.0 * s),
+                c_ink(),
+                NAV_TRI_SHARP,
+            )
+        }
+        AppId.Settings => {
+            // Three horizontal slider tracks with staggered round knobs.
+            let track_st = ui.canvas.StrokeStyle {
+                width: 3.2 * s
+                ink: c_quiet()
+                caps: ui.CAP_ROUND
+            }
+            let ys: [f32; 3] = [24.0, 36.0, 48.0]
+            let kx: [f32; 3] = [29.0, 44.0, 34.0]
+            let i: u64 = 0u64
+            while i < 3u64 {
+                let y = ys[i] * s
+                c.line(ui.canvas.Pt.new(18.5 * s, y), ui.canvas.Pt.new(53.5 * s, y), track_st)
+                nav_fill_circle(mut c, kx[i] * s, y, 5.2 * s, c_ink())
+                i += 1u64
+            }
+        }
+        AppId.Terminal => {
+            // `#BFE595` `>_` prompt glyph.
+            let lime = ui.Color.srgb(0xBFu8, 0xE5u8, 0x95u8, 1.0)
+            let term_st = ui.canvas.StrokeStyle { width: 4.0 * s, ink: lime, caps: ui.CAP_ROUND }
+            let tip = ui.canvas.Pt.new(32.5 * s, 35.0 * s)
+            c.line(ui.canvas.Pt.new(20.5 * s, 24.5 * s), tip, term_st)
+            c.line(tip, ui.canvas.Pt.new(20.5 * s, 45.5 * s), term_st)
+            c.line(ui.canvas.Pt.new(37.5 * s, 45.5 * s), ui.canvas.Pt.new(51.5 * s, 45.5 * s), term_st)
+        }
+    }
+}
+
+/// Square Graphite launcher/dock app icon tile with gradient surface and vector artwork.
+pub fn app_key<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    id: AppId,
+    size: f32,
+    on_click: Msg,
+) {
+    let sz = if size > 0.0 { size } else { APP_KEY_DEFAULT_SIZE }
+    let s = sz / 72.0
+    let tile_st = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.srgb(0x36u8, 0x36u8, 0x36u8, 1.0)
+            to: ui.Color.srgb(0x27u8, 0x27u8, 0x27u8, 1.0)
+            vertical: true
+            rim_alpha: 0.14
+        })
+        border_w: 1.0
+        border: .Some(c_line_subtle())
+        radius: sz * 0.21
+        clip_children: true
+        pressed_opacity: .Some(0.84)
+    })
+
+    v.stack(
+        key,
+        ui.Box {
+            w: .Fixed { pt: sz }
+            h: .Fixed { pt: sz }
+            align: .Center
+            justify: .Center
+            style: tile_st
+        },
+    ) { mut v =>
+        v.on_click(on_click.clone())
+        match id {
+            AppId.YouTube => {
+                let pill_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.srgb(0xFFu8, 0x00u8, 0x33u8, 1.0))
+                    radius: 9.0 * s
+                })
+                v.rect(
+                    "pill",
+                    ui.Box {
+                        w: .Fixed { pt: 46.0 * s }
+                        h: .Fixed { pt: 32.0 * s }
+                        style: pill_st
+                    },
+                )
+            }
+            AppId.CarPlay => {
+                let circle_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.srgb(0x81u8, 0xD3u8, 0xAAu8, 1.0))
+                    corners: ui.CornerShape.Circle
+                })
+                v.rect(
+                    "disc",
+                    ui.Box {
+                        w: .Fixed { pt: 44.0 * s }
+                        h: .Fixed { pt: 44.0 * s }
+                        style: circle_st
+                    },
+                )
+            }
+            _ => {}
+        }
+        v.canvas_static("glyph", ui.Size.new(sz, sz)) { mut c =>
+            draw_app_glyph(mut c, id, sz)
+        }
+    }
+}
+
+// ---------- 5. AppDock ----------
+
+priv fn dock_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0x0Bu8, 0x0Bu8, 0x0Bu8, 0.96))
+        border_w: 1.0
+        border: .Some(ui.Color.srgb(0xFFu8, 0xFFu8, 0xFFu8, 0.08))
+        radius: RADIUS_PANEL
+        pad: ui.Insets.xy(7.0, 6.0)
+        fade_enter: true
+        fade_exit: true
+    })
+}
+
+/// Floating bottom app dock overlay tray (`gap: 12`, `pad: 6x7`, `radius: 22`, fade enter/exit).
+pub fn app_dock<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    body: (mut ui.View<Msg>) -> (),
+) {
+    let dock_st = dock_style(mut v)
+    v.row(
+        key,
+        ui.Box {
+            w: .Hug
+            h: .Hug
+            gap: 12.0
+            align: .Center
+            justify: .Center
+            style: dock_st
+        },
+    ) { mut v =>
+        body(mut v)
+    }
+}
+
+/// Floating bottom app dock populated from a slice of `(AppId, Msg)` pairs.
+pub fn app_dock_items<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    size: f32,
+    items: [(AppId, Msg)],
+) {
+    let dock_st = dock_style(mut v)
+    v.row(
+        key,
+        ui.Box {
+            w: .Hug
+            h: .Hug
+            gap: 12.0
+            align: .Center
+            justify: .Center
+            style: dock_st
+        },
+    ) { mut v =>
+        let i: u64 = 0u64
+        while i < items.len() {
+            let entry = items[i]
+            let tile_key = app_key_name(entry.0)
+            app_key(mut v, tile_key, entry.0, size, entry.1.clone())
+            i += 1u64
+        }
+    }
+}

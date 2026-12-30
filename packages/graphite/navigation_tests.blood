@@ -1,0 +1,294 @@
+/// Tests for Graphite navigation chrome, sidebar rail, sound tabs, app icons, and floating dock.
+namespace graphite
+
+@derive(Copy, Eq)
+enum NavTestMsg {
+    SelectSection { section: SettingsSection }
+    Back
+    SelectTab { tab: SoundTab }
+    Launch { app: AppId }
+}
+
+struct NavTestState {
+    section: SettingsSection = SettingsSection.Driving
+    tab: SoundTab = SoundTab.Eq
+    back_count: i32 = 0
+    launched: Option<AppId> = .None
+    launch_count: i32 = 0
+}
+
+fn nav_test_on(mut s: NavTestState, move msg: NavTestMsg, move cmds: ui.Cmds<NavTestMsg>) -> ui.Cmds<NavTestMsg> {
+    match move msg {
+        NavTestMsg.SelectSection { section } => s.section = section
+        NavTestMsg.Back => s.back_count += 1
+        NavTestMsg.SelectTab { tab } => s.tab = tab
+        NavTestMsg.Launch { app } => {
+            s.launched = .Some(app)
+            s.launch_count += 1
+        }
+    }
+    cmds
+}
+
+fn click_at(
+    mut sc: ui.Scene<NavTestMsg>,
+    mut s: NavTestState,
+    x: f32,
+    y: f32,
+    draw: (NavTestState, mut ui.View<NavTestMsg>) -> (),
+) {
+    sc.input_with(mut s, ui.Input.Down { x, y }, draw, nav_test_on)
+    sc.input_with(mut s, ui.Input.Up { x, y }, draw, nav_test_on)
+}
+
+fn center_of(sc: ui.Scene<NavTestMsg>, id: ui.Id) -> (f32, f32) {
+    match sc.rect_of(id) {
+        .Some(r) => (r.x + r.w * 0.5, r.y + r.h * 0.5)
+        .None => (-1.0, -1.0)
+    }
+}
+
+fn draw_rail_test(s: NavTestState, mut v: ui.View<NavTestMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        settings_rail(mut v, "rail", s.section) { sec =>
+            NavTestMsg.SelectSection { section: sec }
+        }
+    }
+}
+
+test "settings rail renders all 6 sections and dispatches selection" {
+    let sc: ui.Scene<NavTestMsg> = ui.Scene.open(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let s = NavTestState {}
+
+    sc.step_outline_with(s, mut sh, text, draw_rail_test)
+    let rail_id = ui.Id.child(ui.key("root"), "rail")
+    match sc.rect_of(rail_id) {
+        .Some(r) => assert r.w == RAIL_WIDTH
+        .None => assert false
+    }
+    assert sh.strokes > 0u64
+
+    let sections = settings_sections()
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let sec = sections[i]
+        let item_id = ui.Id.child(rail_id, settings_section_key(sec))
+        match sc.rect_of(item_id) {
+            .Some(r) => {
+                assert r.w == RAIL_WIDTH
+                assert r.h == RAIL_ITEM_H
+            }
+            .None => assert false
+        }
+        let (cx, cy) = center_of(sc, item_id)
+        click_at(mut sc, mut s, cx, cy, draw_rail_test)
+        assert s.section == sec
+        sc.step_outline_with(s, mut sh, text, draw_rail_test)
+        i += 1u64
+    }
+}
+
+fn draw_header_test(s: NavTestState, mut v: ui.View<NavTestMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        settings_header(mut v, "hdr", "Sound & EQ", NavTestMsg.Back) { mut v =>
+            sound_tabs(mut v, "tabs", s.tab, "22:45") { tab =>
+                NavTestMsg.SelectTab { tab }
+            }
+        }
+    }
+}
+
+test "settings header renders back button, title, trailing slot, and dispatches back" {
+    let sc: ui.Scene<NavTestMsg> = ui.Scene.open(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let s = NavTestState {}
+
+    sc.step_outline_with(s, mut sh, text, draw_header_test)
+    let hdr_id = ui.Id.child(ui.key("root"), "hdr")
+    let left_id = ui.Id.child(hdr_id, "left")
+    let back_id = ui.Id.child(left_id, "back")
+    let trailing_id = ui.Id.child(hdr_id, "trailing")
+    let tabs_id = ui.Id.child(trailing_id, "tabs")
+
+    match sc.rect_of(hdr_id) {
+        .Some(r) => {
+            assert r.w == 1024.0
+            assert r.h == HEADER_HEIGHT
+        }
+        .None => assert false
+    }
+    match sc.rect_of(back_id) {
+        .Some(r) => {
+            assert r.w == SPACE_BUTTON
+            assert r.h == SPACE_BUTTON
+        }
+        .None => assert false
+    }
+    // Verify trailing SoundTabs renders inside SettingsHeader and stays clickable.
+    let vol_id = ui.Id.child(ui.Id.child(tabs_id, "tray"), "volume")
+    let (vx, vy) = center_of(sc, vol_id)
+    click_at(mut sc, mut s, vx, vy, draw_header_test)
+    assert s.tab == SoundTab.Volume
+
+    let (bx, by) = center_of(sc, back_id)
+    click_at(mut sc, mut s, bx, by, draw_header_test)
+    assert s.back_count == 1
+    assert sh.strokes > 0u64
+}
+
+fn draw_tabs_test(s: NavTestState, mut v: ui.View<NavTestMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        sound_tabs(mut v, "tabs", s.tab, "22:45") { tab =>
+            NavTestMsg.SelectTab { tab }
+        }
+    }
+}
+
+test "sound tabs switch between EQ, Volume, and Balance" {
+    let sc: ui.Scene<NavTestMsg> = ui.Scene.open(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let s = NavTestState {}
+
+    sc.step_outline_with(s, mut sh, text, draw_tabs_test)
+    let tray_id = ui.Id.child(ui.Id.child(ui.key("root"), "tabs"), "tray")
+    let tabs = sound_tabs_order()
+    let i: u64 = 0u64
+    while i < 3u64 {
+        let tab = tabs[i]
+        let tid = ui.Id.child(tray_id, sound_tab_key(tab))
+        match sc.rect_of(tid) {
+            .Some(r) => {
+                assert r.w == SOUND_TAB_W
+                assert r.h == SOUND_TAB_H
+            }
+            .None => assert false
+        }
+        let (tx, ty) = center_of(sc, tid)
+        click_at(mut sc, mut s, tx, ty, draw_tabs_test)
+        assert s.tab == tab
+        sc.step_outline_with(s, mut sh, text, draw_tabs_test)
+        i += 1u64
+    }
+}
+
+fn draw_apps_test(_s: NavTestState, mut v: ui.View<NavTestMsg>) {
+    let apps = all_apps()
+    v.row("grid", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+        let i: u64 = 0u64
+        while i < 12u64 {
+            let id = apps[i]
+            app_key(mut v, app_key_name(id), id, 0.0, NavTestMsg.Launch { app: id })
+            i += 1u64
+        }
+    }
+}
+
+test "all 12 app keys render labels, exact size, vector art, and dispatch click" {
+    let apps = all_apps()
+    assert app_label(AppId.YouTube) == "YouTube"
+    assert app_label(AppId.Maps) == "Maps"
+    assert app_label(AppId.Files) == "Files"
+    assert app_label(AppId.Equalizer) == "Equalizer"
+    assert app_label(AppId.CarPlay) == "CarPlay"
+    assert app_label(AppId.Clock) == "Clock"
+    assert app_label(AppId.Calendar) == "Calendar"
+    assert app_label(AppId.Gallery) == "Gallery"
+    assert app_label(AppId.Music) == "Music"
+    assert app_label(AppId.NewPipe) == "NewPipe"
+    assert app_label(AppId.Settings) == "Settings"
+    assert app_label(AppId.Terminal) == "Terminal"
+
+    let sc: ui.Scene<NavTestMsg> = ui.Scene.open(512u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let s = NavTestState {}
+
+    sc.step_outline_with(s, mut sh, text, draw_apps_test)
+    assert sh.strokes >= 12u64
+
+    let grid_id = ui.key("grid")
+    let i: u64 = 0u64
+    while i < 12u64 {
+        let id = apps[i]
+        let tid = ui.Id.child(grid_id, app_key_name(id))
+        match sc.rect_of(tid) {
+            .Some(r) => {
+                assert r.w == APP_KEY_DEFAULT_SIZE
+                assert r.h == APP_KEY_DEFAULT_SIZE
+            }
+            .None => assert false
+        }
+        let (ax, ay) = center_of(sc, tid)
+        click_at(mut sc, mut s, ax, ay, draw_apps_test)
+        assert s.launched == .Some(id)
+        sc.step_outline_with(s, mut sh, text, draw_apps_test)
+        i += 1u64
+    }
+    assert s.launch_count == 12
+}
+
+fn draw_dock_test(_s: NavTestState, mut v: ui.View<NavTestMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        let entries: [(AppId, NavTestMsg); 3] = [
+            (AppId.CarPlay, NavTestMsg.Launch { app: AppId.CarPlay }),
+            (AppId.Maps, NavTestMsg.Launch { app: AppId.Maps }),
+            (AppId.Settings, NavTestMsg.Launch { app: AppId.Settings }),
+        ]
+        app_dock_items(mut v, "dock", 72.0, entries)
+        app_dock(mut v, "dock_closure") { mut v =>
+            app_key(mut v, "yt", AppId.YouTube, 60.0, NavTestMsg.Launch { app: AppId.YouTube })
+            app_key(mut v, "term", AppId.Terminal, 60.0, NavTestMsg.Launch { app: AppId.Terminal })
+        }
+    }
+}
+
+test "app dock hosts closure and slice items with exact padding and dispatches launches" {
+    let sc: ui.Scene<NavTestMsg> = ui.Scene.open(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let s = NavTestState {}
+
+    sc.step_outline_with(s, mut sh, text, draw_dock_test)
+    let root_id = ui.key("root")
+    let dock_id = ui.Id.child(root_id, "dock")
+    match sc.rect_of(dock_id) {
+        .Some(r) => {
+            // 3 * 72 + 2 * 12 gap + 2 * 7 pad_x = 254; 72 + 2 * 6 pad_y = 84
+            assert r.w == 254.0
+            assert r.h == 84.0
+        }
+        .None => assert false
+    }
+
+    let dock2_id = ui.Id.child(root_id, "dock_closure")
+    match sc.rect_of(dock2_id) {
+        .Some(r) => {
+            // 2 * 60 + 1 * 12 gap + 2 * 7 pad_x = 146; 60 + 2 * 6 pad_y = 72
+            assert r.w == 146.0
+            assert r.h == 72.0
+        }
+        .None => assert false
+    }
+
+    let maps_id = ui.Id.child(dock_id, app_key_name(AppId.Maps))
+    let (mx, my) = center_of(sc, maps_id)
+    click_at(mut sc, mut s, mx, my, draw_dock_test)
+    assert s.launched == .Some(AppId.Maps)
+    assert s.launch_count == 1
+
+    let cp_id = ui.Id.child(dock_id, app_key_name(AppId.CarPlay))
+    let (cx, cy) = center_of(sc, cp_id)
+    click_at(mut sc, mut s, cx, cy, draw_dock_test)
+    assert s.launched == .Some(AppId.CarPlay)
+    assert s.launch_count == 2
+
+    let term_id = ui.Id.child(dock2_id, "term")
+    let (tx, ty) = center_of(sc, term_id)
+    click_at(mut sc, mut s, tx, ty, draw_dock_test)
+    assert s.launched == .Some(AppId.Terminal)
+    assert s.launch_count == 3
+}

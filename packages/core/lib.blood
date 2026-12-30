@@ -402,7 +402,7 @@ test "home renders graphite primitives and dispatches media play pause" {
     let sh = ui.FakeShell {}
     let txt = DashText.new()
     let _ = scene.step_with(m, mut sh, txt, draw)
-    let play_id = ui.key("root").child("main").child("player").child("controls").child("play")
+    let play_id = ui.key("home_stack").child("root").child("main").child("player").child("transport").child("group").child("play_pause")
     scene.input_with(mut m, ui.Input.Activate { id: play_id }, draw, |mut s, move msg, move cmds| {
         on(mut s, move msg, mut cmds)
         move cmds
@@ -410,6 +410,19 @@ test "home renders graphite primitives and dispatches media play pause" {
     assert !m.is_playing
     assert m.pending_actions.len() == 1u64
     assert m.pending_actions[0u64] == ACTION_MEDIA_PLAY_PAUSE
+
+    // Verify Settings navigation + EQ / Balance / Connections screens render cleanly
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.SoundEq
+    m.sound_tab = graphite.SoundTab.Eq
+    scene.invalidate()
+    let _ = scene.step_with(m, mut sh, txt, draw)
+    m.sound_tab = graphite.SoundTab.Balance
+    scene.invalidate()
+    let _ = scene.step_with(m, mut sh, txt, draw)
+    m.settings_section = graphite.SettingsSection.Connections
+    scene.invalidate()
+    let _ = scene.step_with(m, mut sh, txt, draw)
 
     // Verify pointer tap on speed_card triggers DemoCycleSpeed and animates spring to settlement
     let _ = dash_touch(h, 0, 800.0, 420.0)

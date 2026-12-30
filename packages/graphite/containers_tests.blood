@@ -1,0 +1,345 @@
+/// Tests for Graphite containers, settings rows, dialogs, power rows, and EQ preset rows.
+namespace graphite
+
+@derive(Copy, Eq)
+priv enum CTestMsg {
+    None
+    NavWifi
+    NavDisplay
+    Dismiss
+    Confirm
+    ScreenOff
+    Restart
+    ShutDown
+    PresetFlat
+    PresetRock
+}
+
+priv struct CTestState {
+    last: CTestMsg = CTestMsg.None
+    hits: i32 = 0
+    show_dlg: bool = false
+}
+
+priv fn ctest_on(mut s: CTestState, move msg: CTestMsg, move cmds: ui.Cmds<CTestMsg>) -> ui.Cmds<CTestMsg> {
+    s.last = msg
+    s.hits += 1
+    move cmds
+}
+
+priv fn draw_panel_and_group(s: CTestState, mut v: ui.View<CTestMsg>) {
+    let _ = s
+    let txt_st = v.style(ui.Style { color: .Some(c_ink()), font: font_body() })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        panel(
+            mut v,
+            "pnl",
+            ui.Box { w: .Fixed { pt: 400.0 }, h: .Hug, gap: 8.0 },
+            ui.Insets.all(16.0),
+        ) { mut v =>
+            v.text("body", "Inside panel", txt_st)
+        }
+        settings_group(mut v, "grp_hdr", "Connections") { mut v =>
+            preference_nav(mut v, "wifi", "Wi-Fi", "Lifan-Hotspot", "Connected", true, CTestMsg.NavWifi)
+            preference_nav(mut v, "disp", "Display", "", "Auto", false, CTestMsg.NavDisplay)
+        }
+        settings_group(mut v, "grp_no_hdr", "") { mut v =>
+            preference_row(mut v, "custom", "Audio ducking", "Lower media on prompts", false) { mut v =>
+                v.text("badge", "On", txt_st)
+            }
+        }
+    }
+}
+
+priv fn draw_dialog_scene(s: CTestState, mut v: ui.View<CTestMsg>) {
+    let _ = s
+    let body_st = v.style(ui.Style { color: .Some(c_quiet()), font: font_body() })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(c_raised())
+        radius: RADIUS_CONTROL
+        pad: ui.Insets.xy(16.0, 10.0)
+    })
+    let btn_lbl = v.style(ui.Style { color: .Some(c_ink()), font: font_body_strong() })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        dialog(
+            mut v,
+            "dlg",
+            "Restart system?",
+            0.0,
+            0.0,
+            .Some(CTestMsg.Dismiss),
+            |mut v| {
+                v.text("msg", "Android will reboot and reconnect CarPlay.", body_st)
+            },
+            |mut v| {
+                v.row("ok", ui.Box { w: .Hug, h: .Fixed { pt: 48.0 }, align: .Center, style: btn_st }) { mut v =>
+                    v.on_click(CTestMsg.Confirm)
+                    v.text("l", "Restart", btn_lbl)
+                }
+            },
+        )
+    }
+}
+
+priv fn draw_power_scene(s: CTestState, mut v: ui.View<CTestMsg>) {
+    let _ = s
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        power_row(mut v, "off", PowerAction.ScreenOff, CTestMsg.ScreenOff)
+        power_row(mut v, "rst", PowerAction.RestartSystem, CTestMsg.Restart)
+        power_row(mut v, "sdn", PowerAction.ShutDown, CTestMsg.ShutDown)
+    }
+}
+
+priv fn draw_preset_scene(s: CTestState, mut v: ui.View<CTestMsg>) {
+    let _ = s
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        preset_row(mut v, "flat", "Flat", 0.0, 0.0, 0.0, false, false, CTestMsg.PresetFlat)
+        preset_row(mut v, "rock", "Rock", 5.0, -2.0, 6.0, true, false, CTestMsg.PresetRock)
+        preset_row(mut v, "bass", "Bass boost", 8.0, 1.0, 0.0, false, true, CTestMsg.PresetFlat)
+    }
+}
+
+test "panel and settings_group layout, header omission, and preference_nav heights/clicks" {
+    let state = CTestState {}
+    let scene = ui.Scene.open<CTestMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+    let _ = scene.step_with(state, mut sh, txt, draw_panel_and_group)
+
+    let pnl_id = ui.key("root").child("pnl")
+    let pnl_r = scene.rect_of(pnl_id)
+    assert pnl_r is .Some(r) && r.w == 400.0
+
+    let hdr_id = ui.key("root").child("grp_hdr").child("hdr")
+    assert scene.rect_of(hdr_id) is .Some
+
+    let no_hdr_id = ui.key("root").child("grp_no_hdr").child("hdr")
+    assert scene.rect_of(no_hdr_id) is .None
+
+    let wifi_row = ui.key("root").child("grp_hdr").child("card").child("wifi").child("row")
+    let disp_row = ui.key("root").child("grp_hdr").child("card").child("disp").child("row")
+    let wifi_div = ui.key("root").child("grp_hdr").child("card").child("wifi").child("div")
+    let disp_div = ui.key("root").child("grp_hdr").child("card").child("disp").child("div")
+
+    assert scene.rect_of(wifi_row) is .Some(wr) && wr.h == 74.0
+    assert scene.rect_of(disp_row) is .Some(dr) && dr.h == 68.0
+    assert scene.rect_of(wifi_div) is .Some(vr) && vr.h == 1.0
+    assert scene.rect_of(disp_div) is .None
+
+    scene.input_with(mut state, ui.Input.Activate { id: wifi_row }, draw_panel_and_group, ctest_on)
+    assert state.last == CTestMsg.NavWifi
+    assert state.hits == 1
+
+    scene.input_with(mut state, ui.Input.Activate { id: disp_row }, draw_panel_and_group, ctest_on)
+    assert state.last == CTestMsg.NavDisplay
+    assert state.hits == 2
+}
+
+test "dialog backdrop, defaults, confirm button, and backdrop dismiss" {
+    let state = CTestState {}
+    let scene = ui.Scene.open<CTestMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+    let _ = scene.step_with(state, mut sh, txt, draw_dialog_scene)
+    scene.input_with(mut state, ui.Input.Tick { now_ns: 500_000_000u64 }, draw_dialog_scene, ctest_on)
+    let _ = scene.step_with(state, mut sh, txt, draw_dialog_scene)
+
+    let dlg_id = ui.key("root").child("dlg")
+    let card_id = dlg_id.child("mid").child("card")
+    assert scene.rect_of(dlg_id) is .Some(br) && br.w == 1024.0 && br.h == 600.0
+    assert scene.rect_of(card_id) is .Some(cr) && cr.w == 600.0 && std.f32.abs(cr.x - 212.0) < 1.0 && std.f32.abs((cr.y + cr.h * 0.5) - 300.0) < 1.0
+
+    // Tap confirm button by pointer coordinates.
+    let ok_id = card_id.child("footer").child("ok")
+    match scene.rect_of(ok_id) {
+        .Some(ok_r) => {
+            scene.input_with(mut state, ui.Input.Down { x: ok_r.x + 8.0, y: ok_r.y + 8.0 }, draw_dialog_scene, ctest_on)
+            scene.input_with(mut state, ui.Input.Up { x: ok_r.x + 8.0, y: ok_r.y + 8.0 }, draw_dialog_scene, ctest_on)
+        }
+        .None => assert false
+    }
+    assert state.last == CTestMsg.Confirm
+    assert state.hits == 1
+
+    // Tap inside card empty padding corner should NOT dismiss.
+    match scene.rect_of(card_id) {
+        .Some(cr2) => {
+            scene.input_with(mut state, ui.Input.Down { x: cr2.x + 10.0, y: cr2.y + 10.0 }, draw_dialog_scene, ctest_on)
+            scene.input_with(mut state, ui.Input.Up { x: cr2.x + 10.0, y: cr2.y + 10.0 }, draw_dialog_scene, ctest_on)
+        }
+        .None => assert false
+    }
+    assert state.hits == 1
+
+    // Tap top, bottom, left, and right scrim regions outside card -> all dismiss.
+    scene.input_with(mut state, ui.Input.Down { x: 512.0, y: 20.0 }, draw_dialog_scene, ctest_on)
+    scene.input_with(mut state, ui.Input.Up { x: 512.0, y: 20.0 }, draw_dialog_scene, ctest_on)
+    assert state.hits == 2 && state.last == CTestMsg.Dismiss
+
+    scene.input_with(mut state, ui.Input.Down { x: 512.0, y: 580.0 }, draw_dialog_scene, ctest_on)
+    scene.input_with(mut state, ui.Input.Up { x: 512.0, y: 580.0 }, draw_dialog_scene, ctest_on)
+    assert state.hits == 3 && state.last == CTestMsg.Dismiss
+
+    scene.input_with(mut state, ui.Input.Down { x: 20.0, y: 300.0 }, draw_dialog_scene, ctest_on)
+    scene.input_with(mut state, ui.Input.Up { x: 20.0, y: 300.0 }, draw_dialog_scene, ctest_on)
+    assert state.hits == 4 && state.last == CTestMsg.Dismiss
+
+    scene.input_with(mut state, ui.Input.Down { x: 1000.0, y: 300.0 }, draw_dialog_scene, ctest_on)
+    scene.input_with(mut state, ui.Input.Up { x: 1000.0, y: 300.0 }, draw_dialog_scene, ctest_on)
+    assert state.hits == 5 && state.last == CTestMsg.Dismiss
+}
+
+test "power_row renders 84px rows, exact copy, vector icons, and dispatches actions" {
+    assert power_title(PowerAction.ScreenOff) == "Screen off"
+    assert power_subtitle(PowerAction.ScreenOff) == "Audio keeps playing. Tap to wake."
+    assert power_title(PowerAction.RestartSystem) == "Restart system"
+    assert power_subtitle(PowerAction.RestartSystem) == "Restart Android and reconnect your phone."
+    assert power_title(PowerAction.ShutDown) == "Shut down"
+    assert power_subtitle(PowerAction.ShutDown) == "Turn off the head unit and stop audio."
+
+    let state = CTestState {}
+    let scene = ui.Scene.open<CTestMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+    let _ = scene.step_with(state, mut sh, txt, draw_power_scene)
+
+    let off_id = ui.key("root").child("off")
+    let rst_id = ui.key("root").child("rst")
+    let sdn_id = ui.key("root").child("sdn")
+    assert scene.rect_of(off_id) is .Some(r0) && r0.h == 84.0
+    assert scene.rect_of(rst_id) is .Some(r1) && r1.h == 84.0
+    assert scene.rect_of(sdn_id) is .Some(r2) && r2.h == 84.0
+    assert sh.strokes > 0u64
+
+    scene.input_with(mut state, ui.Input.Activate { id: sdn_id }, draw_power_scene, ctest_on)
+    assert state.last == CTestMsg.ShutDown
+    scene.input_with(mut state, ui.Input.Activate { id: rst_id }, draw_power_scene, ctest_on)
+    assert state.last == CTestMsg.Restart
+    scene.input_with(mut state, ui.Input.Activate { id: off_id }, draw_power_scene, ctest_on)
+    assert state.last == CTestMsg.ScreenOff
+    assert state.hits == 3
+}
+
+test "preset_row heights, divider rules, eq curve math, checkmark, and clicks" {
+    assert eq_preview_y(0.0, 32.0) == 16.0
+    assert eq_preview_y(12.0, 32.0) == 3.0
+    assert eq_preview_y(-12.0, 32.0) == 29.0
+    assert eq_preview_y(24.0, 32.0) == 3.0
+    assert eq_preview_y(-24.0, 32.0) == 29.0
+
+    let state = CTestState {}
+    let scene = ui.Scene.open<CTestMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+    let _ = scene.step_with(state, mut sh, txt, draw_preset_scene)
+
+    let flat_id = ui.key("root").child("flat")
+    let rock_id = ui.key("root").child("rock")
+    let bass_id = ui.key("root").child("bass")
+
+    assert scene.rect_of(flat_id.child("row")) is .Some(fr) && fr.h == 62.0
+    assert scene.rect_of(rock_id.child("row")) is .Some(rr) && rr.h == 68.0
+    assert scene.rect_of(bass_id.child("row")) is .Some(br) && br.h == 62.0
+
+    // Divider shown only when !last && !selected
+    assert scene.rect_of(flat_id.child("div")) is .Some
+    assert scene.rect_of(rock_id.child("div")) is .None
+    assert scene.rect_of(bass_id.child("div")) is .None
+
+    // Checkmark rendered only on selected row
+    assert scene.rect_of(flat_id.child("row").child("chk")) is .None
+    assert scene.rect_of(rock_id.child("row").child("chk")) is .Some(cr) && cr.w == 24.0 && cr.h == 24.0
+    assert scene.rect_of(bass_id.child("row").child("chk")) is .None
+
+    assert sh.strokes > 0u64
+
+    scene.input_with(mut state, ui.Input.Activate { id: rock_id.child("row") }, draw_preset_scene, ctest_on)
+    assert state.last == CTestMsg.PresetRock
+    scene.input_with(mut state, ui.Input.Activate { id: flat_id.child("row") }, draw_preset_scene, ctest_on)
+    assert state.last == CTestMsg.PresetFlat
+    assert state.hits == 2
+}
+
+priv fn draw_icon_variants(s: CTestState, mut v: ui.View<CTestMsg>) {
+    let _ = s
+    let txt_st = v.style(ui.Style { color: .Some(c_ink()), font: font_body() })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("list", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            settings_group(mut v, "grp", "Icons") { mut v =>
+                preference_row_with_icon(
+                    mut v,
+                    "r1",
+                    "Volume",
+                    "",
+                    true,
+                    |mut v| { icon(mut v, "ic", ICON_VOLUME, 20.0, c_ink()) },
+                    |mut v| { v.text("v", "68%", txt_st) },
+                )
+                preference_nav_with_icon(
+                    mut v,
+                    "r2",
+                    "Bluetooth",
+                    "iPhone",
+                    "Connected",
+                    false,
+                    CTestMsg.NavWifi,
+                ) { mut v =>
+                    icon(mut v, "ic", ICON_BLUETOOTH, 20.0, c_ink())
+                }
+            }
+        }
+        if s.show_dlg {
+            dialog_with_icon(
+                mut v,
+                "dlg",
+                "Shut down?",
+                520.0,
+                24.0,
+                .None,
+                |mut v| { icon(mut v, "ic", ICON_POWER, 24.0, c_danger()) },
+                |mut v| { v.text("b", "Stops audio playback.", txt_st) },
+                |mut v| { v.text("f", "Cancel", txt_st) },
+            )
+        }
+    }
+}
+
+test "with_icon variants render icon slots, custom dialog width, and dispatch clicks" {
+    let state = CTestState { show_dlg: false }
+    let scene = ui.Scene.open<CTestMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+    let _ = scene.step_with(state, mut sh, txt, draw_icon_variants)
+
+    let r1_ic = ui.key("root").child("list").child("grp").child("card").child("r1").child("row").child("left").child("ic")
+    let r2_row = ui.key("root").child("list").child("grp").child("card").child("r2").child("row")
+    assert scene.rect_of(r1_ic) is .Some
+    assert scene.rect_of(r2_row.child("left").child("ic")) is .Some
+
+    scene.input_with(mut state, ui.Input.Activate { id: r2_row }, draw_icon_variants, ctest_on)
+    assert state.last == CTestMsg.NavWifi
+    assert state.hits == 1
+
+    // Showing dialog_with_icon renders custom width + leading icon and blocks background clicks.
+    state.show_dlg = true
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, txt, draw_icon_variants)
+    scene.input_with(mut state, ui.Input.Tick { now_ns: 500_000_000u64 }, draw_icon_variants, ctest_on)
+    let _ = scene.step_with(state, mut sh, txt, draw_icon_variants)
+    let dlg_id = ui.key("root").child("dlg")
+    let dlg_card = dlg_id.child("mid").child("card")
+    let dlg_ic = dlg_card.child("header").child("ic")
+    assert scene.rect_of(dlg_id) is .Some(dr) && dr.w == 1024.0 && dr.h == 600.0
+    assert scene.slab.v.decl.has_overlay
+    assert scene.rect_of(dlg_card) is .Some(cr) && cr.w == 520.0
+    assert scene.rect_of(dlg_ic) is .Some
+
+    match scene.rect_of(r2_row) {
+        .Some(rr) => {
+            scene.input_with(mut state, ui.Input.Down { x: rr.x + 20.0, y: rr.y + 20.0 }, draw_icon_variants, ctest_on)
+            scene.input_with(mut state, ui.Input.Up { x: rr.x + 20.0, y: rr.y + 20.0 }, draw_icon_variants, ctest_on)
+        }
+        .None => assert false
+    }
+    assert state.hits == 1
+}

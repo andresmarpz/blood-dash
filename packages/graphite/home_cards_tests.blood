@@ -1,0 +1,286 @@
+/// Tests for Graphite Home Dashboard cards (`home_projection`, `home_player`, `speed_trip`).
+namespace graphite
+
+@derive(Copy, Eq)
+enum CardTestMsg {
+    ProjectionCta
+    Prev
+    PlayPause
+    Next
+    Mute
+    SpeedTap
+}
+
+struct CardHarness {
+    proj_state: ProjectionState = ProjectionState.Connected
+    conn: ConnectionKind = ConnectionKind.Usb
+    phone: str = "Andrés’ iPhone"
+    stalled_s: i32 = 12
+
+    play_state: PlaybackState = PlaybackState.Playing
+    source: str = "Bluetooth"
+    title: str = "Neon Drive"
+    artist: str = "Synthwave Radio"
+    elapsed_s: i32 = 92
+    duration_s: i32 = 224
+    muted: bool = false
+
+    gps_state: GpsState = GpsState.Driving
+    speed_kmh: f32 = 64.0
+    distance_km: f32 = 18.4
+    time_min: i32 = 32
+    avg_kmh: i32 = 34
+    with_speed_tap: bool = true
+
+    cta_hits: i32 = 0
+    prev_hits: i32 = 0
+    play_hits: i32 = 0
+    next_hits: i32 = 0
+    mute_hits: i32 = 0
+    speed_hits: i32 = 0
+}
+
+fn draw_harness(h: CardHarness, mut v: ui.View<CardTestMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 16.0 }) { mut v =>
+        home_projection(
+            mut v,
+            "proj",
+            HomeProjectionProps {
+                state: h.proj_state
+                connection: h.conn
+                phone_name: h.phone.clone()
+                stalled_seconds: h.stalled_s
+                on_cta: CardTestMsg.ProjectionCta
+            },
+        )
+        v.row("bottom", ui.Box { w: .Fill, h: .Fixed { pt: 292.0 }, gap: 16.0 }) { mut v =>
+            home_player(
+                mut v,
+                "player",
+                HomePlayerProps {
+                    state: h.play_state
+                    source: h.source.clone()
+                    title: h.title.clone()
+                    artist: h.artist.clone()
+                    elapsed_s: h.elapsed_s
+                    duration_s: h.duration_s
+                    muted: h.muted
+                    on_prev: CardTestMsg.Prev
+                    on_play_pause: CardTestMsg.PlayPause
+                    on_next: CardTestMsg.Next
+                    on_mute: CardTestMsg.Mute
+                },
+            )
+            speed_trip(
+                mut v,
+                "speed",
+                SpeedTripProps {
+                    state: h.gps_state
+                    speed_kmh: h.speed_kmh
+                    distance_km: h.distance_km
+                    time_min: h.time_min
+                    avg_kmh: h.avg_kmh
+                    on_tap: if h.with_speed_tap { .Some(CardTestMsg.SpeedTap) } else { .None }
+                },
+            )
+        }
+    }
+}
+
+fn on_harness(mut h: CardHarness, move msg: CardTestMsg, move cmds: ui.Cmds<CardTestMsg>) -> ui.Cmds<CardTestMsg> {
+    match move msg {
+        CardTestMsg.ProjectionCta => h.cta_hits += 1
+        CardTestMsg.Prev => h.prev_hits += 1
+        CardTestMsg.PlayPause => h.play_hits += 1
+        CardTestMsg.Next => h.next_hits += 1
+        CardTestMsg.Mute => {
+            h.muted = !h.muted
+            h.mute_hits += 1
+        }
+        CardTestMsg.SpeedTap => h.speed_hits += 1
+    }
+    cmds
+}
+
+fn click_rect(
+    mut sc: ui.Scene<CardTestMsg>,
+    mut h: CardHarness,
+    r: ui.Rect,
+) {
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    sc.input_with(mut h, ui.Input.Down { x: cx, y: cy }, draw_harness, on_harness)
+    sc.input_with(mut h, ui.Input.Up { x: cx, y: cy }, draw_harness, on_harness)
+}
+
+fn rect_of_id(sc: ui.Scene<CardTestMsg>, id: ui.Id) -> ui.Rect {
+    match sc.rect_of(id) {
+        .Some(r) => r
+        .None => ui.Rect.zero()
+    }
+}
+
+test "home_projection renders all 4 states and dispatches cta" {
+    let sc = ui.Scene.open<CardTestMsg>(1024u64, 976.0, 520.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let h = CardHarness {}
+
+    let states: [ProjectionState; 4] = [
+        ProjectionState.Connected,
+        ProjectionState.Connecting,
+        ProjectionState.Offline,
+        ProjectionState.Stalled,
+    ]
+    let i: i32 = 0
+    while i < 4i32 {
+        h.proj_state = states[i.to_u64()]
+        h.conn = if (i % 2) == 0 { ConnectionKind.Usb } else { ConnectionKind.Wireless }
+        sc.invalidate()
+        let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+
+        let card_r = rect_of_id(sc, ui.key("root").child("proj"))
+        assert card_r.w >= 975.0 && card_r.h >= 171.0
+
+        let cta_id = ui.key("root").child("proj").child("hero_fg").child("cta")
+        let cta_r = rect_of_id(sc, cta_id)
+        assert cta_r.w >= 164.0 && cta_r.h >= 75.0
+
+        let before = h.cta_hits
+        click_rect(mut sc, mut h, cta_r)
+        assert h.cta_hits == before + 1
+        i += 1
+    }
+    assert sh.strokes > 0u64
+}
+
+test "home_player renders all 4 states, muted, and gates disconnected transport" {
+    let sc = ui.Scene.open<CardTestMsg>(1024u64, 976.0, 520.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let h = CardHarness {}
+
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+
+    let p_root = ui.key("root").child("bottom").child("player")
+    let tr = p_root.child("transport")
+    let prev_id = tr.child("group").child("prev")
+    let play_id = tr.child("group").child("play_pause")
+    let next_id = tr.child("group").child("next")
+    let mute_id = tr.child("mute")
+
+    let player_r = rect_of_id(sc, p_root)
+    assert player_r.w >= 575.0 && player_r.h >= 291.0
+    assert rect_of_id(sc, prev_id).w >= 101.0
+    assert rect_of_id(sc, play_id).w >= 163.0
+    assert rect_of_id(sc, next_id).w >= 101.0
+    assert rect_of_id(sc, mute_id).w >= 109.0
+    let bar_fg_id = p_root.child("prog").child("bar_bg").child("bar_fg")
+    assert rect_of_id(sc, bar_fg_id).w > 200.0
+
+    // Playing state: all 4 buttons dispatch.
+    click_rect(mut sc, mut h, rect_of_id(sc, prev_id))
+    click_rect(mut sc, mut h, rect_of_id(sc, play_id))
+    click_rect(mut sc, mut h, rect_of_id(sc, next_id))
+    click_rect(mut sc, mut h, rect_of_id(sc, mute_id))
+    assert h.prev_hits == 1
+    assert h.play_hits == 1
+    assert h.next_hits == 1
+    assert h.mute_hits == 1
+    assert h.muted == true
+
+    // Paused & Idle states render cleanly with muted toggled back.
+    h.play_state = PlaybackState.Paused
+    sc.invalidate()
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    assert rect_of_id(sc, bar_fg_id).w > 200.0
+    h.play_state = PlaybackState.Idle
+    h.elapsed_s = 0
+    sc.invalidate()
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    assert sc.rect_of(bar_fg_id) is .None
+
+    // Disconnected state: prev/play/next ignore clicks, mute still works.
+    h.play_state = PlaybackState.Disconnected
+    sc.invalidate()
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    click_rect(mut sc, mut h, rect_of_id(sc, prev_id))
+    click_rect(mut sc, mut h, rect_of_id(sc, play_id))
+    click_rect(mut sc, mut h, rect_of_id(sc, next_id))
+    click_rect(mut sc, mut h, rect_of_id(sc, mute_id))
+    assert h.prev_hits == 1
+    assert h.play_hits == 1
+    assert h.next_hits == 1
+    assert h.mute_hits == 2
+    assert h.muted == false
+}
+
+test "speed_trip renders all 5 GPS states, handles optional tap, and settles spring" {
+    let sc = ui.Scene.open<CardTestMsg>(1024u64, 976.0, 520.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let h = CardHarness {}
+
+    let states: [GpsState; 5] = [
+        GpsState.Driving,
+        GpsState.Parked,
+        GpsState.Acquiring,
+        GpsState.SignalLost,
+        GpsState.GpsOff,
+    ]
+    let speed_id = ui.key("root").child("bottom").child("speed")
+
+    let i: i32 = 0
+    while i < 5i32 {
+        h.gps_state = states[i.to_u64()]
+        h.speed_kmh = if i == 0 { 112.0 } else { 0.0 }
+        sc.invalidate()
+        let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+        let r = rect_of_id(sc, speed_id)
+        assert r.w >= 383.0 && r.h >= 291.0
+        i += 1
+    }
+
+    // Verify dial scale labels sit at distinct arc positions around the gauge (not collapsed at 0,0).
+    let scale_id = speed_id.child("dial_wrap").child("scale")
+    let r0 = rect_of_id(sc, scale_id.child("s_0").child("lbl_box"))
+    let r2 = rect_of_id(sc, scale_id.child("s_2").child("lbl_box"))
+    let r5 = rect_of_id(sc, scale_id.child("s_5").child("lbl_box"))
+    assert r0.x < r2.x && r2.x < r5.x
+    assert r2.y < r0.y && r2.y < r5.y
+
+    // Spring transitions smoothly when speed changes and settles after advancing motion clock.
+    h.gps_state = GpsState.Driving
+    h.speed_kmh = 0.0
+    let now_ns: u64 = 1_000_000_000u64
+    sc.input_with(mut h, ui.Input.Tick { now_ns }, draw_harness, on_harness)
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    h.speed_kmh = 120.0
+    sc.invalidate()
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    let started_motion = sc.wants_frame()
+    assert started_motion
+
+    let steps: i32 = 0
+    while steps < 180i32 && sc.wants_frame() {
+        now_ns += 16_666_667u64
+        sc.input_with(mut h, ui.Input.Tick { now_ns }, draw_harness, on_harness)
+        let _ = sc.step_motion(16_666_667u64)
+        let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+        steps += 1
+    }
+    assert steps > 0 && !sc.wants_frame()
+
+    // Optional on_tap click dispatches when present and stays silent when None.
+    click_rect(mut sc, mut h, rect_of_id(sc, speed_id))
+    assert h.speed_hits == 1
+
+    h.with_speed_tap = false
+    sc.invalidate()
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    click_rect(mut sc, mut h, rect_of_id(sc, speed_id))
+    assert h.speed_hits == 1
+}

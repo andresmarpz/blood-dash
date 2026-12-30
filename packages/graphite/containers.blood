@@ -1,0 +1,724 @@
+/// Graphite container, settings row, modal dialog, power row, and EQ preset row primitives.
+namespace graphite
+
+// ---------- Local Palette Constants ----------
+priv fn c_row_divider() -> ui.Color { ui.Color.srgb(0x36u8, 0x36u8, 0x36u8, 1.0) }
+priv fn c_dialog_backdrop() -> ui.Color { ui.Color.srgb(0x00u8, 0x00u8, 0x00u8, 0.67) }
+priv fn c_dialog_border() -> ui.Color { ui.Color.srgb(0x34u8, 0x34u8, 0x34u8, 1.0) }
+priv fn c_power_danger_bg() -> ui.Color { ui.Color.srgb(0x38u8, 0x28u8, 0x28u8, 1.0) }
+priv fn c_power_danger_pressed() -> ui.Color { ui.Color.srgb(0x4Au8, 0x33u8, 0x33u8, 1.0) }
+priv fn c_preset_selected_bg() -> ui.Color { ui.Color.srgb(0x37u8, 0x37u8, 0x37u8, 1.0) }
+priv fn c_preset_divider() -> ui.Color { ui.Color.srgb(0x3Bu8, 0x3Bu8, 0x3Bu8, 1.0) }
+priv fn c_preset_zero_line() -> ui.Color { ui.Color.srgb(0xFFu8, 0xFFu8, 0xFFu8, 0.20) }
+priv fn c_preset_accent() -> ui.Color { ui.Color.srgb(0xA9u8, 0xCAu8, 0xFFu8, 1.0) }
+priv fn c_preset_curve_idle() -> ui.Color { ui.Color.srgb(0xCCu8, 0xCCu8, 0xCCu8, 1.0) }
+
+// ---------- Typography Helpers ----------
+priv fn font_section_header() -> ui.Font {
+    ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+}
+
+priv fn font_pref_label() -> ui.Font {
+    ui.Font.sized(19.0, ui.FACE_MEDIUM)
+}
+
+priv fn font_pref_detail() -> ui.Font {
+    ui.Font.sized(17.0, ui.FACE_MEDIUM)
+}
+
+priv fn font_dialog_title() -> ui.Font {
+    ui.Font {
+        scale: 26.0 / 13.0
+        size_pt: 26.0
+        face: ui.FACE_SEMIBOLD
+        explicit_face: true
+        letter_spacing: -0.03 * 26.0
+    }
+}
+
+priv fn font_power_title() -> ui.Font {
+    ui.Font.sized(20.0, ui.FACE_SEMIBOLD)
+}
+
+priv fn font_power_subtitle() -> ui.Font {
+    ui.Font.sized(16.0, ui.FACE_MEDIUM)
+}
+
+// ---------- Local Vector Glyphs (identical on macOS Metal & Mali-400 GLES2) ----------
+priv fn containers_chevron_right<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size / 24.0
+        let st = ui.canvas.StrokeStyle {
+            width: std.num.max<f32>(1.6, 2.1 * s)
+            ink: color
+            caps: ui.CAP_ROUND
+        }
+        let cx = 12.0 * s
+        let cy = 12.0 * s
+        c.line(ui.canvas.Pt.new(cx - 3.0 * s, cy - 6.0 * s), ui.canvas.Pt.new(cx + 3.5 * s, cy), st)
+        c.line(ui.canvas.Pt.new(cx + 3.5 * s, cy), ui.canvas.Pt.new(cx - 3.0 * s, cy + 6.0 * s), st)
+    }
+}
+
+priv fn containers_check<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size / 24.0
+        let st = ui.canvas.StrokeStyle {
+            width: std.num.max<f32>(1.8, 2.4 * s)
+            ink: color
+            caps: ui.CAP_ROUND
+        }
+        c.line(ui.canvas.Pt.new(5.0 * s, 12.5 * s), ui.canvas.Pt.new(10.0 * s, 17.5 * s), st)
+        c.line(ui.canvas.Pt.new(10.0 * s, 17.5 * s), ui.canvas.Pt.new(19.0 * s, 7.0 * s), st)
+    }
+}
+
+priv fn containers_power_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    action: PowerAction,
+    size: f32,
+    color: ui.Color,
+) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size / 30.0
+        let st = ui.canvas.StrokeStyle {
+            width: std.num.max<f32>(1.8, 2.3 * s)
+            ink: color
+            caps: ui.CAP_ROUND
+        }
+        match action {
+            PowerAction.ScreenOff => {
+                // Monitor bezel
+                let x0 = 4.5 * s
+                let y0 = 6.5 * s
+                let x1 = 25.5 * s
+                let y1 = 20.5 * s
+                c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), st)
+                c.line(ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), st)
+                c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), st)
+                c.line(ui.canvas.Pt.new(x0, y1), ui.canvas.Pt.new(x0, y0), st)
+                // Stand stem and base
+                c.line(ui.canvas.Pt.new(15.0 * s, y1), ui.canvas.Pt.new(15.0 * s, 24.5 * s), st)
+                c.line(ui.canvas.Pt.new(10.0 * s, 24.5 * s), ui.canvas.Pt.new(20.0 * s, 24.5 * s), st)
+                // Diagonal slash
+                c.line(ui.canvas.Pt.new(5.5 * s, 23.5 * s), ui.canvas.Pt.new(24.5 * s, 4.5 * s), st)
+            }
+            PowerAction.RestartSystem => {
+                let cx = 15.0 * s
+                let cy = 15.0 * s
+                let r = 9.0 * s
+                let a0 = 0.35f32
+                let a1 = 5.05f32
+                c.arc(ui.canvas.Pt.new(cx, cy), r, a0, a1, st)
+                let ca = std.f32.cos(a1)
+                let sa = std.f32.sin(a1)
+                let ex = cx + r * ca
+                let ey = cy + r * sa
+                let wing = 4.8 * s
+                c.line(
+                    ui.canvas.Pt.new(ex, ey),
+                    ui.canvas.Pt.new(ex + wing * (sa + 0.55 * ca), ey + wing * (-ca + 0.55 * sa)),
+                    st,
+                )
+                c.line(
+                    ui.canvas.Pt.new(ex, ey),
+                    ui.canvas.Pt.new(ex + wing * (sa - 0.55 * ca), ey + wing * (-ca - 0.55 * sa)),
+                    st,
+                )
+            }
+            PowerAction.ShutDown => {
+                let cx = 15.0 * s
+                let cy = 15.5 * s
+                let r = 9.2 * s
+                // Open top arc from -55 deg clockwise to 235 deg
+                c.arc(ui.canvas.Pt.new(cx, cy), r, -0.9599f32, 4.1015f32, st)
+                c.line(ui.canvas.Pt.new(cx, 4.5 * s), ui.canvas.Pt.new(cx, 14.0 * s), st)
+            }
+        }
+    }
+}
+
+// ---------- 1. Panel ----------
+/// Generic Graphite card container (`#202020`, `22px` radius, `1px` subtle border).
+pub fn panel<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    box_cfg: ui.Box,
+    pad: ui.Insets,
+    body: (mut ui.View<Msg>) -> (),
+) {
+    let st = v.style(panel_style(pad))
+    let cfg = ui.Box {
+        style: st
+        w: box_cfg.w
+        h: box_cfg.h
+        gap: box_cfg.gap
+        min_w: box_cfg.min_w
+        max_w: box_cfg.max_w
+        min_h: box_cfg.min_h
+        max_h: box_cfg.max_h
+        align: box_cfg.align
+        justify: box_cfg.justify
+        snap: box_cfg.snap
+        pad: box_cfg.pad
+    }
+    let g = v.open_col(key, cfg)
+    defer v.end(move g)
+    body(mut v)
+}
+
+// ---------- 2. SettingsGroup ----------
+/// Grouped settings card with optional `17px` SemiBold section header (`header == ""` omits it).
+pub fn settings_group<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    header: str,
+    body: (mut ui.View<Msg>) -> (),
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move outer)
+
+    if header.len() > 0u64 {
+        let hdr_st = v.style(ui.Style {
+            color: .Some(c_quiet())
+            font: font_section_header()
+            text_trim: ui.TextTrim.Cap
+        })
+        v.text("hdr", header, hdr_st)
+    }
+
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border_w: 1.0
+        border: .Some(c_line_subtle())
+        radius: 16.0
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+    body(mut v)
+}
+
+// ---------- 3. Preference & SettingRow ----------
+priv fn preference_row_height(detail: str) -> f32 {
+    if detail.len() > 0u64 { 74.0 } else { 68.0 }
+}
+
+priv fn draw_pref_copy<Msg>(mut v: ui.View<Msg>, label: str, detail: str) {
+    let lbl_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: font_pref_label()
+        text_trim: ui.TextTrim.Cap
+    })
+    let copy = v.open_col("copy", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move copy)
+    v.text("lbl", label, lbl_st)
+    if detail.len() > 0u64 {
+        let det_st = v.style(ui.Style {
+            color: .Some(c_quiet())
+            font: font_pref_detail()
+            text_trim: ui.TextTrim.Cap
+        })
+        v.text("det", detail, det_st)
+    }
+}
+
+priv fn draw_row_divider<Msg>(mut v: ui.View<Msg>, divider: bool) {
+    if divider {
+        let div_st = v.style(ui.Style {
+            bg: .Some(c_row_divider())
+        })
+        v.rect("div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
+    }
+}
+
+/// Settings row with label, optional detail, optional bottom `1px` `#363636` divider, and custom trailing slot.
+pub fn preference_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    divider: bool,
+    end: (mut ui.View<Msg>) -> (),
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+
+    let row_h = preference_row_height(detail)
+    let r = v.open_row(
+        "row",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: row_h }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+        },
+    )
+
+    draw_pref_copy(mut v, label, detail)
+
+    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+    end(mut v)
+    v.end(move end_g)
+
+    v.end(move r)
+    draw_row_divider(mut v, divider)
+}
+
+/// Settings row with a custom leading icon slot, label, optional detail, divider, and trailing slot.
+pub fn preference_row_with_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    divider: bool,
+    leading: (mut ui.View<Msg>) -> (),
+    end: (mut ui.View<Msg>) -> (),
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+
+    let row_h = preference_row_height(detail)
+    let r = v.open_row(
+        "row",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: row_h }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+        },
+    )
+
+    let left_g = v.open_row("left", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center })
+    leading(mut v)
+    draw_pref_copy(mut v, label, detail)
+    v.end(move left_g)
+
+    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+    end(mut v)
+    v.end(move end_g)
+
+    v.end(move r)
+    draw_row_divider(mut v, divider)
+}
+
+/// Clickable navigation preference row with optional right status text and right chevron.
+/// Hit target is `<key>/row` so pressed tint (`#303030`) excludes the bottom divider.
+pub fn preference_nav<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    value_text: str,
+    divider: bool,
+    msg: Msg,
+) {
+    let row_h = preference_row_height(detail)
+    let row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pressed_bg: .Some(c_raised())
+        radius: 10.0
+        pad: ui.Insets.xy(4.0, 0.0)
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: font_pref_detail()
+        text_trim: ui.TextTrim.Cap
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row(
+            "row",
+            ui.Box {
+                w: .Fill
+                h: .Fixed { pt: row_h }
+                gap: 12.0
+                align: .Center
+                justify: .SpaceBetween
+                style: row_st
+            },
+        ) { mut v =>
+            v.on_click(msg.clone())
+            draw_pref_copy(mut v, label, detail)
+            v.row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if value_text.len() > 0u64 {
+                    v.text("val", value_text, val_st)
+                }
+                containers_chevron_right(mut v, "chev", 20.0, c_quiet())
+            }
+        }
+        draw_row_divider(mut v, divider)
+    }
+}
+
+/// Clickable navigation preference row with a leading icon slot, optional status text, and chevron.
+pub fn preference_nav_with_icon<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    value_text: str,
+    divider: bool,
+    msg: Msg,
+    leading: (mut ui.View<Msg>) -> (),
+) {
+    let row_h = preference_row_height(detail)
+    let row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pressed_bg: .Some(c_raised())
+        radius: 10.0
+        pad: ui.Insets.xy(4.0, 0.0)
+    })
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+
+    let r = v.open_row(
+        "row",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: row_h }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+            style: row_st
+        },
+    )
+    v.on_click(msg.clone())
+
+    let left_g = v.open_row("left", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center })
+    leading(mut v)
+    draw_pref_copy(mut v, label, detail)
+    v.end(move left_g)
+
+    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+    if value_text.len() > 0u64 {
+        let val_st = v.style(ui.Style {
+            color: .Some(c_quiet())
+            font: font_pref_detail()
+            text_trim: ui.TextTrim.Cap
+        })
+        v.text("val", value_text, val_st)
+    }
+    containers_chevron_right(mut v, "chev", 20.0, c_quiet())
+    v.end(move end_g)
+
+    v.end(move r)
+    draw_row_divider(mut v, divider)
+}
+
+// ---------- 4. Dialog ----------
+priv fn draw_dialog_impl<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    width: f32,
+    padding: f32,
+    on_dismiss: Option<Msg>,
+    has_icon: bool,
+    leading: (mut ui.View<Msg>) -> (),
+    body: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) {
+    let card_w = if width > 0.0 { width } else { 600.0 }
+    let card_pad = if padding > 0.0 { padding } else { 18.0 }
+
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(c_dialog_backdrop())
+        overlay: true
+        blocks_input: true
+        fade_enter: true
+        fade_exit: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border_w: 1.0
+        border: .Some(c_dialog_border())
+        radius: RADIUS_PANEL
+        pad: ui.Insets.all(card_pad)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: font_dialog_title()
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let root = v.open_col(
+        key,
+        ui.Box { w: .Fill, h: .Fill, style: backdrop_st },
+    )
+    defer v.end(move root)
+
+    // Partition the backdrop around the centered card so empty card padding never falls through to dismiss.
+    let top_g = v.open_row("scrim_top", ui.Box { w: .Fill, h: .Fill })
+    if on_dismiss is .Some(m) { v.on_click(m.clone()) }
+    v.end(move top_g)
+
+    let mid_g = v.open_row("mid", ui.Box { w: .Fill, h: .Hug, align: .Center })
+
+    let left_g = v.open_row("scrim_left", ui.Box { w: .Fill, h: .Fill })
+    if on_dismiss is .Some(m) { v.on_click(m.clone()) }
+    v.end(move left_g)
+
+    let card = v.open_col(
+        "card",
+        ui.Box { w: .Fixed { pt: card_w }, h: .Hug, gap: 20.0, style: card_st },
+    )
+
+    let hdr = v.open_row("header", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center })
+    if has_icon {
+        leading(mut v)
+    }
+    v.text("title", title, title_st)
+    v.end(move hdr)
+
+    let body_g = v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
+    body(mut v)
+    v.end(move body_g)
+
+    let foot_g = v.open_row(
+        "footer",
+        ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .End },
+    )
+    footer(mut v)
+    v.end(move foot_g)
+
+    v.end(move card)
+
+    let right_g = v.open_row("scrim_right", ui.Box { w: .Fill, h: .Fill })
+    if on_dismiss is .Some(m) { v.on_click(m.clone()) }
+    v.end(move right_g)
+
+    v.end(move mid_g)
+
+    let bot_g = v.open_row("scrim_bottom", ui.Box { w: .Fill, h: .Fill })
+    if on_dismiss is .Some(m) { v.on_click(m.clone()) }
+    v.end(move bot_g)
+}
+
+/// Full-screen modal overlay backdrop (`#000000AB`) with centered Graphite dialog card.
+/// `width <= 0.0` defaults to `600.0`; `padding <= 0.0` defaults to `18.0`.
+pub fn dialog<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    width: f32,
+    padding: f32,
+    on_dismiss: Option<Msg>,
+    body: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) {
+    draw_dialog_impl(
+        mut v,
+        key,
+        title,
+        width,
+        padding,
+        on_dismiss,
+        false,
+        |mut _v| {},
+        body,
+        footer,
+    )
+}
+
+/// Modal dialog variant with a leading icon slot next to the `26px` SemiBold title.
+pub fn dialog_with_icon<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    width: f32,
+    padding: f32,
+    on_dismiss: Option<Msg>,
+    leading: (mut ui.View<Msg>) -> (),
+    body: (mut ui.View<Msg>) -> (),
+    footer: (mut ui.View<Msg>) -> (),
+) {
+    draw_dialog_impl(
+        mut v,
+        key,
+        title,
+        width,
+        padding,
+        on_dismiss,
+        true,
+        leading,
+        body,
+        footer,
+    )
+}
+
+// ---------- 5. PowerRow ----------
+@derive(Copy, Eq)
+pub enum PowerAction {
+    ScreenOff
+    RestartSystem
+    ShutDown
+}
+
+pub fn power_title(action: PowerAction) -> str {
+    match action {
+        PowerAction.ScreenOff => "Screen off"
+        PowerAction.RestartSystem => "Restart system"
+        PowerAction.ShutDown => "Shut down"
+    }
+}
+
+pub fn power_subtitle(action: PowerAction) -> str {
+    match action {
+        PowerAction.ScreenOff => "Audio keeps playing. Tap to wake."
+        PowerAction.RestartSystem => "Restart Android and reconnect your phone."
+        PowerAction.ShutDown => "Turn off the head unit and stop audio."
+    }
+}
+
+/// Clickable `84px` power-menu action row with leading `30×30` vector icon and trailing chevron.
+pub fn power_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    action: PowerAction,
+    msg: Msg,
+) {
+    let is_danger = action == PowerAction.ShutDown
+    let bg = if is_danger { c_power_danger_bg() } else { c_raised() }
+    let pressed = if is_danger { c_power_danger_pressed() } else { c_raised_pressed() }
+    let fg = if is_danger { c_danger() } else { c_ink() }
+
+    let row_st = v.style(ui.Style {
+        bg: .Some(bg)
+        pressed_bg: .Some(pressed)
+        radius: RADIUS_CONTROL
+        pad: ui.Insets.xy(18.0, 0.0)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(fg)
+        font: font_power_title()
+        text_trim: ui.TextTrim.Cap
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: font_power_subtitle()
+        text_trim: ui.TextTrim.Cap
+    })
+
+    v.row(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 84.0 }
+            gap: 16.0
+            align: .Center
+            style: row_st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        containers_power_icon(mut v, "ic", action, 30.0, fg)
+        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("title", power_title(action), title_st)
+            v.text("sub", power_subtitle(action), sub_st)
+        }
+        containers_chevron_right(mut v, "chev", 20.0, c_quiet())
+    }
+}
+
+// ---------- 6. PresetRow ----------
+/// Maps an EQ band gain in `[-12.0, +12.0]` dB to a vertical pixel offset inside a mini preview canvas.
+pub fn eq_preview_y(db: f32, height: f32) -> f32 {
+    let clamped = if db < -12.0 { -12.0 } else if db > 12.0 { 12.0 } else { db }
+    let mid = height * 0.5
+    let amp = std.num.max<f32>(1.0, mid - 3.0)
+    mid - (clamped / 12.0) * amp
+}
+
+/// Clickable EQ preset row (`68px` selected / `62px` idle) with mini 3-band curve preview and checkmark.
+/// Hit target is `<key>/row` so pressed tint excludes the bottom `#3B3B3B` divider.
+pub fn preset_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    bass_db: f32,
+    mid_db: f32,
+    treble_db: f32,
+    selected: bool,
+    last: bool,
+    msg: Msg,
+) {
+    let row_h = if selected { 68.0 } else { 62.0 }
+    let bg = if selected { c_preset_selected_bg() } else { ui.Color.clear() }
+    let radius = if selected { 12.0 } else { 0.0 }
+    let curve_ink = if selected { c_preset_accent() } else { c_preset_curve_idle() }
+
+    let row_st = v.style(ui.Style {
+        bg: .Some(bg)
+        pressed_bg: .Some(c_raised())
+        radius
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: font_pref_label()
+        text_trim: ui.TextTrim.Cap
+    })
+    let show_div = !last && !selected
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row(
+            "row",
+            ui.Box {
+                w: .Fill
+                h: .Fixed { pt: row_h }
+                gap: 18.0
+                align: .Center
+                style: row_st
+            },
+        ) { mut v =>
+            v.on_click(msg.clone())
+            v.canvas("curve", ui.Size.new(70.0, 32.0)) { mut c, _ =>
+                let zero_st = ui.canvas.StrokeStyle {
+                    width: 1.0
+                    ink: c_preset_zero_line()
+                    caps: ui.CAP_DASH
+                    dash_period: 5.0
+                    dash_duty: 0.5
+                }
+                c.line(ui.canvas.Pt.new(2.0, 16.0), ui.canvas.Pt.new(68.0, 16.0), zero_st)
+
+                let yb = eq_preview_y(bass_db, 32.0)
+                let ym = eq_preview_y(mid_db, 32.0)
+                let yt = eq_preview_y(treble_db, 32.0)
+                let curve_st = ui.canvas.StrokeStyle {
+                    width: 2.5
+                    ink: curve_ink
+                    caps: ui.CAP_ROUND
+                }
+                c.cubic_bezier(
+                    ui.canvas.Pt.new(3.0, yb),
+                    ui.canvas.Pt.new(18.0, yb),
+                    ui.canvas.Pt.new(22.0, ym),
+                    ui.canvas.Pt.new(35.0, ym),
+                    curve_st,
+                )
+                c.cubic_bezier(
+                    ui.canvas.Pt.new(35.0, ym),
+                    ui.canvas.Pt.new(48.0, ym),
+                    ui.canvas.Pt.new(52.0, yt),
+                    ui.canvas.Pt.new(67.0, yt),
+                    curve_st,
+                )
+            }
+            v.text_box("lbl", label, .Fill, .Hug, lbl_st)
+            if selected {
+                containers_check(mut v, "chk", 24.0, c_preset_accent())
+            } else {
+                v.spacer("chk_pad", .Fixed { pt: 24.0 }, .Fixed { pt: 24.0 })
+            }
+        }
+        if show_div {
+            let div_st = v.style(ui.Style {
+                bg: .Some(c_preset_divider())
+            })
+            v.rect("div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
+        }
+    }
+}

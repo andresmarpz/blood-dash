@@ -1,0 +1,1097 @@
+/// Graphite Home Dashboard cards:
+/// - `home_projection` (`HomeProjection` — Connected, Connecting, Offline, Stalled)
+/// - `home_player` (`HomePlayer` — Playing, Paused, Idle, Disconnected + muted)
+/// - `speed_trip` (`SpeedTrip` — Driving, Parked, Acquiring, SignalLost, GpsOff)
+///
+/// All icons and gauges are rendered with `v.canvas` so macOS Metal and Android GLES2 match.
+namespace graphite
+
+// ---------- Shared Local Palette & Formatting ----------
+priv fn c_bg_conn_l() -> ui.Color { ui.Color.srgb(0x1Eu8, 0x3Au8, 0x5Fu8, 1.0) }
+priv fn c_bg_conn_r() -> ui.Color { ui.Color.srgb(0x11u8, 0x20u8, 0x35u8, 1.0) }
+priv fn c_bd_conn() -> ui.Color { ui.Color.srgb(0x24u8, 0x3Fu8, 0x66u8, 1.0) }
+priv fn c_road_conn() -> ui.Color { ui.Color.srgb(0x34u8, 0x5Cu8, 0x8Fu8, 0.82) }
+priv fn c_dash_conn() -> ui.Color { ui.Color.srgb(0x83u8, 0xB9u8, 0xFFu8, 0.90) }
+priv fn c_badge_conn() -> ui.Color { ui.Color.srgb(0x83u8, 0xB9u8, 0xFFu8, 1.0) }
+priv fn c_icon_conn() -> ui.Color { ui.Color.srgb(0x10u8, 0x22u8, 0x3Au8, 1.0) }
+priv fn c_sub_conn() -> ui.Color { ui.Color.srgb(0xB8u8, 0xD0u8, 0xECu8, 1.0) }
+priv fn c_cta_conn() -> ui.Color { ui.Color.srgb(0xEEu8, 0xF5u8, 0xFFu8, 1.0) }
+priv fn c_cta_conn_pressed() -> ui.Color { ui.Color.srgb(0xD5u8, 0xE4u8, 0xFAu8, 1.0) }
+priv fn c_cta_conn_ink() -> ui.Color { ui.Color.srgb(0x10u8, 0x20u8, 0x36u8, 1.0) }
+
+priv fn c_bg_ing_l() -> ui.Color { ui.Color.srgb(0x1Au8, 0x2Cu8, 0x46u8, 1.0) }
+priv fn c_bg_ing_r() -> ui.Color { ui.Color.srgb(0x14u8, 0x21u8, 0x34u8, 1.0) }
+priv fn c_bd_ing() -> ui.Color { ui.Color.srgb(0x21u8, 0x35u8, 0x52u8, 1.0) }
+priv fn c_road_ing() -> ui.Color { ui.Color.srgb(0x2Au8, 0x45u8, 0x6Au8, 0.85) }
+priv fn c_dash_ing() -> ui.Color { ui.Color.srgb(0x5Cu8, 0x8Eu8, 0xD1u8, 0.90) }
+priv fn c_badge_ing() -> ui.Color { ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0) }
+priv fn c_icon_ing() -> ui.Color { ui.Color.srgb(0xC8u8, 0xE0u8, 0xFFu8, 1.0) }
+priv fn c_sub_ing() -> ui.Color { ui.Color.srgb(0x9Du8, 0xB6u8, 0xD6u8, 1.0) }
+priv fn c_cta_ing() -> ui.Color { ui.Color.srgb(0x25u8, 0x3Du8, 0x5Eu8, 1.0) }
+priv fn c_cta_ing_pressed() -> ui.Color { ui.Color.srgb(0x30u8, 0x4Du8, 0x75u8, 1.0) }
+
+priv fn c_bg_stall_l() -> ui.Color { ui.Color.srgb(0x2Du8, 0x1Fu8, 0x23u8, 1.0) }
+priv fn c_bg_stall_r() -> ui.Color { ui.Color.srgb(0x1Eu8, 0x17u8, 0x19u8, 1.0) }
+priv fn c_bd_stall() -> ui.Color { ui.Color.srgb(0x44u8, 0x29u8, 0x2Eu8, 1.0) }
+priv fn c_road_stall() -> ui.Color { ui.Color.srgb(0x4Du8, 0x2Fu8, 0x35u8, 0.85) }
+priv fn c_dash_stall() -> ui.Color { ui.Color.srgb(0xB3u8, 0x5Du8, 0x63u8, 0.90) }
+priv fn c_badge_stall() -> ui.Color { ui.Color.srgb(0x5Cu8, 0x29u8, 0x2Eu8, 1.0) }
+priv fn c_sub_stall() -> ui.Color { ui.Color.srgb(0xE3u8, 0xB2u8, 0xB0u8, 1.0) }
+priv fn c_cta_stall() -> ui.Color { ui.Color.srgb(0x78u8, 0x30u8, 0x32u8, 1.0) }
+priv fn c_cta_stall_pressed() -> ui.Color { ui.Color.srgb(0x8Fu8, 0x3Bu8, 0x3Eu8, 1.0) }
+
+priv fn c_road_off() -> ui.Color { ui.Color.srgb(0x30u8, 0x32u8, 0x38u8, 1.0) }
+priv fn c_dash_off() -> ui.Color { ui.Color.srgb(0x4Au8, 0x4Eu8, 0x57u8, 1.0) }
+
+priv fn c_track_bg() -> ui.Color { ui.Color.srgb(0x35u8, 0x37u8, 0x3Du8, 1.0) }
+priv fn c_prog_play_l() -> ui.Color { ui.Color.srgb(0x49u8, 0x8Bu8, 0xE8u8, 1.0) }
+priv fn c_prog_play_r() -> ui.Color { ui.Color.srgb(0x83u8, 0xB9u8, 0xFFu8, 1.0) }
+priv fn c_prog_pause() -> ui.Color { ui.Color.srgb(0x5Bu8, 0x7Au8, 0xA6u8, 1.0) }
+priv fn c_player_divider() -> ui.Color { ui.Color.srgb(0x3Au8, 0x3Du8, 0x45u8, 1.0) }
+priv fn c_mute_active() -> ui.Color { ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0) }
+priv fn c_mute_active_pressed() -> ui.Color { ui.Color.srgb(0x2Eu8, 0x55u8, 0x85u8, 1.0) }
+
+priv fn c_tick_unlit() -> ui.Color { ui.Color.srgb(0x44u8, 0x48u8, 0x52u8, 1.0) }
+priv fn c_tick_nofix() -> ui.Color { ui.Color.srgb(0x35u8, 0x38u8, 0x40u8, 1.0) }
+priv fn c_tick_lit() -> ui.Color { ui.Color.srgb(0x53u8, 0x96u8, 0xF2u8, 1.0) }
+priv fn c_tick_acq() -> ui.Color { ui.Color.srgb(0x49u8, 0x8Bu8, 0xE8u8, 0.65) }
+priv fn c_sky_blue() -> ui.Color { ui.Color.srgb(0x83u8, 0xB9u8, 0xFFu8, 1.0) }
+
+priv const CARD_RADIUS: f32 = 24.0
+priv const ROAD_W: f32 = 976.0
+priv const HERO_H: f32 = 172.0
+priv const DIAL_W: f32 = 384.0
+priv const DIAL_H: f32 = 196.0
+priv const SPEED_MAX: f32 = 200.0
+priv const DIAL_TICKS: i32 = 40
+
+priv fn font_sized(size_pt: f32, face: u8, tracking_em: f32 = 0.0, tabular: bool = false) -> ui.Font {
+    ui.Font {
+        scale: size_pt / 13.0
+        size_pt
+        face
+        explicit_face: true
+        tabular_digits: tabular
+        letter_spacing: tracking_em * size_pt
+    }
+}
+
+priv fn fmt_two(v: i32) -> str {
+    let n = if v < 0 { 0 } else if v > 99 { 99 } else { v }
+    let d0 = n / 10
+    let d1 = n % 10
+    "${d0}${d1}"
+}
+
+priv fn fmt_mmss(sec: i32) -> str {
+    let s = if sec < 0 { 0 } else { sec }
+    let m = s / 60
+    let r = s % 60
+    "${m}:${fmt_two(r)}"
+}
+
+priv fn fmt_tenths(v: f32) -> str {
+    let clamped = if v < 0.0 { 0.0 } else { v }
+    let scaled = std.f32.round(clamped * 10.0).to_i32()
+    let whole = scaled / 10
+    let frac = scaled % 10
+    "${whole}.${frac}"
+}
+
+// ---------- Vector Icon Primitives (Metal & GLES2 parity) ----------
+priv fn draw_rect_solid(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, color: ui.Color) {
+    let a = ui.canvas.Pt.new(x0, y0)
+    let b = ui.canvas.Pt.new(x1, y0)
+    let d = ui.canvas.Pt.new(x1, y1)
+    let e = ui.canvas.Pt.new(x0, y1)
+    c.tri_solid(a, b, d, color, 0u32)
+    c.tri_solid(a, d, e, color, 0u32)
+}
+
+priv fn draw_nav_arrow(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    // North-east navigation arrow split along the center spine for a crisp notch.
+    let tip = ui.canvas.Pt.new(19.5 * s, 4.5 * s)
+    let left = ui.canvas.Pt.new(4.0 * s, 11.2 * s)
+    let notch = ui.canvas.Pt.new(11.3 * s, 12.7 * s)
+    let bottom = ui.canvas.Pt.new(12.8 * s, 20.0 * s)
+    c.tri_solid(tip, left, notch, color, 0u32)
+    c.tri_solid(tip, notch, bottom, color, 0u32)
+}
+
+priv fn draw_alert_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    let st = ui.canvas.StrokeStyle {
+        width: std.f32.max(2.0, 2.4 * s)
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    let top = ui.canvas.Pt.new(12.0 * s, 3.8 * s)
+    let bl = ui.canvas.Pt.new(3.6 * s, 19.6 * s)
+    let br = ui.canvas.Pt.new(20.4 * s, 19.6 * s)
+    c.line(top, bl, st)
+    c.line(bl, br, st)
+    c.line(br, top, st)
+    c.line(ui.canvas.Pt.new(12.0 * s, 9.6 * s), ui.canvas.Pt.new(12.0 * s, 14.0 * s), st)
+    c.line(ui.canvas.Pt.new(12.0 * s, 16.9 * s), ui.canvas.Pt.new(12.0 * s, 17.1 * s), st)
+}
+
+priv fn draw_arrow_right(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    let st = ui.canvas.StrokeStyle {
+        width: std.f32.max(2.0, 2.5 * s)
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    c.line(ui.canvas.Pt.new(4.5 * s, 12.0 * s), ui.canvas.Pt.new(19.0 * s, 12.0 * s), st)
+    c.line(ui.canvas.Pt.new(13.0 * s, 6.0 * s), ui.canvas.Pt.new(19.2 * s, 12.0 * s), st)
+    c.line(ui.canvas.Pt.new(13.0 * s, 18.0 * s), ui.canvas.Pt.new(19.2 * s, 12.0 * s), st)
+}
+
+priv fn draw_refresh_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    let st = ui.canvas.StrokeStyle {
+        width: std.f32.max(2.0, 2.4 * s)
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    let ctr = ui.canvas.Pt.new(12.0 * s, 12.0 * s)
+    c.arc(ctr, 7.2 * s, -0.45, 4.45, st)
+    c.line(ui.canvas.Pt.new(18.6 * s, 4.4 * s), ui.canvas.Pt.new(18.6 * s, 9.2 * s), st)
+    c.line(ui.canvas.Pt.new(14.0 * s, 9.2 * s), ui.canvas.Pt.new(18.6 * s, 9.2 * s), st)
+}
+
+priv fn draw_bluetooth_rune(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    let st = ui.canvas.StrokeStyle {
+        width: std.f32.max(1.6, 2.0 * s)
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    let cx = 12.0 * s
+    c.line(ui.canvas.Pt.new(cx, 3.5 * s), ui.canvas.Pt.new(cx, 20.5 * s), st)
+    c.line(ui.canvas.Pt.new(cx, 3.5 * s), ui.canvas.Pt.new(17.5 * s, 8.2 * s), st)
+    c.line(ui.canvas.Pt.new(17.5 * s, 8.2 * s), ui.canvas.Pt.new(6.5 * s, 16.0 * s), st)
+    c.line(ui.canvas.Pt.new(cx, 20.5 * s), ui.canvas.Pt.new(17.5 * s, 15.8 * s), st)
+    c.line(ui.canvas.Pt.new(17.5 * s, 15.8 * s), ui.canvas.Pt.new(6.5 * s, 8.0 * s), st)
+}
+
+priv fn draw_play_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    c.tri_solid(
+        ui.canvas.Pt.new(6.5 * s, 4.2 * s),
+        ui.canvas.Pt.new(19.8 * s, 12.0 * s),
+        ui.canvas.Pt.new(6.5 * s, 19.8 * s),
+        color,
+        0u32,
+    )
+}
+
+priv fn draw_pause_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    draw_rect_solid(mut c, 6.2 * s, 4.5 * s, 10.2 * s, 19.5 * s, color)
+    draw_rect_solid(mut c, 13.8 * s, 4.5 * s, 17.8 * s, 19.5 * s, color)
+}
+
+priv fn draw_prev_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    draw_rect_solid(mut c, 4.8 * s, 5.2 * s, 7.6 * s, 18.8 * s, color)
+    c.tri_solid(
+        ui.canvas.Pt.new(19.2 * s, 5.0 * s),
+        ui.canvas.Pt.new(8.6 * s, 12.0 * s),
+        ui.canvas.Pt.new(19.2 * s, 19.0 * s),
+        color,
+        0u32,
+    )
+}
+
+priv fn draw_next_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    draw_rect_solid(mut c, 16.4 * s, 5.2 * s, 19.2 * s, 18.8 * s, color)
+    c.tri_solid(
+        ui.canvas.Pt.new(4.8 * s, 5.0 * s),
+        ui.canvas.Pt.new(15.4 * s, 12.0 * s),
+        ui.canvas.Pt.new(4.8 * s, 19.0 * s),
+        color,
+        0u32,
+    )
+}
+
+priv fn draw_speaker_body(mut c: ui.canvas.Ctx, s: f32, color: ui.Color) {
+    draw_rect_solid(mut c, 3.2 * s, 8.8 * s, 7.6 * s, 15.2 * s, color)
+    c.tri_solid(
+        ui.canvas.Pt.new(6.8 * s, 8.8 * s),
+        ui.canvas.Pt.new(12.2 * s, 4.8 * s),
+        ui.canvas.Pt.new(12.2 * s, 19.2 * s),
+        color,
+        0u32,
+    )
+    c.tri_solid(
+        ui.canvas.Pt.new(6.8 * s, 8.8 * s),
+        ui.canvas.Pt.new(12.2 * s, 19.2 * s),
+        ui.canvas.Pt.new(6.8 * s, 15.2 * s),
+        color,
+        0u32,
+    )
+}
+
+priv fn draw_volume_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    draw_speaker_body(mut c, s, color)
+    let st = ui.canvas.StrokeStyle {
+        width: std.f32.max(1.8, 2.1 * s)
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    let ctr = ui.canvas.Pt.new(12.2 * s, 12.0 * s)
+    c.arc(ctr, 3.9 * s, -0.78, 0.78, st)
+    c.arc(ctr, 7.2 * s, -0.82, 0.82, st)
+}
+
+priv fn draw_mute_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    draw_speaker_body(mut c, s, color)
+    let st = ui.canvas.StrokeStyle {
+        width: std.f32.max(1.9, 2.2 * s)
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    c.line(ui.canvas.Pt.new(15.2 * s, 8.8 * s), ui.canvas.Pt.new(20.8 * s, 15.2 * s), st)
+    c.line(ui.canvas.Pt.new(20.8 * s, 8.8 * s), ui.canvas.Pt.new(15.2 * s, 15.2 * s), st)
+}
+
+// ---------- 1. HomeProjection ----------
+@derive(Copy, Eq)
+pub enum ProjectionState {
+    Connected
+    Connecting
+    Offline
+    Stalled
+}
+
+@derive(Copy, Eq)
+pub enum ConnectionKind {
+    Usb
+    Wireless
+}
+
+pub struct HomeProjectionProps<Msg> {
+    pub state: ProjectionState
+    pub connection: ConnectionKind = ConnectionKind.Usb
+    pub phone_name: str = "iPhone"
+    pub stalled_seconds: i32 = 12
+    pub on_cta: Msg
+}
+
+/// CarPlay hero banner with multi-line Bézier road contour across all 4 states.
+/// Keeps total canvas strokes at 9 (well under the 16-stroke Mali-400 budget).
+pub fn home_projection<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: HomeProjectionProps<Msg>,
+) {
+    let (card_st, road_col, dash_col, badge_bg, badge_fg, sub_col, sub_txt, cta_lbl, cta_bg, cta_pressed, cta_fg) =
+        match props.state {
+            ProjectionState.Connected => {
+                let via = if props.connection == ConnectionKind.Wireless { "Wireless" } else { "USB" }
+                (
+                    v.style(ui.Style {
+                        gradient: .Some(ui.Gradient {
+                            from: c_bg_conn_l()
+                            to: c_bg_conn_r()
+                            vertical: false
+                            rim_alpha: 0.08
+                        })
+                        border_w: 1.0
+                        border: .Some(c_bd_conn())
+                        radius: CARD_RADIUS
+                        clip_children: true
+                    }),
+                    c_road_conn(),
+                    c_dash_conn(),
+                    c_badge_conn(),
+                    c_icon_conn(),
+                    c_sub_conn(),
+                    "${props.phone_name} · ${via}",
+                    "Open CarPlay",
+                    c_cta_conn(),
+                    c_cta_conn_pressed(),
+                    c_cta_conn_ink(),
+                )
+            }
+            ProjectionState.Connecting => {
+                let via = if props.connection == ConnectionKind.Wireless {
+                    "Connecting wirelessly…"
+                } else {
+                    "Connecting via USB…"
+                }
+                (
+                    v.style(ui.Style {
+                        gradient: .Some(ui.Gradient {
+                            from: c_bg_ing_l()
+                            to: c_bg_ing_r()
+                            vertical: false
+                            rim_alpha: 0.06
+                        })
+                        border_w: 1.0
+                        border: .Some(c_bd_ing())
+                        radius: CARD_RADIUS
+                        clip_children: true
+                    }),
+                    c_road_ing(),
+                    c_dash_ing(),
+                    c_badge_ing(),
+                    c_icon_ing(),
+                    c_sub_ing(),
+                    via,
+                    "Cancel",
+                    c_cta_ing(),
+                    c_cta_ing_pressed(),
+                    c_ink(),
+                )
+            }
+            ProjectionState.Stalled => {
+                let secs = if props.stalled_seconds < 0 { 0 } else { props.stalled_seconds }
+                (
+                    v.style(ui.Style {
+                        gradient: .Some(ui.Gradient {
+                            from: c_bg_stall_l()
+                            to: c_bg_stall_r()
+                            vertical: false
+                            rim_alpha: 0.06
+                        })
+                        border_w: 1.0
+                        border: .Some(c_bd_stall())
+                        radius: CARD_RADIUS
+                        clip_children: true
+                    }),
+                    c_road_stall(),
+                    c_dash_stall(),
+                    c_badge_stall(),
+                    c_danger(),
+                    c_sub_stall(),
+                    "No response after ${secs} seconds",
+                    "Reset CarPlay",
+                    c_cta_stall(),
+                    c_cta_stall_pressed(),
+                    c_ink(),
+                )
+            }
+            ProjectionState.Offline => {
+                (
+                    v.style(ui.Style {
+                        bg: .Some(c_panel())
+                        border_w: 1.0
+                        border: .Some(c_line_subtle())
+                        radius: CARD_RADIUS
+                        clip_children: true
+                    }),
+                    c_road_off(),
+                    c_dash_off(),
+                    c_raised(),
+                    c_quiet(),
+                    c_quiet(),
+                    "Disconnected · Plug in via USB",
+                    "Connect CarPlay",
+                    c_raised(),
+                    c_raised_pressed(),
+                    c_ink(),
+                )
+            }
+        }
+
+    let badge_st = v.style(ui.Style {
+        bg: .Some(badge_bg)
+        corners: ui.CornerShape.Circle
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: font_sized(40.0, ui.FACE_SEMIBOLD, -0.04, false)
+        text_trim: ui.TextTrim.Cap
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(sub_col)
+        font: font_sized(19.0, ui.FACE_MEDIUM, 0.0, false)
+        text_trim: ui.TextTrim.Cap
+    })
+    let cta_st = v.style(ui.Style {
+        bg: .Some(cta_bg)
+        pressed_bg: .Some(cta_pressed)
+        radius: 18.0
+        pad: ui.Insets.xy(26.0, 0.0)
+    })
+    let cta_txt_st = v.style(ui.Style {
+        color: .Some(cta_fg)
+        font: font_sized(22.0, ui.FACE_SEMIBOLD, -0.01, false)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let is_stalled = props.state == ProjectionState.Stalled
+    let is_connected = props.state == ProjectionState.Connected
+    let cta_msg = props.on_cta.clone()
+
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: HERO_H }, style: card_st }) { mut v =>
+        // 9 sweeping quadratic Bézier strokes (4 left contours, 1 dashed center, 4 right contours).
+        v.canvas("road_bg", ui.Size.new(ROAD_W, HERO_H)) { mut c, _ =>
+            let i: i32 = 0
+            while i < 9i32 {
+                let fi = i.to_f32()
+                let offset = fi - 4.0
+                let is_center = i == 4
+                let abs_off = std.f32.abs(offset)
+                let fade = if is_center {
+                    1.0
+                } else if abs_off <= 1.5 {
+                    1.0
+                } else if abs_off <= 2.5 {
+                    0.72
+                } else if abs_off <= 3.5 {
+                    0.46
+                } else {
+                    0.26
+                }
+                let ink = if is_center { dash_col } else { ui.Color.with_alpha(road_col, road_col.a * fade) }
+                let st = ui.canvas.StrokeStyle {
+                    width: if is_center { 2.4 } else if abs_off <= 1.5 { 1.8 } else { 1.3 }
+                    ink
+                    caps: if is_center { ui.CAP_ROUND | ui.CAP_DASH } else { ui.CAP_ROUND }
+                    dash_period: if is_center { 22.0 } else { 0.0 }
+                    dash_duty: if is_center { 0.56 } else { 1.0 }
+                }
+                let x0 = 260.0 + offset * 28.0
+                let cx = 560.0 + offset * 18.0
+                let cy = 88.0 + offset * 11.0
+                let x2 = 812.0 + offset * 24.0
+                c.quad_bezier(
+                    ui.canvas.Pt.new(x0, HERO_H + 14.0),
+                    ui.canvas.Pt.new(cx, cy),
+                    ui.canvas.Pt.new(x2, -14.0),
+                    st,
+                )
+                i += 1
+            }
+        }
+
+        v.row(
+            "hero_fg",
+            ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Center
+                justify: .SpaceBetween
+                pad: ui.Insets.xy(28.0, 0.0)
+            },
+        ) { mut v =>
+            v.row("identity", ui.Box { w: .Hug, h: .Hug, gap: 22.0, align: .Center }) { mut v =>
+                v.row(
+                    "badge",
+                    ui.Box {
+                        w: .Fixed { pt: 76.0 }
+                        h: .Fixed { pt: 76.0 }
+                        align: .Center
+                        justify: .Center
+                        style: badge_st
+                    },
+                ) { mut v =>
+                    v.canvas("badge_ic", ui.Size.new(34.0, 34.0)) { mut c, _ =>
+                        if is_stalled {
+                            draw_alert_icon(mut c, 34.0, badge_fg)
+                        } else {
+                            draw_nav_arrow(mut c, 34.0, badge_fg)
+                        }
+                    }
+                }
+                v.col("copy", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.text("title", "CarPlay", title_st)
+                    v.text("sub", sub_txt, sub_st)
+                }
+            }
+
+            v.row(
+                "cta",
+                ui.Box {
+                    w: .Hug
+                    min_w: 164.0
+                    h: .Fixed { pt: 76.0 }
+                    gap: 12.0
+                    align: .Center
+                    justify: .Center
+                    style: cta_st
+                },
+            ) { mut v =>
+                v.on_click(cta_msg.clone())
+                v.text("cta_lbl", cta_lbl, cta_txt_st)
+                if is_connected {
+                    v.canvas("cta_ic", ui.Size.new(22.0, 22.0)) { mut c, _ =>
+                        draw_arrow_right(mut c, 22.0, cta_fg)
+                    }
+                } else if is_stalled {
+                    v.canvas("cta_ic", ui.Size.new(22.0, 22.0)) { mut c, _ =>
+                        draw_refresh_icon(mut c, 22.0, cta_fg)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------- 2. HomePlayer ----------
+@derive(Copy, Eq)
+pub enum PlaybackState {
+    Playing
+    Paused
+    Idle
+    Disconnected
+}
+
+pub struct HomePlayerProps<Msg> {
+    pub state: PlaybackState
+    pub source: str = "Bluetooth"
+    pub title: str = ""
+    pub artist: str = ""
+    pub elapsed_s: i32 = 0
+    pub duration_s: i32 = 0
+    pub muted: bool = false
+    pub width: ui.Sizing = ui.Sizing.Fixed { pt: 576.0 }
+    pub on_prev: Msg
+    pub on_play_pause: Msg
+    pub on_next: Msg
+    pub on_mute: Msg
+}
+
+enum PlayerGlyph {
+    Prev
+    Next
+    Play
+    Pause
+    Volume
+    Mute
+}
+
+priv fn draw_player_glyph(mut c: ui.canvas.Ctx, glyph: PlayerGlyph, size: f32, color: ui.Color) {
+    match glyph {
+        PlayerGlyph.Prev => draw_prev_icon(mut c, size, color)
+        PlayerGlyph.Next => draw_next_icon(mut c, size, color)
+        PlayerGlyph.Play => draw_play_icon(mut c, size, color)
+        PlayerGlyph.Pause => draw_pause_icon(mut c, size, color)
+        PlayerGlyph.Volume => draw_volume_icon(mut c, size, color)
+        PlayerGlyph.Mute => draw_mute_icon(mut c, size, color)
+    }
+}
+
+priv fn player_button<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    width_pt: f32,
+    bg: ui.Color,
+    pressed_bg: ui.Color,
+    opacity: f32,
+    enabled: bool,
+    msg: Msg,
+    glyph: PlayerGlyph,
+    fg: ui.Color,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        pressed_bg: if enabled { .Some(pressed_bg) } else { .None }
+        radius: 16.0
+        opacity
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed { pt: width_pt }
+            h: .Fixed { pt: 82.0 }
+            align: .Center
+            justify: .Center
+            style: st
+        },
+    ) { mut v =>
+        if enabled {
+            v.on_click(msg.clone())
+        }
+        v.canvas("ic", ui.Size.new(26.0, 26.0)) { mut c, _ =>
+            draw_player_glyph(mut c, glyph, 26.0, fg)
+        }
+    }
+}
+
+/// Media player card with source badge, track info, progress bar, and crisp vector transport.
+pub fn home_player<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: HomePlayerProps<Msg>,
+) {
+    let is_disc = props.state == PlaybackState.Disconnected
+    let is_idle = props.state == PlaybackState.Idle
+    let is_empty = is_disc || is_idle
+    let is_playing = props.state == PlaybackState.Playing
+
+    let source_lbl = if is_disc { "Bluetooth" } else { props.source }
+    let title_txt = if is_disc {
+        "No phone connected"
+    } else if is_idle {
+        "Nothing playing"
+    } else if props.title == "" {
+        "Unknown track"
+    } else {
+        props.title
+    }
+    let artist_txt = if is_disc {
+        "Bluetooth audio offline"
+    } else if is_idle {
+        "Bluetooth audio ready"
+    } else {
+        props.artist
+    }
+    let elapsed_txt = if is_empty { "0:00" } else { fmt_mmss(props.elapsed_s) }
+    let duration_txt = if is_empty { "0:00" } else { fmt_mmss(props.duration_s) }
+
+    let frac = if !is_empty && props.duration_s > 0 {
+        ui.clamp01(props.elapsed_s.to_f32() / props.duration_s.to_f32())
+    } else {
+        0.0
+    }
+    let inner_w = match props.width {
+        ui.Sizing.Fixed { pt } => std.f32.max(0.0, pt - 48.0)
+        _ => 528.0
+    }
+    let fill_w = std.f32.round(frac * inner_w)
+
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border_w: 1.0
+        border: .Some(c_line_subtle())
+        radius: CARD_RADIUS
+        pad: ui.Insets.xy(24.0, 22.0)
+    })
+    let src_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: font_sized(16.0, ui.FACE_MEDIUM, 0.0, false)
+        text_trim: ui.TextTrim.Cap
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(if is_empty { c_quiet() } else { c_ink() })
+        font: font_sized(34.0, ui.FACE_SEMIBOLD, -0.025, false)
+        text_trim: ui.TextTrim.Cap
+    })
+    let artist_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: font_sized(19.0, ui.FACE_MEDIUM, 0.0, false)
+        text_trim: ui.TextTrim.Cap
+    })
+    let time_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: font_sized(16.0, ui.FACE_TABULAR_MONO, 0.0, true)
+        text_trim: ui.TextTrim.Cap
+    })
+    let track_bg_st = v.style(ui.Style {
+        bg: .Some(c_track_bg())
+        radius: 6.0
+        clip_children: true
+    })
+    let track_fill_st = if is_playing {
+        v.style(ui.Style {
+            gradient: .Some(ui.Gradient {
+                from: c_prog_play_l()
+                to: c_prog_play_r()
+                vertical: false
+            })
+            radius: 6.0
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(c_prog_pause())
+            radius: 6.0
+        })
+    }
+    let div_st = v.style(ui.Style {
+        bg: .Some(c_player_divider())
+    })
+
+    let transport_enabled = !is_disc
+    let transport_op = if is_disc { 0.42 } else { 1.0 }
+    let play_bg = if is_disc { c_raised() } else { c_ink() }
+    let play_fg = if is_disc { c_ink() } else { c_ink_on_light() }
+    let mute_bg = if props.muted { c_mute_active() } else { c_raised() }
+    let mute_pressed = if props.muted { c_mute_active_pressed() } else { c_raised_pressed() }
+
+    v.col(
+        key,
+        ui.Box {
+            w: props.width
+            h: .Fill
+            justify: .SpaceBetween
+            style: card_st
+        },
+    ) { mut v =>
+        // Source row (24px)
+        v.row("src_row", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center }) { mut v =>
+            v.canvas("bt_ic", ui.Size.new(19.0, 19.0)) { mut c, _ =>
+                draw_bluetooth_rune(mut c, 19.0, c_quiet())
+            }
+            v.text("src_lbl", source_lbl, src_st)
+        }
+
+        // Track info (64px)
+        v.col("track_info", ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, gap: 8.0, justify: .Center }) { mut v =>
+            v.text("title", title_txt, title_st)
+            v.text("artist", artist_txt, artist_st)
+        }
+
+        // Progress (40px)
+        v.col("prog", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 10.0, justify: .Center }) { mut v =>
+            v.row("bar_bg", ui.Box { w: .Fill, h: .Fixed { pt: 10.0 }, style: track_bg_st }) { mut v =>
+                if fill_w > 0.0 {
+                    v.rect("bar_fg", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: track_fill_st })
+                }
+            }
+            v.row("times", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                v.text("elapsed", elapsed_txt, time_st)
+                v.text("duration", duration_txt, time_st)
+            }
+        }
+
+        // Transport row (82px): 102 + 10 + 164 + 10 + 102 + 30 + 110 = 528
+        v.row("transport", ui.Box { w: .Fill, h: .Fixed { pt: 82.0 }, align: .Center }) { mut v =>
+            v.row("group", ui.Box { w: .Hug, h: .Fixed { pt: 82.0 }, gap: 10.0, align: .Center }) { mut v =>
+                player_button(
+                    mut v,
+                    "prev",
+                    102.0,
+                    c_raised(),
+                    c_raised_pressed(),
+                    transport_op,
+                    transport_enabled,
+                    props.on_prev.clone(),
+                    PlayerGlyph.Prev,
+                    c_ink(),
+                )
+                player_button(
+                    mut v,
+                    "play_pause",
+                    164.0,
+                    play_bg,
+                    c_white_pressed(),
+                    transport_op,
+                    transport_enabled,
+                    props.on_play_pause.clone(),
+                    if is_playing { PlayerGlyph.Pause } else { PlayerGlyph.Play },
+                    play_fg,
+                )
+                player_button(
+                    mut v,
+                    "next",
+                    102.0,
+                    c_raised(),
+                    c_raised_pressed(),
+                    transport_op,
+                    transport_enabled,
+                    props.on_next.clone(),
+                    PlayerGlyph.Next,
+                    c_ink(),
+                )
+            }
+
+            v.row(
+                "divider_slot",
+                ui.Box { w: .Fixed { pt: 30.0 }, h: .Fill, align: .Center, justify: .Center },
+            ) { mut v =>
+                v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 38.0 }, style: div_st })
+            }
+
+            player_button(
+                mut v,
+                "mute",
+                110.0,
+                mute_bg,
+                mute_pressed,
+                1.0,
+                true,
+                props.on_mute.clone(),
+                if props.muted { PlayerGlyph.Mute } else { PlayerGlyph.Volume },
+                c_ink(),
+            )
+        }
+    }
+}
+
+// ---------- 3. SpeedTrip ----------
+@derive(Copy, Eq)
+pub enum GpsState {
+    Driving
+    Parked
+    Acquiring
+    SignalLost
+    GpsOff
+}
+
+pub struct SpeedTripProps<Msg> {
+    pub state: GpsState
+    pub speed_kmh: f32 = 0.0
+    pub distance_km: f32 = 0.0
+    pub time_min: i32 = 0
+    pub avg_kmh: i32 = 0
+    pub on_tap: Option<Msg> = .None
+}
+
+priv fn draw_trip_stat<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: str,
+    unit: str,
+    lbl_st: ui.StyleId,
+    val_st: ui.StyleId,
+    unit_st: ui.StyleId,
+) {
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("lbl", label, lbl_st)
+        v.row("val_row", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Baseline }) { mut v =>
+            v.text("val", value, val_st)
+            v.text("unit", unit, unit_st)
+        }
+    }
+}
+
+priv fn dial_label_pos(deg: f32, r: f32) -> (f32, f32) {
+    let rad = (deg - 90.0) * std.f32.PI / 180.0
+    (192.0 + std.f32.cos(rad) * r, 136.0 + std.f32.sin(rad) * r)
+}
+
+/// Speedometer radial dial + trip summary card across all 5 GPS states.
+pub fn speed_trip<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: SpeedTripProps<Msg>,
+) {
+    let has_fix = props.state == GpsState.Driving || props.state == GpsState.Parked
+    let target_speed = if has_fix {
+        let clamped = if props.speed_kmh < 0.0 {
+            0.0
+        } else if props.speed_kmh > SPEED_MAX {
+            SPEED_MAX
+        } else {
+            props.speed_kmh
+        }
+        clamped
+    } else {
+        0.0
+    }
+
+    let speed_anim = v.spring("${key}_speed_kmh", target_speed, motion.SETTLE)
+    let speed_clamped = if speed_anim < 0.0 {
+        0.0
+    } else if speed_anim > SPEED_MAX {
+        SPEED_MAX
+    } else {
+        speed_anim
+    }
+    let speed_int = std.f32.round(speed_clamped).to_i32()
+    let frac = ui.clamp01(speed_clamped / SPEED_MAX)
+
+    let (readout_val, readout_sub, readout_sub_col) = match props.state {
+        GpsState.Driving => ("${speed_int}", "km/h", c_active())
+        GpsState.Parked => ("${speed_int}", "km/h", c_active())
+        GpsState.Acquiring => ("—", "Acquiring GPS", c_sky_blue())
+        GpsState.SignalLost => ("—", "Signal lost", c_danger())
+        GpsState.GpsOff => ("—", "GPS off", c_quiet())
+    }
+
+    let (dist_txt, time_txt, avg_txt, stats_opacity): (str, str, str, f32) = match props.state {
+        GpsState.Driving => (fmt_tenths(props.distance_km), "${props.time_min}", "${props.avg_kmh}", 1.0f32)
+        GpsState.Parked => ("0.0", "0", "—", 1.0f32)
+        GpsState.SignalLost => (fmt_tenths(props.distance_km), "${props.time_min}", "${props.avg_kmh}", 0.5f32)
+        GpsState.Acquiring => ("—", "—", "—", 1.0f32)
+        GpsState.GpsOff => ("—", "—", "—", 1.0f32)
+    }
+
+    let is_acquiring = props.state == GpsState.Acquiring
+
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border_w: 1.0
+        border: .Some(c_line_subtle())
+        radius: CARD_RADIUS
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 18.0 }
+    })
+    let speed_st = v.style(ui.Style {
+        color: .Some(if has_fix { c_ink() } else { c_quiet() })
+        font: font_sized(52.0, ui.FACE_SEMIBOLD, -0.03, true)
+        text_trim: ui.TextTrim.Cap
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(readout_sub_col)
+        font: font_sized(16.0, ui.FACE_MEDIUM, 0.0, false)
+        text_trim: ui.TextTrim.Cap
+    })
+    let scale_st = v.style(ui.Style {
+        color: .Some(c_muted())
+        font: font_sized(11.0, ui.FACE_MEDIUM, 0.0, true)
+        text_trim: ui.TextTrim.Cap
+    })
+    let div_st = v.style(ui.Style {
+        bg: .Some(c_line_subtle())
+    })
+    let stats_row_st = v.style(ui.Style {
+        opacity: stats_opacity
+    })
+    let stat_lbl_st = v.style(ui.Style {
+        color: .Some(c_muted())
+        font: font_sized(14.0, ui.FACE_MEDIUM, 0.0, false)
+        text_trim: ui.TextTrim.Cap
+    })
+    let stat_val_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: font_sized(20.0, ui.FACE_SEMIBOLD, -0.01, true)
+        text_trim: ui.TextTrim.Cap
+    })
+    let stat_unit_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: font_sized(14.0, ui.FACE_MEDIUM, 0.0, false)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    v.col(
+        key,
+        ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, style: card_st },
+    ) { mut v =>
+        if props.on_tap is .Some(tap_msg) {
+            v.on_click(tap_msg.clone())
+        }
+
+        // Top radial dial (384x196)
+        v.stack("dial_wrap", ui.Box { w: .Fill, h: .Fixed { pt: DIAL_H }, align: .Center, justify: .Start }) { mut v =>
+            v.canvas("dial", ui.Size.new(DIAL_W, DIAL_H)) { mut c, _ =>
+                let cx = 192.0f32
+                let cy = 136.0f32
+                let r_out = 92.0f32
+                let start_deg = -110.0f32
+                let span_deg = 220.0f32
+                let lit_ticks: i32 = std.f32.round(frac * DIAL_TICKS.to_f32()).to_i32()
+
+                let i: i32 = 0
+                while i <= DIAL_TICKS {
+                    let t = i.to_f32() / DIAL_TICKS.to_f32()
+                    let deg = start_deg + t * span_deg
+                    let rad = (deg - 90.0) * std.f32.PI / 180.0
+                    let ca = std.f32.cos(rad)
+                    let sa = std.f32.sin(rad)
+
+                    let tick_len = if (i % 4) == 0 {
+                        13.5
+                    } else if (i % 2) == 0 {
+                        10.0
+                    } else {
+                        7.0
+                    }
+                    let r_in = r_out - tick_len
+
+                    let (ink, width): (ui.Color, f32) = if has_fix {
+                        if i <= lit_ticks && speed_clamped > 0.5 {
+                            (c_tick_lit(), 4.1f32)
+                        } else if (i % 4) == 0 {
+                            (c_tick_unlit(), 2.6f32)
+                        } else {
+                            (c_tick_unlit(), 2.0f32)
+                        }
+                    } else if is_acquiring && i >= 15i32 && i <= 25i32 {
+                        (c_tick_acq(), 3.4f32)
+                    } else {
+                        (c_tick_nofix(), if (i % 4) == 0 { 2.4f32 } else { 1.8f32 })
+                    }
+
+                    let st = ui.canvas.StrokeStyle {
+                        width
+                        ink
+                        caps: ui.CAP_ROUND
+                    }
+                    c.line(
+                        ui.canvas.Pt.new(cx + ca * r_in, cy + sa * r_in),
+                        ui.canvas.Pt.new(cx + ca * r_out, cy + sa * r_out),
+                        st,
+                    )
+                    i += 1
+                }
+
+                // Bright white pointer needle when GPS has a valid fix.
+                if has_fix {
+                    let needle_deg = start_deg + frac * span_deg
+                    let nrad = (needle_deg - 90.0) * std.f32.PI / 180.0
+                    let nca = std.f32.cos(nrad)
+                    let nsa = std.f32.sin(nrad)
+                    let needle_st = ui.canvas.StrokeStyle {
+                        width: 3.6
+                        ink: c_ink()
+                        caps: ui.CAP_ROUND
+                    }
+                    c.line(
+                        ui.canvas.Pt.new(cx + nca * (r_out - 20.0), cy + nsa * (r_out - 20.0)),
+                        ui.canvas.Pt.new(cx + nca * (r_out + 4.0), cy + nsa * (r_out + 4.0)),
+                        needle_st,
+                    )
+                }
+            }
+
+            // Crisp scale numerals around the 220-deg arc (0, 40, 80, 120, 160, 200).
+            v.stack("scale", ui.Box { w: .Fixed { pt: DIAL_W }, h: .Fixed { pt: DIAL_H } }) { mut v =>
+                let labels: [str; 6] = ["0", "40", "80", "120", "160", "200"]
+                let j: i32 = 0
+                while j < 6i32 {
+                    let deg = -110.0 + (j.to_f32() / 5.0) * 220.0
+                    let (lx, ly) = dial_label_pos(deg, 112.0)
+                    v.row(
+                        "s_${j}",
+                        ui.Box {
+                            w: .Hug
+                            h: .Hug
+                            pad: ui.Insets { left: lx - 16.0, top: ly - 7.0, right: 0.0, bottom: 0.0 }
+                        },
+                    ) { mut v =>
+                        v.row(
+                            "lbl_box",
+                            ui.Box {
+                                w: .Fixed { pt: 32.0 }
+                                h: .Fixed { pt: 14.0 }
+                                align: .Center
+                                justify: .Center
+                            },
+                        ) { mut v =>
+                            v.text("t", labels[j.to_u64()], scale_st)
+                        }
+                    }
+                    j += 1
+                }
+            }
+
+            // Centered numeric speed or GPS status readout.
+            v.col(
+                "readout",
+                ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: .Center
+                    gap: 6.0
+                    pad: ui.Insets { left: 0.0, top: 82.0, right: 0.0, bottom: 0.0 }
+                },
+            ) { mut v =>
+                v.text("val", readout_val, speed_st)
+                v.text("sub", readout_sub, sub_st)
+            }
+        }
+
+        // Bottom trip stats row with subtle top divider.
+        v.col("trip", ui.Box { w: .Fill, h: .Hug, gap: 14.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            v.rect("div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
+            v.row(
+                "stats_row",
+                ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, style: stats_row_st },
+            ) { mut v =>
+                draw_trip_stat(mut v, "dist", "Distance", dist_txt, "km", stat_lbl_st, stat_val_st, stat_unit_st)
+                draw_trip_stat(mut v, "time", "Time", time_txt, "min", stat_lbl_st, stat_val_st, stat_unit_st)
+                draw_trip_stat(mut v, "avg", "Avg. speed", avg_txt, "km/h", stat_lbl_st, stat_val_st, stat_unit_st)
+            }
+        }
+    }
+}
