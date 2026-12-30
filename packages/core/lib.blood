@@ -1274,13 +1274,13 @@ pub fn dash_set_datetime(
     }
 }
 
-/// String slots: 0 = bt_device, 1 = track_title, 2 = track_artist, 3 = status_toast, 4 = call_caller, 5..8 = paired_phones[0..3], 9 = wifi_ssid, 10..13 = wifi_scan_ssids[0..3], 14 = wifi_details, 15 = newline-delimited saved Wi-Fi SSIDs (max 24, 1024 bytes), 16..19 = paired MACs, 20 = discovered BT devices "name\tmac\n" (max 16, 1024 bytes), 21 = local BT name, 22 = local BT PIN, 23 = preferred phone MAC, 24 = timezone ID, 25 = clock sync label, 26 = trip history "id\tdate\tdist_tenths\tmins\tavg\tmax\n" (max 15, 2048 bytes), 27 = parked "lat_e5\tlon_e5\tepoch_sec\ttime_label", 28 = dock/shade shortcut slots "0,1,2,3,4|0,1,2,3", 29 = local media title, 30 = local media artist, 31 = local media app.
+/// String slots: 0 = bt_device, 1 = track_title, 2 = track_artist, 3 = status_toast, 4 = call_caller, 5..8 = paired_phones[0..3], 9 = wifi_ssid, 10..13 = wifi_scan_ssids[0..3], 14 = wifi_details, 15 = newline-delimited saved Wi-Fi SSIDs (max 24, 1024 bytes), 16..19 = paired MACs, 20 = discovered BT devices "name\tmac\n" (max 16, 1024 bytes), 21 = local BT name, 22 = local BT PIN, 23 = preferred phone MAC, 24 = timezone ID, 25 = clock sync label, 26 = trip history "id\tdate\tdist_tenths\tmins\tavg\tmax\n" (max 15, 2048 bytes), 27 = parked "lat_e5\tlon_e5\tepoch_sec\ttime_label", 28 = dock/shade shortcut slots "0,1,2,3,4|0,1,2,3", 29 = local media title, 30 = local media artist, 31 = local media app, 32..36 = health strings, 37 = steering keymap slots "9,8,7,3,6,2,1,9,9", 38 = active audio source index, 39 = newline-delimited OBD-II DTC codes (max 1024 bytes).
 @export("dash_set_string")
 pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
     if len < 0 || (len > 0 && ptr == 0u64) { return 0 }
     provide { std.Unsafe } {
         match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-            let cap: u64 = if slot == 15 || slot == 20 { 1024u64 } else if slot == 26 { 2048u64 } else { 256u64 }
+            let cap: u64 = if slot == 15 || slot == 20 || slot == 39 { 1024u64 } else if slot == 26 { 2048u64 } else { 256u64 }
             let n = std.num.min<u64>(len.to_u64(), cap)
             let buf: Vec<u8> = Vec.with_capacity<u8>(n)
             if n > 0u64 {
@@ -1466,6 +1466,32 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
                     rt.model.health_wifi_ip = s
                     rt.scene.invalidate()
                 }
+            } else if slot == 37 {
+                apply_keymap_serialized(mut rt.model, s)
+                rt.scene.invalidate()
+            } else if slot == 38 {
+                let v: i32 = 0
+                let any = false
+                let i = 0u64
+                while i < s.len() {
+                    let b = s.byte(i)
+                    if b >= 48u8 && b <= 57u8 {
+                        v = v * 10 + (b - 48u8).to_i32()
+                        any = true
+                    }
+                    i += 1u64
+                }
+                if any {
+                    let src = clamp_audio_source(v)
+                    if rt.model.audio_source != src {
+                        rt.model.audio_source = src
+                        rt.scene.invalidate()
+                    }
+                }
+            } else if slot == 39 {
+                let parsed = parse_obd_dtc_list(s)
+                rt.model.obd_dtcs = move parsed
+                rt.scene.invalidate()
             }
             1
         }) {
@@ -1607,13 +1633,61 @@ priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
             || (m.settings_section == graphite.SettingsSection.SoundEq
                 && m.sound_tab == graphite.SoundTab.Volume)
             || (m.settings_section == graphite.SettingsSection.System
-                && (m.system_tab == SystemTab.DateTime
+                && (m.system_tab == SystemTab.General
+                    || m.system_tab == SystemTab.DateTime
                     || m.system_tab == SystemTab.Health))
             || (m.settings_section == graphite.SettingsSection.Connections
                 && (m.connections_sub == ConnectionsSubView.Wifi
                     || m.connections_sub == ConnectionsSubView.Overview
                     || m.connections_sub is .PhoneDetails))
         _ => false
+    }
+}
+
+@export("dash_on_hw_key")
+pub fn dash_on_hw_key(handle: u64, key_code: i32, key_type: i32, now_ms: i64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        hw_key_dispatch(mut rt.model, key_code, key_type, now_ms)
+        rt.scene.invalidate()
+        rt.model.pending_actions.len().to_i32()
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_obd")
+pub fn dash_set_obd(
+    handle: u64,
+    connected: i32,
+    battery_tenths: i32,
+    coolant_c: i32,
+    rpm: i32,
+    ecu_speed_kmh: i32,
+) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let conn = connected != 0
+        rt.model.host_obd_active = true
+        rt.model.obd_connected = conn
+        if conn {
+            rt.model.obd_battery_tenths = if battery_tenths < 0 { 0 } else { battery_tenths }
+            rt.model.obd_coolant_c = coolant_c
+            rt.model.obd_rpm = if rpm < 0 { 0 } else { rpm }
+            rt.model.obd_ecu_speed_kmh = if ecu_speed_kmh < 0 { 0 } else { ecu_speed_kmh }
+            obd_eval_alerts(mut rt.model)
+        } else {
+            rt.model.obd_battery_tenths = 0
+            rt.model.obd_coolant_c = OBD_TEMP_UNKNOWN
+            rt.model.obd_rpm = 0
+            rt.model.obd_ecu_speed_kmh = 0
+            rt.model.obd_overheat_active = false
+            rt.model.obd_low_battery_active = false
+        }
+        rt.scene.invalidate()
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
     }
 }
 
@@ -3758,6 +3832,10 @@ test "host SpeedTrip requests location when GPS off and cycles Trip/Compass with
     assert m.speed_card_mode == 1
     assert m.confirm_kind == ConfirmKind.None
     assert m.pending_actions.len() == 0u64
+
+    step_home(mut sc, m, mut sh, txt)
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: speed_id })
+    assert m.speed_card_mode == 2
 
     step_home(mut sc, m, mut sh, txt)
     dispatch_dash(mut sc, mut m, ui.Input.Activate { id: speed_id })

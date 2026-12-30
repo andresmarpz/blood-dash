@@ -354,19 +354,37 @@ pub fn app_package_valid(pkg: str) -> bool {
         return false
     }
     let i: u64 = 0u64
+    let segments: i32 = 0
+    let at_start = true
     while i < n {
         let b = pkg.byte(i)
-        let ok = (b >= 65u8 && b <= 90u8)
-            || (b >= 97u8 && b <= 122u8)
-            || (b >= 48u8 && b <= 57u8)
-            || b == 46u8
-            || b == 95u8
-        if !ok {
-            return false
+        if b == 46u8 {
+            if at_start {
+                return false
+            }
+            segments += 1
+            at_start = true
+            i += 1u64
+            continue
+        }
+        if at_start {
+            let alpha = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+            if !alpha {
+                return false
+            }
+            at_start = false
+        } else {
+            let ok = (b >= 65u8 && b <= 90u8)
+                || (b >= 97u8 && b <= 122u8)
+                || (b >= 48u8 && b <= 57u8)
+                || b == 95u8
+            if !ok {
+                return false
+            }
         }
         i += 1u64
     }
-    true
+    !at_start && segments >= 1
 }
 
 pub fn ci_contains(haystack: str, needle: str) -> bool {
@@ -955,15 +973,16 @@ priv fn app_detail_button<Msg: std.Clone>(
     if enabled {
         graphite.compact_button(mut v, key, label, tone, true, width, false, msg)
     } else {
-        let st = v.style(ui.Style {
-            bg: .Some(graphite.c_raised())
-            radius: 12.0
-            opacity: 0.38
-        })
         let txt = v.style(ui.Style {
             color: .Some(graphite.c_muted())
             font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
             text_trim: ui.TextTrim.Cap
+        })
+        let body_st = v.style(ui.Style {
+            bg: .Some(graphite.c_raised())
+            radius: 12.0
+            opacity: 0.38
+            pad: ui.Insets.xy(16.0, 0.0)
         })
         v.row(
             key,
@@ -981,7 +1000,7 @@ priv fn app_detail_button<Msg: std.Clone>(
                     h: .Fixed { pt: 56.0 }
                     align: .Center
                     justify: .Center
-                    style: st
+                    style: body_st
                 },
             ) { mut v =>
                 v.text("lbl", label, txt)

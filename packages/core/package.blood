@@ -48,6 +48,8 @@ Package {
             "dash_set_default_home",
             "dash_set_health",
             "dash_set_adb_wifi",
+            "dash_on_hw_key",
+            "dash_set_obd",
             "dash_touch",
             "dash_scroll",
             "dash_pop_action",

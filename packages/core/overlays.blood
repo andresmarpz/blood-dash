@@ -350,6 +350,7 @@ pub enum ConfirmKind {
     MotionLockOverride
     EjectUsb
     RestoreSettings
+    ClearObdDtcs
 }
 
 pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
@@ -365,6 +366,7 @@ pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
         ConfirmKind.MotionLockOverride => "Driving safety lock"
         ConfirmKind.EjectUsb => "Eject USB drive?"
         ConfirmKind.RestoreSettings => "Restore settings?"
+        ConfirmKind.ClearObdDtcs => "Clear OBD-II fault codes?"
     }
 }
 
@@ -381,6 +383,7 @@ pub fn confirm_body(kind: ConfirmKind) -> str {
         ConfirmKind.MotionLockOverride => "Controls that need attention are locked above 15 km/h. Unlock only when you are a passenger."
         ConfirmKind.EjectUsb => "USB storage will be unmounted. Close open files before removing the drive."
         ConfirmKind.RestoreSettings => "Settings from blood-dash-settings.json will replace current audio, display and system preferences."
+        ConfirmKind.ClearObdDtcs => "Stored emissions fault codes will be erased from the engine control unit. Only do this when parked."
     }
 }
 
@@ -397,12 +400,13 @@ pub fn confirm_button_label(kind: ConfirmKind) -> str {
         ConfirmKind.MotionLockOverride => "I'm a passenger (unlock)"
         ConfirmKind.EjectUsb => "Eject"
         ConfirmKind.RestoreSettings => "Restore"
+        ConfirmKind.ClearObdDtcs => "Clear codes"
     }
 }
 
 pub fn confirm_button_tone(kind: ConfirmKind) -> graphite.CompactTone {
     match kind {
-        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule | ConfirmKind.EjectUsb | ConfirmKind.RestoreSettings => graphite.CompactTone.Danger
+        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule | ConfirmKind.EjectUsb | ConfirmKind.RestoreSettings | ConfirmKind.ClearObdDtcs => graphite.CompactTone.Danger
         ConfirmKind.MotionLockOverride => graphite.CompactTone.Primary
         _ => graphite.CompactTone.Primary
     }
@@ -1267,6 +1271,17 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
         font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
         text_trim: ui.TextTrim.Cap
     })
+    let clear_all_st = v.style(ui.Style {
+        bg: .Some(graphite.c_raised())
+        pressed_bg: .Some(graphite.c_raised_pressed())
+        radius: 9.0
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let clear_all_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
     let access_st = v.style(ui.Style {
         bg: .Some(graphite.c_active_tint())
         pressed_bg: .Some(graphite.c_active_tint_pressed())
@@ -1281,8 +1296,8 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     })
 
     let notif_sec = v.open_col("notifications", ui.Box { w: .Fill, h: .Hug, gap: 8.0 })
-    let hdr_row = v.open_row("notif_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .SpaceBetween })
-    let hdr_left = v.open_row("notif_hdr_left", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center })
+    let hdr_row = v.open_row("notif_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, justify: .SpaceBetween })
+    let hdr_left = v.open_row("notif_hdr_left", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center })
     v.text("notif_title", "Notifications", notif_hdr_st)
     if notif_count > 0u64 {
         v.text("count", notif_badge_label(notif_count), notif_count_st)
@@ -1291,16 +1306,19 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     if notif_count > 0u64 {
         match cb.on_clear_notifs.clone() {
             .Some(clear_msg) => {
-                graphite.compact_button(
-                    mut v,
+                let clear_btn = v.open_row(
                     "clear_all",
-                    "Clear all",
-                    graphite.CompactTone.Normal,
-                    false,
-                    0.0,
-                    false,
-                    clear_msg,
+                    ui.Box {
+                        w: .Hug
+                        h: .Fixed { pt: 28.0 }
+                        align: .Center
+                        justify: .Center
+                        style: clear_all_st
+                    },
                 )
+                v.on_click(clear_msg)
+                v.text("lbl", "Clear all", clear_all_txt_st)
+                v.end(move clear_btn)
             }
             .None => {}
         }
@@ -1352,23 +1370,25 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
             }
             v.text("meta", meta_line, notif_meta_st)
             v.end(move body)
-            match cb.on_dismiss_notif[ni].clone() {
-                .Some(dismiss_msg) => {
-                    let dismiss_btn = v.open_row(
-                        "dismiss",
-                        ui.Box {
-                            w: .Fixed { pt: 30.0 }
-                            h: .Fixed { pt: 30.0 }
-                            align: .Center
-                            justify: .Center
-                            style: notif_dismiss_st
-                        },
-                    )
-                    v.on_click(dismiss_msg)
-                    v.text("x", "×", notif_dismiss_txt_st)
-                    v.end(move dismiss_btn)
+            if item.clearable {
+                match cb.on_dismiss_notif[ni].clone() {
+                    .Some(dismiss_msg) => {
+                        let dismiss_btn = v.open_row(
+                            "dismiss",
+                            ui.Box {
+                                w: .Fixed { pt: 30.0 }
+                                h: .Fixed { pt: 30.0 }
+                                align: .Center
+                                justify: .Center
+                                style: notif_dismiss_st
+                            },
+                        )
+                        v.on_click(dismiss_msg)
+                        v.text("x", "×", notif_dismiss_txt_st)
+                        v.end(move dismiss_btn)
+                    }
+                    .None => {}
                 }
-                .None => {}
             }
             v.end(move row)
             ni += 1u64
@@ -1588,6 +1608,35 @@ pub fn night_panel_overlay<Msg: std.Clone>(
     on_close: Msg,
     on_play_pause: Msg,
 ) {
+    night_panel_overlay_with_source(
+        mut v,
+        key,
+        open,
+        clock,
+        speed_value,
+        speed_unit,
+        "",
+        track_title,
+        is_playing,
+        on_close,
+        on_play_pause,
+    )
+}
+
+/// Night Panel variant with a small source micro-indicator (for example "OBD" speed fallback).
+pub fn night_panel_overlay_with_source<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    clock: str,
+    speed_value: str,
+    speed_unit: str,
+    speed_source: str,
+    track_title: str,
+    is_playing: bool,
+    on_close: Msg,
+    on_play_pause: Msg,
+) {
     if !open {
         return
     }
@@ -1609,6 +1658,11 @@ pub fn night_panel_overlay<Msg: std.Clone>(
     let unit_st = v.style(ui.Style {
         color: .Some(ui.Color.srgb(0x7Eu8, 0x6Fu8, 0x58u8, 1.0))
         font: ui.Font.sized(20.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let source_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(0xB0u8, 0x92u8, 0x66u8, 1.0))
+        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
         text_trim: ui.TextTrim.Cap
     })
     let track_st = v.style(ui.Style {
@@ -1656,6 +1710,9 @@ pub fn night_panel_overlay<Msg: std.Clone>(
     let center = v.open_col("center", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 0.0 })
     v.text("speed", speed_value, speed_st)
     v.text("unit", speed_unit, unit_st)
+    if speed_source.len() > 0u64 {
+        v.text("source", speed_source, source_st)
+    }
     v.end(move center)
 
     let bottom = v.open_col("bottom", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 })

@@ -1,0 +1,373 @@
+/// OBD-II telemetry formatting, offline DTC decoder and safety alerts.
+namespace core
+
+pub const OBD_TEMP_UNKNOWN: i32 = -100
+pub const OBD_OVERHEAT_ON_C: i32 = 102
+pub const OBD_OVERHEAT_OFF_C: i32 = 96
+pub const OBD_LOW_BATT_ENGINE_TENTHS: i32 = 118
+pub const OBD_LOW_BATT_REST_TENTHS: i32 = 115
+pub const OBD_LOW_BATT_HYSTERESIS_TENTHS: i32 = 3
+
+pub fn obd_coolant_valid(coolant_c: i32) -> bool {
+    coolant_c >= -40 && coolant_c <= 215
+}
+
+pub fn obd_format_temp(coolant_c: i32, fahrenheit: bool) -> str {
+    if !obd_coolant_valid(coolant_c) {
+        return "—"
+    }
+    if fahrenheit {
+        let f = std.f32.round(coolant_c.to_f32() * 9.0 / 5.0 + 32.0).to_i32()
+        "${f}°F"
+    } else {
+        "${coolant_c}°C"
+    }
+}
+
+fn obd_abs_i32(v: i32) -> i32 {
+    if v < 0 { -v } else { v }
+}
+
+pub fn obd_format_battery(tenths: i32) -> str {
+    if tenths <= 0 {
+        return "—"
+    }
+    let v = obd_abs_i32(tenths)
+    "${v / 10}.${v % 10} V"
+}
+
+pub fn obd_format_rpm(rpm: i32) -> str {
+    if rpm <= 0 {
+        return "0 RPM"
+    }
+    "${rpm} RPM"
+}
+
+pub fn obd_engine_running(s: DashModel) -> bool {
+    s.obd_rpm > 0 || s.obd_ecu_speed_kmh > 0
+}
+
+pub fn obd_low_battery_threshold_tenths(s: DashModel) -> i32 {
+    if obd_engine_running(s) {
+        OBD_LOW_BATT_ENGINE_TENTHS
+    } else {
+        OBD_LOW_BATT_REST_TENTHS
+    }
+}
+
+/// Offline lookup table of common P0xxx powertrain trouble codes.
+pub fn obd_dtc_description(code: str) -> str {
+    if code == "P0100" { return "Mass air flow circuit malfunction" }
+    if code == "P0101" { return "Mass air flow range/performance" }
+    if code == "P0102" { return "Mass air flow circuit low input" }
+    if code == "P0103" { return "Mass air flow circuit high input" }
+    if code == "P0110" { return "Intake air temperature circuit malfunction" }
+    if code == "P0111" { return "Intake air temperature range/performance" }
+    if code == "P0112" { return "Intake air temperature circuit low input" }
+    if code == "P0113" { return "Intake air temperature circuit high input" }
+    if code == "P0115" { return "Engine coolant temperature circuit malfunction" }
+    if code == "P0116" { return "Engine coolant temperature range/performance" }
+    if code == "P0117" { return "Engine coolant temperature circuit low input" }
+    if code == "P0118" { return "Engine coolant temperature circuit high input" }
+    if code == "P0120" { return "Throttle position sensor circuit malfunction" }
+    if code == "P0121" { return "Throttle position sensor range/performance" }
+    if code == "P0122" { return "Throttle position sensor low input" }
+    if code == "P0123" { return "Throttle position sensor high input" }
+    if code == "P0125" { return "Insufficient coolant temperature for closed loop" }
+    if code == "P0126" { return "Insufficient coolant temperature for stable operation" }
+    if code == "P0128" { return "Coolant thermostat below regulating temperature" }
+    if code == "P0130" { return "O2 sensor circuit malfunction (Bank 1 Sensor 1)" }
+    if code == "P0131" { return "O2 sensor circuit low voltage (Bank 1 Sensor 1)" }
+    if code == "P0132" { return "O2 sensor circuit high voltage (Bank 1 Sensor 1)" }
+    if code == "P0133" { return "O2 sensor circuit slow response (Bank 1 Sensor 1)" }
+    if code == "P0134" { return "O2 sensor circuit no activity (Bank 1 Sensor 1)" }
+    if code == "P0135" { return "O2 sensor heater circuit malfunction (Bank 1 Sensor 1)" }
+    if code == "P0136" { return "O2 sensor circuit malfunction (Bank 1 Sensor 2)" }
+    if code == "P0137" { return "O2 sensor circuit low voltage (Bank 1 Sensor 2)" }
+    if code == "P0138" { return "O2 sensor circuit high voltage (Bank 1 Sensor 2)" }
+    if code == "P0140" { return "O2 sensor circuit no activity (Bank 1 Sensor 2)" }
+    if code == "P0141" { return "O2 sensor heater circuit malfunction (Bank 1 Sensor 2)" }
+    if code == "P0170" { return "Fuel trim malfunction (Bank 1)" }
+    if code == "P0171" { return "System too lean (Bank 1)" }
+    if code == "P0172" { return "System too rich (Bank 1)" }
+    if code == "P0174" { return "System too lean (Bank 2)" }
+    if code == "P0175" { return "System too rich (Bank 2)" }
+    if code == "P0200" { return "Injector circuit malfunction" }
+    if code == "P0201" { return "Injector circuit malfunction - cylinder 1" }
+    if code == "P0202" { return "Injector circuit malfunction - cylinder 2" }
+    if code == "P0203" { return "Injector circuit malfunction - cylinder 3" }
+    if code == "P0204" { return "Injector circuit malfunction - cylinder 4" }
+    if code == "P0217" { return "Engine over temperature condition" }
+    if code == "P0218" { return "Transmission fluid over temperature" }
+    if code == "P0300" { return "Random / multiple cylinder misfire detected" }
+    if code == "P0301" { return "Cylinder 1 misfire detected" }
+    if code == "P0302" { return "Cylinder 2 misfire detected" }
+    if code == "P0303" { return "Cylinder 3 misfire detected" }
+    if code == "P0304" { return "Cylinder 4 misfire detected" }
+    if code == "P0305" { return "Cylinder 5 misfire detected" }
+    if code == "P0306" { return "Cylinder 6 misfire detected" }
+    if code == "P0320" { return "Ignition/distributor engine speed input circuit" }
+    if code == "P0325" { return "Knock sensor circuit malfunction (Bank 1)" }
+    if code == "P0335" { return "Crankshaft position sensor circuit malfunction" }
+    if code == "P0340" { return "Camshaft position sensor circuit malfunction" }
+    if code == "P0341" { return "Camshaft position sensor range/performance" }
+    if code == "P0400" { return "Exhaust gas recirculation flow malfunction" }
+    if code == "P0401" { return "Exhaust gas recirculation flow insufficient" }
+    if code == "P0402" { return "Exhaust gas recirculation flow excessive" }
+    if code == "P0403" { return "Exhaust gas recirculation circuit malfunction" }
+    if code == "P0410" { return "Secondary air injection system malfunction" }
+    if code == "P0411" { return "Secondary air injection incorrect flow" }
+    if code == "P0420" { return "Catalyst system efficiency below threshold (Bank 1)" }
+    if code == "P0421" { return "Warm up catalyst efficiency below threshold (Bank 1)" }
+    if code == "P0430" { return "Catalyst system efficiency below threshold (Bank 2)" }
+    if code == "P0440" { return "Evaporative emission system malfunction" }
+    if code == "P0441" { return "Evaporative emission system incorrect purge flow" }
+    if code == "P0442" { return "Evaporative emission system small leak detected" }
+    if code == "P0443" { return "Evaporative emission purge control valve circuit" }
+    if code == "P0446" { return "Evaporative emission vent control circuit" }
+    if code == "P0450" { return "Evaporative emission pressure sensor malfunction" }
+    if code == "P0451" { return "Evaporative emission pressure sensor range/performance" }
+    if code == "P0455" { return "Evaporative emission system large leak detected" }
+    if code == "P0500" { return "Vehicle speed sensor malfunction" }
+    if code == "P0501" { return "Vehicle speed sensor range/performance" }
+    if code == "P0502" { return "Vehicle speed sensor low input" }
+    if code == "P0503" { return "Vehicle speed sensor intermittent/erratic" }
+    if code == "P0505" { return "Idle air control system malfunction" }
+    if code == "P0506" { return "Idle air control system RPM lower than expected" }
+    if code == "P0507" { return "Idle air control system RPM higher than expected" }
+    if code == "P0560" { return "System voltage malfunction" }
+    if code == "P0561" { return "System voltage unstable" }
+    if code == "P0562" { return "System voltage low" }
+    if code == "P0563" { return "System voltage high" }
+    if code == "P0580" { return "Cruise control multi-function input circuit low" }
+    if code == "P0600" { return "Serial communication link malfunction" }
+    if code == "P0601" { return "Internal control module memory checksum error" }
+    if code == "P0602" { return "Control module programming error" }
+    if code == "P0603" { return "Internal control module KAM error" }
+    if code == "P0604" { return "Internal control module RAM error" }
+    if code == "P0605" { return "Internal control module ROM error" }
+    if code == "P0606" { return "PCM processor fault" }
+    if code == "P0700" { return "Transmission control system malfunction" }
+    if code == "P0701" { return "Transmission control system range/performance" }
+    if code == "P0705" { return "Transmission range sensor circuit malfunction" }
+    if code == "P0710" { return "Transmission fluid temperature sensor circuit" }
+    if code == "P0715" { return "Input/turbine speed sensor circuit" }
+    if code == "P0720" { return "Output speed sensor circuit" }
+    if code == "P0725" { return "Engine speed input circuit" }
+    if code == "P0730" { return "Incorrect gear ratio" }
+    if code == "P0740" { return "Torque converter clutch circuit malfunction" }
+    if code == "P0750" { return "Shift solenoid A malfunction" }
+    if code == "P0751" { return "Shift solenoid A performance" }
+    if code == "P0752" { return "Shift solenoid A stuck on" }
+    if code == "P0753" { return "Shift solenoid A electrical" }
+    if code == "P0755" { return "Shift solenoid B malfunction" }
+    if code == "P0756" { return "Shift solenoid B performance" }
+    if code == "P0757" { return "Shift solenoid B stuck on" }
+    if code == "P0758" { return "Shift solenoid B electrical" }
+    if code == "P0810" { return "Clutch position control error" }
+    if code == "P0815" { return "Upshift switch circuit" }
+    if code == "P0830" { return "Clutch pedal switch circuit" }
+    if code == "P0840" { return "Transmission fluid pressure sensor A circuit" }
+    if code == "P0850" { return "Park/neutral position switch circuit" }
+    if code == "P0860" { return "Transmission fluid pressure sensor circuit" }
+    ""
+}
+
+pub fn obd_decode_dtc(code: str) -> str {
+    let desc = obd_dtc_description(code)
+    if desc.len() > 0u64 {
+        desc
+    } else {
+        "Powertrain fault ${code}"
+    }
+}
+
+pub fn parse_obd_dtc_list(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(16u64)
+    let total = text.len()
+    if total == 0u64 {
+        return move out
+    }
+    let start: u64 = 0u64
+    let i = 0u64
+    while i <= total {
+        let at_end = i == total
+        if at_end || text.byte(i) == 10u8 {
+            let s0 = start
+            let e0 = i
+            while s0 < e0 && (text.byte(s0) == 13u8 || text.byte(s0) == 32u8) {
+                s0 += 1u64
+            }
+            while e0 > s0 && (text.byte(e0 - 1u64) == 13u8 || text.byte(e0 - 1u64) == 32u8) {
+                e0 -= 1u64
+            }
+            if e0 > s0 && out.len() < 32u64 {
+                out.push(text[s0..e0].clone())
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    move out
+}
+
+pub fn obd_decode_dtc_list(s: DashModel) -> str {
+    let n = s.obd_dtcs.len()
+    if n == 0u64 {
+        return ""
+    }
+    let out = ""
+    let i = 0u64
+    while i < n {
+        let code = s.obd_dtcs[i].clone()
+        let line = "${code} — ${obd_decode_dtc(code)}"
+        if i == 0u64 {
+            out = line
+        } else {
+            out = "${out}\n${line}"
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn obd_eval_alerts(mut s: DashModel) {
+    if !s.obd_connected {
+        s.obd_overheat_active = false
+        s.obd_low_battery_active = false
+        return
+    }
+    if obd_coolant_valid(s.obd_coolant_c) {
+        if !s.obd_overheat_active && s.obd_coolant_c > OBD_OVERHEAT_ON_C {
+            s.obd_overheat_active = true
+            let temp_text = obd_format_temp(s.obd_coolant_c, s.temp_fahrenheit)
+            let title = "Engine coolant hot (${temp_text}) — pull over safely"
+            push_event_toast(
+                mut s,
+                ToastKind.Error,
+                title,
+                "Stop safely and let the engine cool",
+                "",
+                ToastAction.None,
+                10.0,
+            )
+        } else if s.obd_overheat_active && s.obd_coolant_c <= OBD_OVERHEAT_OFF_C {
+            s.obd_overheat_active = false
+        }
+    }
+    if s.obd_battery_tenths > 0 {
+        let threshold = obd_low_battery_threshold_tenths(s)
+        let release = threshold + OBD_LOW_BATT_HYSTERESIS_TENTHS
+        if !s.obd_low_battery_active && s.obd_battery_tenths < threshold {
+            s.obd_low_battery_active = true
+            let title = "Low 12V battery (${obd_format_battery(s.obd_battery_tenths)})"
+            push_event_toast(
+                mut s,
+                ToastKind.Warning,
+                title,
+                "Check battery or alternator",
+                "",
+                ToastAction.None,
+                8.0,
+            )
+        } else if s.obd_low_battery_active && s.obd_battery_tenths >= release {
+            s.obd_low_battery_active = false
+        }
+    }
+}
+
+/// True when GPS lacks a fix but OBD ECU speed can stand in (e.g. inside a tunnel).
+pub fn model_obd_speed_fallback(s: DashModel) -> bool {
+    s.obd_connected
+        && (s.gps_state == graphite.GpsState.Acquiring || s.gps_state == graphite.GpsState.SignalLost)
+}
+
+pub fn model_display_speed_kmh(s: DashModel) -> f32 {
+    if model_obd_speed_fallback(s) {
+        s.obd_ecu_speed_kmh.to_f32()
+    } else {
+        s.speed_kmh
+    }
+}
+
+/// Highest trustworthy vehicle speed for safety guards (GPS speed plus live OBD ECU speed).
+pub fn model_safety_speed_kmh(s: DashModel) -> f32 {
+    let display = model_display_speed_kmh(s)
+    let obd = if s.obd_connected && s.obd_ecu_speed_kmh > 0 {
+        s.obd_ecu_speed_kmh.to_f32()
+    } else {
+        0.0
+    }
+    if obd > display { obd } else { display }
+}
+
+pub fn model_obd_state_label(s: DashModel) -> str {
+    if s.obd_connected { "Connected" } else { "Offline" }
+}
+
+pub fn model_obd_battery_text(s: DashModel) -> str {
+    if !s.obd_connected { return "—" }
+    obd_format_battery(s.obd_battery_tenths)
+}
+
+pub fn model_obd_coolant_text(s: DashModel) -> str {
+    if !s.obd_connected { return "—" }
+    obd_format_temp(s.obd_coolant_c, s.temp_fahrenheit)
+}
+
+pub fn model_obd_rpm_text(s: DashModel) -> str {
+    if !s.obd_connected { return "—" }
+    obd_format_rpm(s.obd_rpm)
+}
+
+pub fn model_obd_rpm_short(s: DashModel) -> str {
+    if !s.obd_connected { return "—" }
+    "${s.obd_rpm}"
+}
+
+pub fn model_obd_ecu_speed_text(s: DashModel) -> str {
+    if !s.obd_connected { return "—" }
+    let v = std.f32.round(speed_display(s.obd_ecu_speed_kmh.to_f32(), s.unit_imperial)).to_i32()
+    "${v} ${speed_unit_label(s.unit_imperial)}"
+}
+
+pub fn model_obd_dtcs_text(s: DashModel) -> str {
+    if !s.obd_connected {
+        return "OBD offline"
+    }
+    if s.obd_dtcs.len() == 0u64 {
+        return "No fault codes"
+    }
+    obd_decode_dtc_list(s)
+}
+
+pub fn model_obd_dtcs_short(s: DashModel) -> str {
+    if !s.obd_connected {
+        return "—"
+    }
+    if s.obd_dtcs.len() == 0u64 {
+        return "None"
+    }
+    "${s.obd_dtcs.len()}"
+}
+
+/// Motion lock or moving vehicle blocks clearing DTCs.
+pub fn is_obd_clear_blocked(s: DashModel) -> bool {
+    s.gps_state == graphite.GpsState.Driving
+        || model_safety_speed_kmh(s) > 1.0
+        || is_motion_locked(s)
+}
+
+pub fn speed_card_mode_label(mode: i32) -> str {
+    if mode == 1 {
+        "Compass"
+    } else if mode == 2 {
+        "OBD"
+    } else {
+        "Trip"
+    }
+}
+
+pub fn next_speed_card_mode(mode: i32) -> i32 {
+    if mode == 0 { 1 } else if mode == 1 { 2 } else { 0 }
+}

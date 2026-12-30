@@ -447,8 +447,16 @@ test "Notification Center UI renders in Quick Shade, badge on topbar, and dispat
     let notif1 = notifs_id.child("notif_1")
     assert shell_test_rect(sc, notif0).w > 0.0
     assert shell_test_rect(sc, notif1).w > 0.0
-    let clear_id = notifs_id.child("notif_hdr").child("clear_all")
-    assert shell_test_rect(sc, clear_id).w > 0.0
+    let hdr_id = notifs_id.child("notif_hdr")
+    let clear_id = hdr_id.child("clear_all")
+    let hdr_r = shell_test_rect(sc, hdr_id)
+    let clear_r = shell_test_rect(sc, clear_id)
+    assert clear_r.w > 0.0
+    assert clear_r.h <= 30.0
+    assert clear_r.y >= hdr_r.y - 0.5
+    assert clear_r.y + clear_r.h <= hdr_r.y + hdr_r.h + 0.5
+    let notif0_r = shell_test_rect(sc, notif0)
+    assert hdr_r.y + hdr_r.h <= notif0_r.y + 0.5
     let dismiss0 = notif0.child("dismiss")
     assert shell_test_rect(sc, dismiss0).w > 0.0
 
@@ -480,6 +488,16 @@ test "Notification Center UI renders in Quick Shade, badge on topbar, and dispat
     assert !m2.quick_shade_open
     assert m2.pending_actions.len() == 1u64
     assert m2.pending_actions[0u64] == ACTION_OPEN_NOTIF_ACCESS
+
+    // Non-clearable notifications omit the x dismiss button.
+    let sc3 = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc3.close()
+    let m3 = DashModel.new()
+    m3.quick_shade_open = true
+    m3.notifs[0u64].clearable = false
+    shell_test_step(mut sc3, m3, mut sh, txt)
+    let notif_ui = ui.key("home_stack").child("quick_shade").child("band").child("card").child("notifications")
+    assert sc3.rect_of(notif_ui.child("notif_0").child("dismiss")) is .None
 }
 
 test "MediaSession arbitration routes HomePlayer controls and swipes to local media" {

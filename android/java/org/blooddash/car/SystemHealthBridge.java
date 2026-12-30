@@ -54,7 +54,6 @@ public class SystemHealthBridge {
     private static final String ADB_PROP = "service.adb.tcp.port";
     private static final String ADB_PORT = "5555";
     private static final long ZRAM_MIN_SWAP_KB = 128L * 1024L;
-    private static final long ZRAM_BYTES = 536870912L;
 
     private static final String[] SETTING_KEYS = {
             "eq_preset",
@@ -116,7 +115,7 @@ public class SystemHealthBridge {
     };
 
     private static final Pattern SENSITIVE_LOG = Pattern.compile(
-            "(?i)(password|passwd|passcode|preshared|\\bpwd\\b|\\bpin\\b|\\btoken\\b|secret|authorization|credential|wpa)");
+            "(?i)(password|passwd|passcode|preshared|\\bpwd\\b|\\bpin\\b|\\bpsk\\b|\\btoken\\b|secret|authorization|credential|wpa)");
 
     public interface Listener {
         void onTelemetry(
@@ -132,7 +131,7 @@ public class SystemHealthBridge {
 
         void onStatusMessage(String message);
 
-        void onSettingsRestored(int[] values, String shortcuts, String timezoneOverride);
+        void onSettingsRestored(int[] values, String shortcuts, String timezoneOverride, String keymap);
     }
 
     private static final class Telemetry {
@@ -157,11 +156,13 @@ public class SystemHealthBridge {
         final int[] values;
         final String shortcuts;
         final String timezoneOverride;
+        final String keymap;
 
-        ParsedBackup(int[] values, String shortcuts, String timezoneOverride) {
+        ParsedBackup(int[] values, String shortcuts, String timezoneOverride, String keymap) {
             this.values = values;
             this.shortcuts = shortcuts;
             this.timezoneOverride = timezoneOverride;
+            this.keymap = keymap;
         }
     }
 
@@ -768,6 +769,7 @@ public class SystemHealthBridge {
                         }
                     }
                     root.put("shortcuts", hc.getShortcutsSerialized());
+                    root.put("keymap", hc.getKeymapSerialized());
                     root.put("timezone_override", hc.getTimezoneOverride());
                     SaveResult result = writeExportFile(BACKUP_FILENAME, root.toString(2));
                     if (result == null) {
@@ -812,7 +814,7 @@ public class SystemHealthBridge {
                     public void run() {
                         Listener l = listener;
                         if (l == null) return;
-                        l.onSettingsRestored(parsed.values.clone(), parsed.shortcuts, parsed.timezoneOverride);
+                        l.onSettingsRestored(parsed.values.clone(), parsed.shortcuts, parsed.timezoneOverride, parsed.keymap);
                         l.onStatusMessage("Settings restored");
                     }
                 });
@@ -849,6 +851,7 @@ public class SystemHealthBridge {
                     sb.append(SETTING_KEYS[i]).append(": ").append(vals[i]).append('\n');
                 }
                 sb.append("shortcuts: ").append(hc.getShortcutsSerialized()).append('\n');
+                sb.append("keymap: ").append(hc.getKeymapSerialized()).append('\n');
                 String tzOverride = hc.getTimezoneOverride();
                 if (tzOverride != null && tzOverride.length() > 0) {
                     sb.append("timezone_override: ").append(tzOverride).append('\n');
@@ -917,7 +920,12 @@ public class SystemHealthBridge {
                 }
             }
         }
-        String raw = new String(bos.toByteArray());
+        String raw;
+        try {
+            raw = new String(bos.toByteArray(), "UTF-8");
+        } catch (java.io.UnsupportedEncodingException e) {
+            raw = new String(bos.toByteArray());
+        }
         StringBuilder out = new StringBuilder();
         String[] lines = raw.split("\r?\n");
         for (String line : lines) {
@@ -1078,7 +1086,14 @@ public class SystemHealthBridge {
             if (!(tzObj instanceof String)) return null;
             String tzOverride = (String) tzObj;
             if (tzOverride.length() > 0 && !isValidTimeZoneId(tzOverride)) return null;
-            return new ParsedBackup(vals, shortcuts, tzOverride);
+            String keymap = null;
+            if (root.has("keymap")) {
+                Object km = root.opt("keymap");
+                if (!(km instanceof String)) return null;
+                keymap = (String) km;
+                if (!isValidKeymap(keymap)) return null;
+            }
+            return new ParsedBackup(vals, shortcuts, tzOverride, keymap);
         } catch (JSONException e) {
             return null;
         } catch (Throwable t) {
@@ -1127,6 +1142,21 @@ public class SystemHealthBridge {
         if (!tzId.matches("^[A-Za-z0-9_+/-]+$")) return false;
         TimeZone tz = TimeZone.getTimeZone(tzId);
         return tz != null && tzId.equals(tz.getID());
+    }
+
+    private static boolean isValidKeymap(String raw) {
+        if (raw == null) return false;
+        String[] tokens = raw.split(",", -1);
+        if (tokens.length != 9) return false;
+        for (String s : tokens) {
+            try {
+                int v = Integer.parseInt(s.trim());
+                if (v < 0 || v > 11) return false;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isValidShortcuts(String raw) {

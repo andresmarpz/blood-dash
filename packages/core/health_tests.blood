@@ -413,3 +413,48 @@ test "auto_zram_enabled persists 1-for-1 in slot 42 and live health string slots
     }) { .Some(v) => v, .None => false }
     assert info_ok
 }
+
+test "thermal guard re-caps day brightness drags and sustained heat ticks" {
+    let m = DashModel.new()
+    m.day_brightness = 100
+    m.night_brightness = 100
+    m.brightness = 100
+    m.health_cpu_temp_c = 85
+    m.thermal_throttle_active = true
+    assert update_thermal_guard(mut m)
+    assert m.brightness == 60
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == 2060
+
+    m.pending_actions = []
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.SetDayBrightness { pct: 95 }, mut cmds)
+    assert m.day_brightness == 95
+    assert m.brightness == 60
+    assert m.pending_actions.len() == 2u64
+    assert m.pending_actions[0u64] == 5095
+    assert m.pending_actions[1u64] == 2060
+
+    m.brightness = 90
+    m.pending_actions = []
+    assert update_thermal_guard(mut m)
+    assert m.brightness == 60
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == 2060
+}
+
+test "EQ preset selection emits band actions for Android AudioEffect fallback" {
+    let m = DashModel.new()
+    let cmds = ui.Cmds.new<DashMsg>()
+    m.pending_actions = []
+    on(mut m, DashMsg.SelectEqPreset { idx: 5 }, mut cmds)
+    assert m.eq_preset_idx == 5
+    assert m.eq_bass == 4
+    assert m.eq_mid == -3
+    assert m.eq_treble == 4
+    assert m.pending_actions.len() == 4u64
+    assert m.pending_actions[0u64] == 3405
+    assert m.pending_actions[1u64] == 3016
+    assert m.pending_actions[2u64] == 3109
+    assert m.pending_actions[3u64] == 3216
+}

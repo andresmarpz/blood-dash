@@ -9,6 +9,7 @@ import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.HashMap;
@@ -212,6 +213,15 @@ public class MediaSessionBridge {
             if (chosenState != null) {
                 nextPlaying = chosenState.getState() == PlaybackState.STATE_PLAYING;
                 long posMs = chosenState.getPosition();
+                if (nextPlaying) {
+                    float speed = chosenState.getPlaybackSpeed();
+                    if (!(speed > 0f)) speed = 1f;
+                    long updatedAt = chosenState.getLastPositionUpdateTime();
+                    long now = SystemClock.elapsedRealtime();
+                    if (updatedAt > 0L && now > updatedAt) {
+                        posMs += (long) ((now - updatedAt) * speed);
+                    }
+                }
                 if (posMs > 0L) nextElapsed = (int) (posMs / 1000L);
             }
             if (chosenMeta != null) {

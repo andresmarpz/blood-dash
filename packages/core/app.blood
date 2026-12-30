@@ -132,6 +132,14 @@ pub const ACTION_RESTORE_SETTINGS: i32 = 7712
 pub const ACTION_ADB_WIFI_TOGGLE: i32 = 7720
 pub const ACTION_APPLY_ZRAM: i32 = 7730
 pub const ACTION_AUTO_ZRAM_BASE: i32 = 7731
+pub const ACTION_CAMERA_PEEK_TOGGLE: i32 = 7790
+pub const ACTION_OBD_CONNECT: i32 = 7791
+pub const ACTION_OBD_DISCONNECT: i32 = 7792
+pub const ACTION_OBD_READ_DTCS: i32 = 7793
+pub const ACTION_OBD_CLEAR_DTCS: i32 = 7794
+pub const ACTION_VOICE_DIAL: i32 = 7795
+pub const ACTION_SET_AUDIO_SOURCE_BASE: i32 = 7800
+pub const CMD_SET_KEYMAP: i32 = 5701
 pub const VOLUME_HUD_DURATION_NS: u64 = 2_400_000_000u64
 
 @derive(Copy, Eq)
@@ -210,6 +218,13 @@ pub enum DashMsg {
     ToggleBtAutoResume
     SetSpeedAlert { kmh: i32 }
     ToggleMotionLock
+    CameraPeek
+    SetAudioSource { idx: i32 }
+    CycleKeyBinding { idx: i32 }
+    ResetKeyBindings
+    ObdConnect
+    ObdDisconnect
+    ObdReadDtcs
 
     // Trips & parked modal
     OpenTrips
@@ -460,6 +475,27 @@ pub struct DashModel {
     pub speed_alert_kmh: i32 = 0
     pub motion_lock_enabled: bool = true
     pub passenger_override: bool = false
+    pub camera_peek_on: bool = false
+
+    // Steering-wheel & panel key mapper
+    pub keymap_slots: [i32; 9] = [9, 8, 7, 3, 6, 2, 1, 9, 9]
+    pub has_last_hw_key: bool = false
+    pub last_hw_key_code: i32 = 0
+    pub last_hw_key_type: i32 = 0
+    pub hw_last_short_code: i32 = 0
+    pub hw_last_short_ms: i64 = -100000i64
+    pub audio_source: i32 = 0
+
+    // OBD-II vehicle adapter
+    pub host_obd_active: bool = false
+    pub obd_connected: bool = false
+    pub obd_battery_tenths: i32 = 0
+    pub obd_coolant_c: i32 = -100
+    pub obd_rpm: i32 = 0
+    pub obd_ecu_speed_kmh: i32 = 0
+    pub obd_dtcs: Vec<str> = []
+    pub obd_overheat_active: bool = false
+    pub obd_low_battery_active: bool = false
 
     // Connections
     pub auto_reconnect: bool = true
@@ -904,17 +940,17 @@ pub fn compass_max_speed_label(max_kmh: i32, imperial: bool) -> str {
     "${v} ${speed_unit_label(imperial)}"
 }
 
-/// Pure-Blood speed-gated Driving safety lock (strictly above 15 km/h while Driving).
+/// Pure-Blood speed-gated Driving safety lock (strictly above 15 km/h while GPS or OBD reports motion).
 pub fn is_motion_locked(m: DashModel) -> bool {
-    m.motion_lock_enabled
-        && !m.passenger_override
-        && m.speed_kmh > 15.0
-        && (m.gps_state is graphite.GpsState.Driving)
+    let moving = model_safety_speed_kmh(m) > 15.0
+        && ((m.gps_state is graphite.GpsState.Driving)
+            || (m.obd_connected && m.obd_ecu_speed_kmh > 15))
+    m.motion_lock_enabled && !m.passenger_override && moving
 }
 
 /// APK installation is parked-only: refused above 2 km/h, while Driving, or when Motion Lock is active.
 pub fn is_apk_install_blocked(m: DashModel) -> bool {
-    m.speed_kmh > 2.0
+    model_safety_speed_kmh(m) > 2.0
         || (m.gps_state is graphite.GpsState.Driving)
         || is_motion_locked(m)
 }
@@ -1076,6 +1112,10 @@ priv fn motion_guard(mut s: DashModel) -> bool {
 
 priv fn push_shortcuts_command(mut s: DashModel) {
     s.push_command(CMD_SET_SHORTCUTS, encode_shortcuts(s))
+}
+
+priv fn push_keymap_command(mut s: DashModel) {
+    s.push_command(CMD_SET_KEYMAP, encode_keymap(s))
 }
 
 pub fn trigger_dock_shortcut(mut s: DashModel, shortcut_id: i32) {
@@ -1593,11 +1633,16 @@ pub fn update_thermal_guard(mut s: DashModel) -> bool {
     } else if health_temp_valid(temp) && temp <= THERMAL_DIM_OFF_C && s.thermal_throttle_active {
         s.thermal_throttle_active = false
     }
-    if s.thermal_throttle_active != was {
+    let transitioned = s.thermal_throttle_active != was
+    let refreshed = false
+    if s.thermal_throttle_active && s.brightness > THERMAL_MAX_BRIGHTNESS {
+        refreshed = refresh_display_automation(mut s)
+    }
+    if transitioned {
         let _ = refresh_display_automation(mut s)
         true
     } else {
-        false
+        refreshed
     }
 }
 
@@ -2073,7 +2118,7 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                     "speed",
                     graphite.SpeedTripProps<DashMsg> {
                         state: s.gps_state
-                        speed_kmh: speed_display(s.speed_kmh, s.unit_imperial)
+                        speed_kmh: speed_display(model_display_speed_kmh(s), s.unit_imperial)
                         distance_km: distance_display(s.trip_km, s.unit_imperial)
                         time_min: s.trip_min
                         avg_kmh: avg_speed_display(s.avg_kmh, s.unit_imperial)
@@ -2087,6 +2132,12 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                         altitude_text: compass_altitude_label(s.gps_altitude_m, s.unit_imperial)
                         satellites_text: compass_satellites_label(s.gps_satellites)
                         max_speed_text: compass_max_speed_label(s.trip_max_kmh, s.unit_imperial)
+                        obd_speed_fallback: model_obd_speed_fallback(s)
+                        obd_connected: s.obd_connected
+                        obd_coolant_text: model_obd_coolant_text(s)
+                        obd_rpm_text: model_obd_rpm_short(s)
+                        obd_battery_text: model_obd_battery_text(s)
+                        obd_dtcs_text: model_obd_dtcs_short(s)
                         on_tap: .Some(DashMsg.DemoCycleSpeed)
                         on_reset: .Some(DashMsg.OpenConfirm { kind: ConfirmKind.ResetTrip, subject_idx: 0 })
                     },
@@ -2188,6 +2239,16 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     passenger_override: s.passenger_override
                     motion_locked: is_motion_locked(s)
                     motion_status: motion_lock_status_label(s)
+                    camera_peek_on: s.camera_peek_on
+                    keymap_slots: s.keymap_slots
+                    keymap_live_label: hw_key_tester_label(s)
+                    obd_connected: s.obd_connected
+                    obd_state_label: model_obd_state_label(s)
+                    obd_battery_text: model_obd_battery_text(s)
+                    obd_coolant_text: model_obd_coolant_text(s)
+                    obd_rpm_text: model_obd_rpm_text(s)
+                    obd_ecu_speed_text: model_obd_ecu_speed_text(s)
+                    obd_dtcs_text: model_obd_dtcs_text(s)
                 },
                 DrivingSettingsCallbacks<DashMsg> {
                     on_toggle_auto_carplay: DashMsg.ToggleAutoCarPlay
@@ -2204,6 +2265,23 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                         .Some(DashMsg.SetSpeedAlert { kmh: 120 }),
                     ]
                     on_toggle_motion_lock: .Some(DashMsg.ToggleMotionLock)
+                    on_camera_peek: .Some(DashMsg.CameraPeek)
+                    on_cycle_key_binding: [
+                        .Some(DashMsg.CycleKeyBinding { idx: 0 }),
+                        .Some(DashMsg.CycleKeyBinding { idx: 1 }),
+                        .Some(DashMsg.CycleKeyBinding { idx: 2 }),
+                        .Some(DashMsg.CycleKeyBinding { idx: 3 }),
+                        .Some(DashMsg.CycleKeyBinding { idx: 4 }),
+                        .Some(DashMsg.CycleKeyBinding { idx: 5 }),
+                        .Some(DashMsg.CycleKeyBinding { idx: 6 }),
+                        .Some(DashMsg.CycleKeyBinding { idx: 7 }),
+                        .Some(DashMsg.CycleKeyBinding { idx: 8 }),
+                    ]
+                    on_reset_keymap: .Some(DashMsg.ResetKeyBindings)
+                    on_obd_connect: .Some(DashMsg.ObdConnect)
+                    on_obd_disconnect: .Some(DashMsg.ObdDisconnect)
+                    on_obd_read_dtcs: .Some(DashMsg.ObdReadDtcs)
+                    on_obd_clear_dtcs: .Some(DashMsg.OpenConfirm { kind: ConfirmKind.ClearObdDtcs, subject_idx: 0 })
                 },
                 |mode| DashMsg.SetReverseAudio { mode },
             )
@@ -2361,6 +2439,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     scv_level: s.scv_level
                     scv_boost_label: model_scv_badge(s)
                     scv_boost_active: model_scv_active(s)
+                    audio_source: s.audio_source
                 },
                 SoundSettingsCallbacks<DashMsg> {
                     on_open_presets: DashMsg.OpenEqPresets
@@ -2372,6 +2451,13 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                         .Some(DashMsg.SetScvLevel { level: 1 }),
                         .Some(DashMsg.SetScvLevel { level: 2 }),
                         .Some(DashMsg.SetScvLevel { level: 3 }),
+                    ]
+                    on_audio_source: [
+                        .Some(DashMsg.SetAudioSource { idx: 0 }),
+                        .Some(DashMsg.SetAudioSource { idx: 1 }),
+                        .Some(DashMsg.SetAudioSource { idx: 2 }),
+                        .Some(DashMsg.SetAudioSource { idx: 3 }),
+                        .Some(DashMsg.SetAudioSource { idx: 4 }),
                     ]
                 },
                 |band, db| DashMsg.SetEqBand { band, db },
@@ -2967,17 +3053,23 @@ priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
     draw_keyboard(s, mut v)
 
     let night_panel_has_fix = s.gps_state == graphite.GpsState.Driving || s.gps_state == graphite.GpsState.Parked
-    let speed_val = std.f32.round(speed_display(s.speed_kmh, s.unit_imperial)).to_i32()
-    let speed_text = if night_panel_has_fix { "${speed_val}" } else { "—" }
-    night_panel_overlay(
+    let obd_fallback = model_obd_speed_fallback(s)
+    let speed_val = std.f32.round(speed_display(model_display_speed_kmh(s), s.unit_imperial)).to_i32()
+    let speed_text = if night_panel_has_fix || obd_fallback { "${speed_val}" } else { "—" }
+    let speed_source = if obd_fallback { "OBD" } else { "" }
+    let np_local_wins = model_local_media_wins(s)
+    let np_title = if np_local_wins { s.local_media_title.clone() } else { s.track_title.clone() }
+    let np_playing = if np_local_wins { s.local_media_playing } else { s.is_playing }
+    night_panel_overlay_with_source(
         mut v,
         "night_panel",
         s.night_panel_open,
         format_clock(s.clock_hour, s.clock_minute, s.clock_24h),
         speed_text,
         speed_unit_label(s.unit_imperial),
-        s.track_title.clone(),
-        s.is_playing,
+        speed_source,
+        np_title,
+        np_playing,
         DashMsg.CloseNightPanel,
         DashMsg.MediaPlayPause,
     )
@@ -3510,6 +3602,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 || kind == ConfirmKind.RestartBluetooth
                 || kind == ConfirmKind.ResetBtModule
                 || kind == ConfirmKind.RestoreSettings
+                || kind == ConfirmKind.ClearObdDtcs
             if destructive && motion_guard(mut s) {
                 return
             }
@@ -3527,6 +3620,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 || kind == ConfirmKind.RestartBluetooth
                 || kind == ConfirmKind.ResetBtModule
                 || kind == ConfirmKind.RestoreSettings
+                || kind == ConfirmKind.ClearObdDtcs
             if destructive && motion_guard(mut s) {
                 return
             }
@@ -3556,6 +3650,13 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                     }
                 }
                 ConfirmKind.RestoreSettings => s.pending_actions.push(ACTION_RESTORE_SETTINGS)
+                ConfirmKind.ClearObdDtcs => {
+                    if is_obd_clear_blocked(s) {
+                        set_toast(mut s, "Park the vehicle to clear fault codes")
+                    } else {
+                        s.pending_actions.push(ACTION_OBD_CLEAR_DTCS)
+                    }
+                }
                 ConfirmKind.None => {}
             }
         }
@@ -3697,7 +3798,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             if s.host_gps_active && s.gps_state == graphite.GpsState.GpsOff {
                 s.pending_actions.push(ACTION_REQUEST_LOCATION_PERM)
             } else {
-                s.speed_card_mode = if s.speed_card_mode == 1 { 0 } else { 1 }
+                s.speed_card_mode = next_speed_card_mode(s.speed_card_mode)
             }
         }
 
@@ -3751,6 +3852,29 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
             s.pending_actions.push(ACTION_MOTION_LOCK_BASE + if s.motion_lock_enabled { 1 } else { 0 })
         }
+        DashMsg.CameraPeek => {
+            s.camera_peek_on = !s.camera_peek_on
+            s.pending_actions.push(ACTION_CAMERA_PEEK_TOGGLE)
+        }
+        DashMsg.SetAudioSource { idx } => {
+            let src = clamp_audio_source(idx)
+            s.audio_source = src
+            s.pending_actions.push(ACTION_SET_AUDIO_SOURCE_BASE + src)
+            set_toast(mut s, "Audio source: ${audio_source_label(src)}")
+        }
+        DashMsg.CycleKeyBinding { idx } => {
+            let i = clamp_i32(idx, 0, (KEYMAP_SLOT_COUNT - 1u64).to_i32()).to_u64()
+            s.keymap_slots[i] = next_keymap_action(s.keymap_slots[i])
+            push_keymap_command(mut s)
+        }
+        DashMsg.ResetKeyBindings => {
+            s.keymap_slots = default_keymap_slots()
+            push_keymap_command(mut s)
+            set_toast(mut s, "Key bindings reset")
+        }
+        DashMsg.ObdConnect => s.pending_actions.push(ACTION_OBD_CONNECT)
+        DashMsg.ObdDisconnect => s.pending_actions.push(ACTION_OBD_DISCONNECT)
+        DashMsg.ObdReadDtcs => s.pending_actions.push(ACTION_OBD_READ_DTCS)
 
         // Trips & parked
         DashMsg.OpenTrips => {
@@ -4014,6 +4138,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 s.eq_treble = p.treble
             }
             s.pending_actions.push(3400 + clamped)
+            s.pending_actions.push(3000 + (s.eq_bass + 12))
+            s.pending_actions.push(3100 + (s.eq_mid + 12))
+            s.pending_actions.push(3200 + (s.eq_treble + 12))
         }
         DashMsg.ToggleLoudness => {
             s.loudness = !s.loudness
@@ -4069,7 +4196,12 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let p = clamp_pct(pct)
             s.day_brightness = p
             s.pending_actions.push(5000 + p)
-            let _ = refresh_display_automation(mut s)
+            if s.thermal_throttle_active {
+                s.brightness = THERMAL_MAX_BRIGHTNESS
+                s.pending_actions.push(2000 + THERMAL_MAX_BRIGHTNESS)
+            } else {
+                let _ = refresh_display_automation(mut s)
+            }
         }
         DashMsg.SetNightBrightness { pct } => {
             let p = clamp_pct(pct)
@@ -4537,6 +4669,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         }
         DashMsg.FilesNextPage => {
             if s.files.next_page() {
+                if s.files.page > 79 {
+                    s.files.page = 79
+                }
                 if s.files.host_backed {
                     s.pending_actions.push(ACTION_FILES_SET_PAGE_BASE + s.files.page)
                 }

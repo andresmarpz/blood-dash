@@ -1,0 +1,554 @@
+/// Tests for steering-wheel key mapper, audio source switcher, OBD-II bridge, DTC decoder, alerts and confirm guards.
+namespace core
+
+priv fn obd_test_write_at(handle: u64, offset: u64, text: str) -> u64 needs { std.Unsafe } {
+    let base = match std.hot.try_with_box_mut<DashRuntime, u64>(handle, |rt| {
+        rt.last_cmd_payload_ptr
+    }) {
+        .Some(v) => v
+        .None => 0u64
+    }
+    if base == 0u64 {
+        return 0u64
+    }
+    let ptr = base + offset
+    let dst = std.ffi.MutPtr.from_raw<u8>(ptr)
+    let i: u64 = 0u64
+    let n = text.len()
+    while i < n {
+        dst.add(i).write(text.byte(i))
+        i += 1u64
+    }
+    ptr
+}
+
+test "key mapper cycles bindings, serializes round-trip, resets defaults and dispatches long-press macros" {
+    let m = DashModel.new()
+    assert encode_keymap(m) == "9,8,7,3,6,2,1,9,9"
+    assert keymap_slot_for_code(23) == 1
+    assert keymap_slot_for_code(110) == 2
+    assert keymap_slot_for_code(81) == 4
+
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.CycleKeyBinding { idx: 1 }, mut cmds)
+    assert m.keymap_slots[1u64] == 9
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_SET_KEYMAP
+    assert m.pending_commands[0u64].payload == encode_keymap(m)
+
+    on(mut m, DashMsg.CycleKeyBinding { idx: 1 }, mut cmds)
+    on(mut m, DashMsg.CycleKeyBinding { idx: 1 }, mut cmds)
+    assert m.keymap_slots[1u64] == 11
+    on(mut m, DashMsg.CycleKeyBinding { idx: 1 }, mut cmds)
+    assert m.keymap_slots[1u64] == 0
+
+    // Serialization round-trip.
+    let encoded = "3,5,7,6,4,2,1,10,11"
+    apply_keymap_serialized(mut m, encoded)
+    assert encode_keymap(m) == encoded
+    let m2 = DashModel.new()
+    apply_keymap_serialized(mut m2, encode_keymap(m))
+    assert m2.keymap_slots[0u64] == 3
+    assert m2.keymap_slots[8u64] == 11
+    // Invalid/out-of-range values clamp safely.
+    apply_keymap_serialized(mut m2, "99,0,4,4,4,4,4,4,4")
+    assert m2.keymap_slots[0u64] == 11
+    // Short input keeps defaults for missing slots.
+    apply_keymap_serialized(mut m2, "3")
+    assert m2.keymap_slots[0u64] == 3
+    assert m2.keymap_slots[1u64] == 8
+
+    // Reset defaults emits CMD_SET_KEYMAP again.
+    m.keymap_slots[0u64] = 0
+    m.pending_commands = []
+    on(mut m, DashMsg.ResetKeyBindings, mut cmds)
+    assert m.keymap_slots[0u64] == 9
+    assert m.keymap_slots[1u64] == 8
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].payload == "9,8,7,3,6,2,1,9,9"
+
+    // Live key tester readout labels key code and short/long state.
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 0u64)
+    let keymap_ptr = provide { std.Unsafe } { obd_test_write_at(h, 0u64, "3,8,7,3,6,2,1,9,9") }
+    assert dash_set_string(h, 37, keymap_ptr, 17) == 1
+    assert dash_on_hw_key(h, 10, 0, 1_000i64) >= 0
+    let phone_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        m.quick_shade_open
+            && m.has_last_hw_key
+            && m.last_hw_key_code == 10
+            && m.last_hw_key_type == 0
+            && hw_key_tester_label(m) == "Last key pressed: Phone (10) · Short"
+    }) { .Some(v) => v, .None => false }
+    assert phone_ok
+
+    // Long-press Mode (keyType 1) runs Night Panel macro instead of bound Cycle Audio Source.
+    let _ = dash_on_hw_key(h, 23, 1, 2_000i64)
+    let long_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        m.night_panel_open
+            && m.audio_source == 0
+            && hw_key_tester_label(m) == "Last key pressed: Mode (23) · Long"
+    }) { .Some(v) => v, .None => false }
+    assert long_ok
+
+    // Short Mode cycles audio source and emits ACTION_SET_AUDIO_SOURCE_BASE + 1.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.night_panel_open = false
+        rt.model.pending_actions = []
+        rt.model.hw_last_short_code = 0
+        1
+    })
+    let _ = dash_on_hw_key(h, 23, 0, 3_000i64)
+    let short_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        m.audio_source == 1
+            && m.pending_actions.len() == 1u64
+            && m.pending_actions[0u64] == ACTION_SET_AUDIO_SOURCE_BASE + 1
+    }) { .Some(v) => v, .None => false }
+    assert short_ok
+
+    // Double-tap Mode within 450 ms triggers Quick Shade macro using real monotonic ms.
+    let before = std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.quick_shade_open = false
+        rt.model.hw_last_short_code = 23
+        rt.model.hw_last_short_ms = 10_000i64
+        true
+    })
+    assert before is .Some(true)
+    let _ = dash_on_hw_key(h, 23, 0, 10_250i64)
+    let dbl_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => false }
+    assert dbl_ok
+
+    // Same key hours apart must not fire the double-tap macro.
+    let far_before = std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.quick_shade_open = false
+        rt.model.audio_source = 0
+        rt.model.hw_last_short_code = 23
+        rt.model.hw_last_short_ms = 10_000i64
+        true
+    })
+    assert far_before is .Some(true)
+    let _ = dash_on_hw_key(h, 23, 0, 3_610_000i64)
+    let far_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.quick_shade_open && rt.model.audio_source == 1
+    }) { .Some(v) => v, .None => false }
+    assert far_ok
+
+    // Navi long-press triggers Screen Off macro.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.quick_shade_open = true
+        rt.model.screen_off = false
+        rt.model.pending_actions = []
+        1
+    })
+    let _ = dash_on_hw_key(h, 110, 1, 4_000i64)
+    let navi_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        m.screen_off && m.pending_actions.len() == 1u64 && m.pending_actions[0u64] == 5901
+    }) { .Some(v) => v, .None => false }
+    assert navi_ok
+}
+
+test "audio source switcher emits ACTION_SET_AUDIO_SOURCE_BASE + idx and updates label" {
+    let m = DashModel.new()
+    let cmds = ui.Cmds.new<DashMsg>()
+    m.pending_actions = []
+    on(mut m, DashMsg.SetAudioSource { idx: 2 }, mut cmds)
+    assert m.audio_source == 2
+    assert audio_source_label(m.audio_source) == "CarPlay"
+    assert audio_source_short_label(m.audio_source) == "CarPlay"
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_SET_AUDIO_SOURCE_BASE + 2
+    assert m.pending_actions[0u64] == 7802
+
+    m.pending_actions = []
+    on(mut m, DashMsg.SetAudioSource { idx: 99 }, mut cmds)
+    assert m.audio_source == 4
+    assert audio_source_label(4) == "USB / AUX"
+    assert m.pending_actions[0u64] == ACTION_SET_AUDIO_SOURCE_BASE + 4
+    assert audio_source_short_label(-3) == "Bluetooth"
+}
+
+test "OBD DTC decoder covers common P0xxx codes and graceful fallback plus telemetry formatting" {
+    assert obd_decode_dtc("P0171") == "System too lean (Bank 1)"
+    assert obd_decode_dtc("P0420") == "Catalyst system efficiency below threshold (Bank 1)"
+    assert obd_decode_dtc("P0300") == "Random / multiple cylinder misfire detected"
+    assert obd_decode_dtc("P0302") == "Cylinder 2 misfire detected"
+    assert obd_decode_dtc("P0101") == "Mass air flow range/performance"
+    assert obd_decode_dtc("P0442") == "Evaporative emission system small leak detected"
+    assert obd_decode_dtc("P0562") == "System voltage low"
+    assert obd_decode_dtc("P0999") == "Powertrain fault P0999"
+
+    assert obd_format_temp(90, false) == "90°C"
+    assert obd_format_temp(90, true) == "194°F"
+    assert obd_format_temp(-100, false) == "—"
+    assert obd_format_battery(142) == "14.2 V"
+    assert obd_format_battery(0) == "—"
+    assert obd_format_rpm(1850) == "1850 RPM"
+
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 0u64)
+    let dtc_ptr = provide { std.Unsafe } { obd_test_write_at(h, 0u64, "P0171\nP0420") }
+    assert dash_set_string(h, 39, dtc_ptr, 11) == 1
+    let dtc_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        m.obd_dtcs.len() == 2u64
+            && m.obd_dtcs[0u64] == "P0171"
+            && m.obd_dtcs[1u64] == "P0420"
+            && std.text.contains(obd_decode_dtc_list(m), "System too lean (Bank 1)")
+            && std.text.contains(obd_decode_dtc_list(m), "Catalyst system efficiency below threshold (Bank 1)")
+    }) { .Some(v) => v, .None => false }
+    assert dtc_ok
+}
+
+test "coolant overheat alert fires once per excursion with hysteresis and respects Fahrenheit" {
+    let m = DashModel.new()
+    m.temp_fahrenheit = false
+    m.obd_connected = true
+    m.obd_battery_tenths = 130
+    m.obd_rpm = 800
+    m.obd_coolant_c = 105
+    clear_toasts(mut m)
+    obd_eval_alerts(mut m)
+    assert m.obd_overheat_active
+    assert toast_active(m)
+    assert m.active_toast.kind == ToastKind.Error
+    assert m.active_toast.title == "Engine coolant hot (105°C) — pull over safely"
+
+    // Sustained heat does not re-enqueue duplicate alerts.
+    obd_eval_alerts(mut m)
+    assert m.active_toast.title == "Engine coolant hot (105°C) — pull over safely"
+    assert m.toast_queue.len() == 0u64
+
+    // Hysteresis holds at 100°C and 97°C, releases only at <= 96°C.
+    m.obd_coolant_c = 100
+    obd_eval_alerts(mut m)
+    assert m.obd_overheat_active
+    m.obd_coolant_c = 97
+    obd_eval_alerts(mut m)
+    assert m.obd_overheat_active
+    m.obd_coolant_c = 96
+    obd_eval_alerts(mut m)
+    assert !m.obd_overheat_active
+
+    // Re-arms on the next excursion above 102°C.
+    clear_toasts(mut m)
+    m.obd_coolant_c = 103
+    obd_eval_alerts(mut m)
+    assert m.obd_overheat_active
+    assert m.active_toast.title == "Engine coolant hot (103°C) — pull over safely"
+
+    // Fahrenheit title formatting.
+    m.temp_fahrenheit = true
+    m.obd_overheat_active = false
+    clear_toasts(mut m)
+    m.obd_coolant_c = 105
+    obd_eval_alerts(mut m)
+    assert m.obd_overheat_active
+    assert m.active_toast.title == "Engine coolant hot (221°F) — pull over safely"
+
+    // FFI path updates model and raises the same alert once.
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 0u64)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.temp_fahrenheit = false
+        clear_toasts(mut rt.model)
+        1
+    })
+    assert dash_set_obd(h, 1, 130, 105, 800, 0) == 1
+    let ffi_hot = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        m.obd_connected
+            && m.obd_coolant_c == 105
+            && m.obd_rpm == 800
+            && m.obd_battery_tenths == 130
+            && m.obd_overheat_active
+            && toast_active(m)
+            && m.active_toast.title == "Engine coolant hot (105°C) — pull over safely"
+    }) { .Some(v) => v, .None => false }
+    assert ffi_hot
+    assert dash_set_obd(h, 1, 130, 96, 800, 0) == 1
+    let ffi_cool = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| !rt.model.obd_overheat_active) {
+        .Some(v) => v
+        .None => false
+    }
+    assert ffi_cool
+}
+
+test "low 12V battery alert respects engine-running threshold and releases with hysteresis" {
+    let m = DashModel.new()
+    m.obd_connected = true
+    m.obd_coolant_c = 90
+    m.obd_rpm = 800
+    m.obd_battery_tenths = 117
+    clear_toasts(mut m)
+    assert obd_low_battery_threshold_tenths(m) == 118
+    obd_eval_alerts(mut m)
+    assert m.obd_low_battery_active
+    assert m.active_toast.kind == ToastKind.Warning
+    assert m.active_toast.title == "Low 12V battery (11.7 V)"
+
+    // No duplicate warning while active.
+    m.obd_battery_tenths = 114
+    obd_eval_alerts(mut m)
+    assert m.toast_queue.len() == 0u64
+    assert m.obd_low_battery_active
+    // Release hysteresis only above threshold + 0.3 V.
+    m.obd_battery_tenths = 120
+    obd_eval_alerts(mut m)
+    assert m.obd_low_battery_active
+    m.obd_battery_tenths = 121
+    obd_eval_alerts(mut m)
+    assert !m.obd_low_battery_active
+
+    // Engine off uses 11.5 V threshold; 11.7 V is fine, 11.4 V triggers.
+    m.obd_rpm = 0
+    m.obd_ecu_speed_kmh = 0
+    assert obd_low_battery_threshold_tenths(m) == 115
+    m.obd_low_battery_active = false
+    clear_toasts(mut m)
+    m.obd_battery_tenths = 117
+    obd_eval_alerts(mut m)
+    assert !m.obd_low_battery_active
+    assert !toast_active(m)
+    m.obd_battery_tenths = 114
+    obd_eval_alerts(mut m)
+    assert m.obd_low_battery_active
+    assert m.active_toast.title == "Low 12V battery (11.4 V)"
+}
+
+test "ECU tunnel speed fallback uses OBD speed when GPS is SignalLost or Acquiring" {
+    let m = DashModel.new()
+    m.gps_state = graphite.GpsState.SignalLost
+    m.speed_kmh = 0.0
+    m.obd_connected = true
+    m.obd_ecu_speed_kmh = 64
+    assert model_obd_speed_fallback(m)
+    assert model_display_speed_kmh(m) == 64.0
+
+    m.gps_state = graphite.GpsState.Acquiring
+    assert model_obd_speed_fallback(m)
+    assert model_display_speed_kmh(m) == 64.0
+
+    // GPS fix wins when available.
+    m.gps_state = graphite.GpsState.Driving
+    m.speed_kmh = 50.0
+    assert !model_obd_speed_fallback(m)
+    assert model_display_speed_kmh(m) == 50.0
+
+    // Disconnected OBD does not replace GPS fallback.
+    m.gps_state = graphite.GpsState.SignalLost
+    m.obd_connected = false
+    assert !model_obd_speed_fallback(m)
+    assert model_display_speed_kmh(m) == 50.0
+
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 0u64)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.gps_state = graphite.GpsState.SignalLost
+        rt.model.obd_connected = true
+        rt.model.obd_ecu_speed_kmh = 72
+        1
+    })
+    let ffi_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        model_obd_speed_fallback(rt.model) && model_display_speed_kmh(rt.model) == 72.0
+    }) { .Some(v) => v, .None => false }
+    assert ffi_ok
+}
+
+test "SpeedTrip cycles Trip -> Compass -> OBD -> Trip" {
+    let m = DashModel.new()
+    m.host_gps_active = true
+    m.gps_state = graphite.GpsState.Driving
+    m.speed_card_mode = 0
+    assert speed_card_mode_label(0) == "Trip"
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.DemoCycleSpeed, mut cmds)
+    assert m.speed_card_mode == 1
+    assert speed_card_mode_label(m.speed_card_mode) == "Compass"
+    on(mut m, DashMsg.DemoCycleSpeed, mut cmds)
+    assert m.speed_card_mode == 2
+    assert speed_card_mode_label(m.speed_card_mode) == "OBD"
+    m.obd_connected = true
+    m.obd_coolant_c = 90
+    m.obd_rpm = 1850
+    m.obd_battery_tenths = 142
+    assert model_obd_coolant_text(m) == "90°C"
+    assert model_obd_rpm_short(m) == "1850"
+    assert model_obd_battery_text(m) == "14.2 V"
+    assert model_obd_dtcs_short(m) == "None"
+    on(mut m, DashMsg.DemoCycleSpeed, mut cmds)
+    assert m.speed_card_mode == 0
+    assert speed_card_mode_label(m.speed_card_mode) == "Trip"
+}
+
+test "Clear DTCs confirms, respects Motion Lock, and blocks while moving" {
+    assert confirm_title(ConfirmKind.ClearObdDtcs, "") == "Clear OBD-II fault codes?"
+    assert confirm_button_label(ConfirmKind.ClearObdDtcs) == "Clear codes"
+    assert confirm_button_tone(ConfirmKind.ClearObdDtcs) == graphite.CompactTone.Danger
+
+    let cmds = ui.Cmds.new<DashMsg>()
+    let m = DashModel.new()
+    m.gps_state = graphite.GpsState.Parked
+    m.speed_kmh = 0.0
+    m.motion_lock_enabled = true
+    m.obd_connected = true
+    m.pending_actions = []
+    clear_toasts(mut m)
+    on(mut m, DashMsg.OpenConfirm { kind: ConfirmKind.ClearObdDtcs, subject_idx: 0 }, mut cmds)
+    assert m.confirm_kind == ConfirmKind.ClearObdDtcs
+    assert m.pending_actions.len() == 0u64
+    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
+    assert m.confirm_kind == ConfirmKind.None
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_OBD_CLEAR_DTCS
+
+    // Driving above 15 km/h with Motion Lock routes to Motion Lock override, never clears.
+    let m2 = DashModel.new()
+    m2.gps_state = graphite.GpsState.Driving
+    m2.speed_kmh = 40.0
+    m2.motion_lock_enabled = true
+    m2.pending_actions = []
+    on(mut m2, DashMsg.OpenConfirm { kind: ConfirmKind.ClearObdDtcs, subject_idx: 0 }, mut cmds)
+    assert m2.confirm_kind == ConfirmKind.MotionLockOverride
+    assert m2.pending_actions.len() == 0u64
+    on(mut m2, DashMsg.ExecuteConfirm, mut cmds)
+    assert m2.passenger_override
+    assert m2.pending_actions.len() == 0u64
+
+    // Even without Motion Lock, parked guard blocks clearing while moving.
+    let m3 = DashModel.new()
+    m3.gps_state = graphite.GpsState.Parked
+    m3.speed_kmh = 10.0
+    m3.motion_lock_enabled = false
+    m3.pending_actions = []
+    clear_toasts(mut m3)
+    on(mut m3, DashMsg.OpenConfirm { kind: ConfirmKind.ClearObdDtcs, subject_idx: 0 }, mut cmds)
+    assert m3.confirm_kind == ConfirmKind.ClearObdDtcs
+    on(mut m3, DashMsg.ExecuteConfirm, mut cmds)
+    assert m3.pending_actions.len() == 0u64
+    assert m3.status_toast == "Park the vehicle to clear fault codes"
+
+    // Camera peek and OBD actions emit thin host action codes.
+    let m4 = DashModel.new()
+    m4.pending_actions = []
+    on(mut m4, DashMsg.CameraPeek, mut cmds)
+    assert m4.camera_peek_on
+    assert m4.pending_actions[0u64] == ACTION_CAMERA_PEEK_TOGGLE
+    m4.pending_actions = []
+    on(mut m4, DashMsg.ObdConnect, mut cmds)
+    on(mut m4, DashMsg.ObdReadDtcs, mut cmds)
+    on(mut m4, DashMsg.ObdDisconnect, mut cmds)
+    assert m4.pending_actions.len() == 3u64
+    assert m4.pending_actions[0u64] == ACTION_OBD_CONNECT
+    assert m4.pending_actions[1u64] == ACTION_OBD_READ_DTCS
+    assert m4.pending_actions[2u64] == ACTION_OBD_DISCONNECT
+}
+
+test "Driving and Sound settings expose keymapper, camera peek, OBD and audio source controls" {
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 0u64)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.Driving
+        rt.model.gps_state = graphite.GpsState.Parked
+        rt.model.speed_kmh = 0.0
+        rt.model.obd_connected = true
+        rt.model.obd_battery_tenths = 142
+        rt.model.obd_coolant_c = 90
+        rt.model.obd_rpm = 1850
+        rt.model.obd_ecu_speed_kmh = 0
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let driving_id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("driving")
+    let live_id = driving_id.child("keymap_grp").child("card").child("keymap_live_wrap").child("row")
+    let row0_id = driving_id.child("keymap_grp").child("card").child("keymap_row_wrap_0").child("row")
+    let reset_id = driving_id.child("keymap_grp").child("card").child("keymap_reset_wrap").child("row").child("end").child("keymap_reset")
+    let peek_id = driving_id.child("camera_grp").child("card").child("cam_peek").child("row").child("end").child("peek_btn")
+    let obd_btn_id = driving_id.child("obd_grp").child("card").child("obd_state").child("row").child("end").child("obd_connect_btn")
+    let driving_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let has = true
+        let ids: [ui.Id; 5] = [live_id, row0_id, reset_id, peek_id, obd_btn_id]
+        let i = 0u64
+        while i < 5u64 {
+            match rt.scene.rect_of(ids[i]) {
+                .Some(r) => if !(r.w > 0.0 && r.h > 0.0) { has = false }
+                .None => has = false
+            }
+            i += 1u64
+        }
+        has
+    }) { .Some(v) => v, .None => false }
+    assert driving_ok
+
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.settings_section = graphite.SettingsSection.SoundEq
+        rt.model.sound_tab = graphite.SoundTab.Volume
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let audio_id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("sound")
+        .child("audio_source").child("row").child("ch")
+    let audio_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        match rt.scene.rect_of(audio_id) {
+            .Some(r) => r.w > 400.0 && r.h > 0.0
+            .None => false
+        }
+    }) { .Some(v) => v, .None => false }
+    assert audio_ok
+}
+
+test "OBD ECU speed keeps DTC clear, APK install and motion lock blocked with GPS lost or off" {
+    let m = DashModel.new()
+    m.gps_state = graphite.GpsState.SignalLost
+    m.speed_kmh = 0.0
+    m.obd_connected = true
+    m.obd_ecu_speed_kmh = 42
+    assert model_safety_speed_kmh(m) == 42.0
+    assert is_obd_clear_blocked(m)
+    assert is_apk_install_blocked(m)
+    m.motion_lock_enabled = true
+    assert is_motion_locked(m)
+    m.passenger_override = true
+    assert !is_motion_locked(m)
+    assert is_obd_clear_blocked(m)
+
+    let m2 = DashModel.new()
+    m2.gps_state = graphite.GpsState.GpsOff
+    m2.speed_kmh = 0.0
+    m2.obd_connected = true
+    m2.obd_ecu_speed_kmh = 36
+    m2.motion_lock_enabled = true
+    assert is_motion_locked(m2)
+    assert is_obd_clear_blocked(m2)
+    assert is_apk_install_blocked(m2)
+
+    let m3 = DashModel.new()
+    m3.gps_state = graphite.GpsState.Parked
+    m3.speed_kmh = 0.0
+    m3.obd_connected = true
+    m3.obd_ecu_speed_kmh = 0
+    m3.motion_lock_enabled = true
+    assert !is_motion_locked(m3)
+    assert !is_obd_clear_blocked(m3)
+    assert !is_apk_install_blocked(m3)
+
+    m3.obd_ecu_speed_kmh = 3
+    assert !is_motion_locked(m3)
+    assert is_obd_clear_blocked(m3)
+    assert is_apk_install_blocked(m3)
+
+    let m4 = DashModel.new()
+    m4.gps_state = graphite.GpsState.Driving
+    m4.speed_kmh = 0.0
+    m4.obd_connected = false
+    assert is_obd_clear_blocked(m4)
+    assert is_apk_install_blocked(m4)
+}

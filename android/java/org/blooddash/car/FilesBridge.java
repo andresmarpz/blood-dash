@@ -51,7 +51,8 @@ public class FilesBridge {
     public static final int ACTION_FILES_EJECT_USB = 7311;
 
     private static final String TAG = "BloodDash";
-    private static final Pattern VOLUME_ID_PATTERN = Pattern.compile("^[A-Za-z0-9:._-]+$");
+    private static final Pattern VOLUME_ID_PATTERN = Pattern.compile("^[A-Za-z0-9:._,-]+$");
+    private static final Pattern MOUNT_PATH_PATTERN = Pattern.compile("^/[A-Za-z0-9_./-]+$");
 
     public interface Sink {
         void begin(int rootId, boolean usbMounted, String subpath, String freeSpace);
@@ -415,9 +416,13 @@ public class FilesBridge {
             public void run() {
                 File usb = resolveUsbRoot();
                 String volumeId = findVolumeId(usb);
+                String mountPath = canonicalPath(usb);
                 boolean ok = false;
-                if (volumeId != null && VOLUME_ID_PATTERN.matcher(volumeId).matches()) {
+                if (isValidVolumeId(volumeId)) {
                     ok = runSuCommand("sm unmount " + volumeId);
+                }
+                if (!ok && isValidMountPath(mountPath)) {
+                    ok = runSuCommand("umount " + mountPath);
                 }
                 final boolean ejected = ok;
                 mainHandler.post(new Runnable() {
@@ -709,15 +714,38 @@ public class FilesBridge {
         }
     }
 
+    private static boolean isValidVolumeId(String id) {
+        return id != null
+                && id.length() > 0
+                && !id.startsWith("-")
+                && VOLUME_ID_PATTERN.matcher(id).matches();
+    }
+
+    private static String canonicalPath(File file) {
+        if (file == null) return null;
+        try {
+            return file.getCanonicalPath();
+        } catch (IOException e) {
+            return file.getAbsolutePath();
+        }
+    }
+
+    private static boolean isValidMountPath(String path) {
+        return path != null
+                && path.length() > 1
+                && path.startsWith("/")
+                && !path.contains("..")
+                && MOUNT_PATH_PATTERN.matcher(path).matches();
+    }
+
     private static String findVolumeId(File usb) {
         if (usb == null) return null;
-        String path;
-        try {
-            path = usb.getCanonicalPath();
-        } catch (IOException e) {
-            path = usb.getAbsolutePath();
-        }
+        String path = canonicalPath(usb);
         if (path == null) return null;
+        String smId = findVoldVolumeId(path);
+        if (isValidVolumeId(smId)) {
+            return smId;
+        }
         String id = null;
         if (path.startsWith("/storage/")) {
             String rest = path.substring("/storage/".length());
@@ -735,10 +763,86 @@ public class FilesBridge {
             String name = usb.getName();
             if (name != null && name.length() > 0) id = name;
         }
-        if (id != null && VOLUME_ID_PATTERN.matcher(id).matches()) {
+        if (isValidVolumeId(id)) {
             return id;
         }
         return null;
+    }
+
+    /** Resolves the Android 7.1 vold volume ID (for example {@code public:8,1}) from sm list-volumes. */
+    private static String findVoldVolumeId(String mountPath) {
+        String output = runSuCommandCapture("sm list-volumes public");
+        if (output == null || output.length() == 0) return null;
+        String[] lines = output.split("\r?\n");
+        String onlyMounted = null;
+        int mountedCount = 0;
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i] == null ? "" : lines[i].trim();
+            if (line.length() == 0) continue;
+            String[] tokens = line.split("\\s+");
+            if (tokens.length < 2) continue;
+            String id = tokens[0];
+            if (!isValidVolumeId(id) || !id.startsWith("public:")) continue;
+            if (!"mounted".equals(tokens[1])) continue;
+            mountedCount++;
+            onlyMounted = id;
+            if (tokens.length >= 3) {
+                String listedPath = tokens[2];
+                if (listedPath.equals(mountPath)) return id;
+                String listedCanon = listedPath.startsWith("/") ? canonicalPath(new File(listedPath)) : null;
+                if (listedCanon != null && listedCanon.equals(mountPath)) return id;
+            }
+        }
+        return mountedCount == 1 ? onlyMounted : null;
+    }
+
+    private static String runSuCommandCapture(String command) {
+        Process process = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder("su", "-c", command);
+            pb.redirectErrorStream(true);
+            process = pb.start();
+            InputStream is = process.getInputStream();
+            StringBuilder out = new StringBuilder();
+            byte[] buf = new byte[256];
+            long deadline = System.currentTimeMillis() + 2500L;
+            boolean exited = false;
+            int exit = -1;
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    while (is.available() > 0) {
+                        int n = is.read(buf);
+                        if (n > 0 && out.length() < 2048) {
+                            out.append(new String(buf, 0, n, "UTF-8"));
+                        }
+                    }
+                } catch (IOException ignored) {
+                }
+                if (!exited) {
+                    try {
+                        exit = process.exitValue();
+                        exited = true;
+                    } catch (IllegalThreadStateException e) {
+                        try {
+                            Thread.sleep(40L);
+                        } catch (InterruptedException ignored) {
+                        }
+                    }
+                } else if (is.available() <= 0) {
+                    break;
+                }
+            }
+            if (exited && exit == 0 && out.length() > 0) {
+                return out.toString();
+            }
+            return null;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (process != null) {
+                try { process.destroy(); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     private static boolean runSuCommand(String command) {

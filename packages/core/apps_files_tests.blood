@@ -601,10 +601,14 @@ test "Settings System General shows Default launcher row and 1-tap repair action
     assert library_test_rect_opt(sc, row) is .Some
     assert library_test_rect_opt(sc, row.child("set_default")) is .None
 
-    // Another launcher default shows Set as default button and emits repair action.
+    // Another launcher default shows Set as default button after scrolling into view.
     m.apps.default_home = false
     library_test_step(mut sc, m, mut sh, txt)
     assert library_test_rect_opt(sc, row.child("set_default")) is .Some
+    library_test_dispatch(mut sc, mut m, ui.Input.Wheel { x: 700.0, y: 300.0, dy: 700.0, dx: 0.0, precise: true })
+    library_test_step(mut sc, m, mut sh, txt)
+    let set_r = library_test_rect_opt(sc, row.child("set_default"))
+    assert set_r is .Some
     library_test_click(mut sc, mut m, row.child("set_default"))
     assert m.pending_actions.len() == 1u64
     assert m.pending_actions[0u64] == ACTION_REPAIR_DEFAULT_HOME
@@ -617,4 +621,47 @@ test "Settings System General shows Default launcher row and 1-tap repair action
         !rt.model.apps.default_home
     }) { .Some(v) => v, .None => false }
     assert pushed
+}
+
+test "Settings System General scrolls by touch drag to reach the Home Default launcher card" {
+    let m = DashModel.new()
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.System
+    m.system_tab = SystemTab.General
+    assert can_touch_scroll(m, 700.0, 300.0)
+
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 0u64)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.System
+        rt.model.system_tab = SystemTab.General
+        rt.model.apps.default_home = false
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let row_id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
+        .child("system").child("home_group").child("card").child("default_home").child("row")
+    let y_before = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |rt| {
+        match rt.scene.rect_of(row_id) {
+            .Some(r) => r.y
+            .None => -1.0
+        }
+    }) { .Some(v) => v, .None => -1.0 }
+    assert y_before > 0.0
+    let _ = dash_touch(h, 0, 700.0, 460.0)
+    let _ = dash_touch(h, 1, 700.0, 420.0)
+    let _ = dash_touch(h, 1, 700.0, 300.0)
+    let _ = dash_touch(h, 1, 700.0, 140.0)
+    let _ = dash_touch(h, 2, 700.0, 140.0)
+    let _ = dash_frame(h, 16_000_000u64)
+    let row_after = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        match rt.scene.rect_of(row_id) {
+            .Some(r) => r
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    assert row_after.y < y_before - 80.0
+    assert row_after.y >= 0.0 && row_after.y + row_after.h <= 600.0
 }

@@ -1,0 +1,327 @@
+/// Steering-wheel & front-panel key mapper, single-key actions and multi-tap macros.
+namespace core
+
+pub const KEYMAP_SLOT_COUNT: u64 = 9u64
+pub const KEYMAP_ACTION_COUNT: i32 = 12
+pub const KEYMAP_DOUBLE_TAP_MS: i32 = 450
+
+pub const HW_KEY_PHONE: i32 = 10
+pub const HW_KEY_BACK: i32 = 18
+pub const HW_KEY_MENU: i32 = 19
+pub const HW_KEY_HOME: i32 = 20
+pub const HW_KEY_ACCEPT: i32 = 21
+pub const HW_KEY_HANGUP: i32 = 22
+pub const HW_KEY_MODE: i32 = 23
+pub const HW_KEY_PANEL: i32 = 81
+pub const HW_KEY_NAVI: i32 = 110
+
+/// Slot order: Phone(10), Mode(23), Navi(110), Menu(19), Panel(81), Back(18), Home(20), Accept(21), Hangup(22).
+pub fn default_keymap_slots() -> [i32; 9] {
+    [9, 8, 7, 3, 6, 2, 1, 9, 9]
+}
+
+pub fn clamp_keymap_action(action: i32) -> i32 {
+    if action < 0 {
+        0
+    } else if action >= KEYMAP_ACTION_COUNT {
+        KEYMAP_ACTION_COUNT - 1
+    } else {
+        action
+    }
+}
+
+pub fn keymap_slot_code(slot: i32) -> i32 {
+    match slot {
+        0 => HW_KEY_PHONE
+        1 => HW_KEY_MODE
+        2 => HW_KEY_NAVI
+        3 => HW_KEY_MENU
+        4 => HW_KEY_PANEL
+        5 => HW_KEY_BACK
+        6 => HW_KEY_HOME
+        7 => HW_KEY_ACCEPT
+        8 => HW_KEY_HANGUP
+        _ => 0
+    }
+}
+
+pub fn keymap_slot_for_code(code: i32) -> i32 {
+    match code {
+        HW_KEY_PHONE => 0
+        HW_KEY_MODE => 1
+        HW_KEY_NAVI => 2
+        HW_KEY_MENU => 3
+        HW_KEY_PANEL => 4
+        HW_KEY_BACK => 5
+        HW_KEY_HOME => 6
+        HW_KEY_ACCEPT => 7
+        HW_KEY_HANGUP => 8
+        _ => -1
+    }
+}
+
+pub fn hw_key_name(code: i32) -> str {
+    match code {
+        HW_KEY_PHONE => "Phone"
+        HW_KEY_BACK => "Back"
+        HW_KEY_MENU => "Menu"
+        HW_KEY_HOME => "Home"
+        HW_KEY_ACCEPT => "Accept"
+        HW_KEY_HANGUP => "Hangup"
+        HW_KEY_MODE => "Mode"
+        HW_KEY_PANEL => "Panel"
+        HW_KEY_NAVI => "Navi"
+        2 => "Mute"
+        5 => "Next"
+        6 => "Previous"
+        7 => "Play"
+        14 => "Volume up"
+        15 => "Volume down"
+        16 => "Seek +"
+        17 => "Seek −"
+        -105 => "Voice"
+        -107 => "Pause"
+        -108 => "Play"
+        _ => "Key"
+    }
+}
+
+pub fn hw_key_label(code: i32) -> str {
+    "${hw_key_name(code)} (${code})"
+}
+
+pub fn hw_key_type_label(key_type: i32) -> str {
+    if key_type == 1 {
+        "Long"
+    } else {
+        "Short"
+    }
+}
+
+pub fn keymap_slot_label(slot: i32) -> str {
+    hw_key_label(keymap_slot_code(slot))
+}
+
+pub fn keymap_action_label(action: i32) -> str {
+    match clamp_keymap_action(action) {
+        0 => "Default / None"
+        1 => "Home"
+        2 => "Back"
+        3 => "Quick Shade"
+        4 => "Mute Audio"
+        5 => "Night Panel"
+        6 => "Screen Off"
+        7 => "CarPlay"
+        8 => "Cycle Audio Source"
+        9 => "Answer / Hang Up Call"
+        10 => "Voice Assistant"
+        _ => "Reverse Camera Peek"
+    }
+}
+
+pub fn next_keymap_action(action: i32) -> i32 {
+    let n = clamp_keymap_action(action)
+    if n + 1 >= KEYMAP_ACTION_COUNT { 0 } else { n + 1 }
+}
+
+pub fn hw_key_long_press_action(code: i32) -> i32 {
+    match code {
+        HW_KEY_MODE => 5
+        HW_KEY_NAVI => 6
+        HW_KEY_PANEL => 6
+        _ => 0
+    }
+}
+
+pub fn hw_key_double_tap_action(code: i32) -> i32 {
+    match code {
+        HW_KEY_MODE => 3
+        HW_KEY_NAVI => 1
+        HW_KEY_PANEL => 6
+        _ => 0
+    }
+}
+
+pub fn encode_keymap(s: DashModel) -> str {
+    "${s.keymap_slots[0u64]},${s.keymap_slots[1u64]},${s.keymap_slots[2u64]},${s.keymap_slots[3u64]},${s.keymap_slots[4u64]},${s.keymap_slots[5u64]},${s.keymap_slots[6u64]},${s.keymap_slots[7u64]},${s.keymap_slots[8u64]}"
+}
+
+pub fn apply_keymap_serialized(mut s: DashModel, text: str) {
+    s.keymap_slots = default_keymap_slots()
+    let total = text.len()
+    if total == 0u64 {
+        return
+    }
+    let idx: i32 = 0
+    let v: i32 = 0
+    let in_num = false
+    let i = 0u64
+    while i < total {
+        let b = text.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            v = v * 10 + (b - 48u8).to_i32()
+            in_num = true
+        } else if b == 44u8 {
+            if in_num && idx < 9 {
+                s.keymap_slots[idx.to_u64()] = clamp_keymap_action(v)
+            }
+            if in_num {
+                idx = idx + 1
+            }
+            v = 0
+            in_num = false
+        }
+        i += 1u64
+    }
+    if in_num && idx < 9 {
+        s.keymap_slots[idx.to_u64()] = clamp_keymap_action(v)
+    }
+}
+
+pub fn model_keymap_sync_payload(s: DashModel) -> str {
+    encode_keymap(s)
+}
+
+pub fn hw_key_tester_label(s: DashModel) -> str {
+    if !s.has_last_hw_key {
+        "Last key pressed: —"
+    } else {
+        "Last key pressed: ${hw_key_label(s.last_hw_key_code)} · ${hw_key_type_label(s.last_hw_key_type)}"
+    }
+}
+
+pub fn audio_source_label(idx: i32) -> str {
+    match clamp_audio_source(idx) {
+        0 => "Bluetooth"
+        1 => "Android / Media"
+        2 => "CarPlay"
+        3 => "Radio"
+        _ => "USB / AUX"
+    }
+}
+
+pub fn audio_source_short_label(idx: i32) -> str {
+    match clamp_audio_source(idx) {
+        0 => "Bluetooth"
+        1 => "Android"
+        2 => "CarPlay"
+        3 => "Radio"
+        _ => "USB/AUX"
+    }
+}
+
+pub fn clamp_audio_source(idx: i32) -> i32 {
+    if idx < 0 { 0 } else if idx > 4 { 4 } else { idx }
+}
+
+pub fn execute_keymap_action(mut s: DashModel, action: i32) {
+    match clamp_keymap_action(action) {
+        0 => {}
+        1 => {
+            s.screen = Screen.Home
+            s.connections_sub = ConnectionsSubView.Overview
+            s.dock_open = false
+            s.quick_shade_open = false
+            s.power_dialog_open = false
+            s.eq_presets_open = false
+            s.timezone_picker_open = false
+            s.timezone_query = ""
+            s.confirm_kind = ConfirmKind.None
+            s.night_panel_open = false
+            s.trips_modal_open = false
+            s.call_dtmf_open = false
+            s.call_dtmf_sent = ""
+            if s.apps.details_open {
+                s.apps.close_details()
+            }
+            if !(s.files.modal is .None) {
+                s.files.close_modal()
+            }
+            if s.files.select_mode {
+                s.files.select_mode = false
+                s.files.clear_selection()
+            }
+            s.dismiss_keyboard()
+        }
+        2 => {
+            let _ = nav_back(mut s)
+        }
+        3 => {
+            s.dock_open = false
+            s.quick_shade_open = !s.quick_shade_open
+        }
+        4 => {
+            let was_muted = s.muted
+            s.muted = !s.muted
+            if was_muted && !s.muted {
+                s.scv.last_output_pct = clamp_scv_pct(s.scv.base_volume_pct)
+            }
+            if s.volume_hud_visible {
+                s.volume_hud_remaining_ns = VOLUME_HUD_DURATION_NS
+            }
+            s.pending_actions.push(ACTION_TOGGLE_MUTE)
+        }
+        5 => open_night_panel(mut s)
+        6 => {
+            if !s.screen_off {
+                s.screen_off = true
+                s.pending_actions.push(5901)
+            }
+        }
+        7 => s.pending_actions.push(ACTION_CARPLAY)
+        8 => {
+            let next = (clamp_audio_source(s.audio_source) + 1) % 5
+            s.audio_source = next
+            s.pending_actions.push(ACTION_SET_AUDIO_SOURCE_BASE + next)
+            set_toast(mut s, "Audio source: ${audio_source_label(next)}")
+        }
+        9 => {
+            if s.call_state == CallState.Incoming {
+                s.pending_actions.push(ACTION_CALL_ANSWER)
+            } else {
+                s.pending_actions.push(ACTION_CALL_HANGUP)
+            }
+        }
+        10 => s.pending_actions.push(ACTION_VOICE_DIAL)
+        _ => {
+            s.camera_peek_on = !s.camera_peek_on
+            s.pending_actions.push(ACTION_CAMERA_PEEK_TOGGLE)
+        }
+    }
+}
+
+/// Dispatches a raw hardware key event, handling long-press and double-tap macros.
+pub fn hw_key_dispatch(mut s: DashModel, code: i32, key_type: i32, now_ms: i64) {
+    s.has_last_hw_key = true
+    s.last_hw_key_code = code
+    s.last_hw_key_type = key_type
+    if s.screen_off {
+        return
+    }
+    let slot = keymap_slot_for_code(code)
+    if slot < 0 {
+        return
+    }
+    let slot_idx = slot.to_u64()
+    if key_type == 1 {
+        s.hw_last_short_code = 0
+        let macro_action = hw_key_long_press_action(code)
+        let action = if macro_action > 0 { macro_action } else { s.keymap_slots[slot_idx] }
+        execute_keymap_action(mut s, action)
+        return
+    }
+    let double_action = hw_key_double_tap_action(code)
+    if double_action > 0 && s.hw_last_short_code == code {
+        let delta = now_ms - s.hw_last_short_ms
+        if delta >= 0 && delta <= KEYMAP_DOUBLE_TAP_MS.to_i64() {
+            s.hw_last_short_code = 0
+            execute_keymap_action(mut s, double_action)
+            return
+        }
+    }
+    if double_action > 0 {
+        s.hw_last_short_code = code
+        s.hw_last_short_ms = now_ms
+    }
+    execute_keymap_action(mut s, s.keymap_slots[slot_idx])
+}

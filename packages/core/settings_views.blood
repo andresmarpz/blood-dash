@@ -187,6 +187,16 @@ pub struct DrivingSettingsProps {
     pub passenger_override: bool = false
     pub motion_locked: bool = false
     pub motion_status: str = "Active"
+    pub camera_peek_on: bool = false
+    pub keymap_slots: [i32; 9] = [9, 8, 7, 3, 6, 2, 1, 9, 9]
+    pub keymap_live_label: str = "Last key pressed: —"
+    pub obd_connected: bool = false
+    pub obd_state_label: str = "Offline"
+    pub obd_battery_text: str = "—"
+    pub obd_coolant_text: str = "—"
+    pub obd_rpm_text: str = "—"
+    pub obd_ecu_speed_text: str = "—"
+    pub obd_dtcs_text: str = "OBD offline"
 }
 
 pub struct DrivingSettingsCallbacks<Msg> {
@@ -198,6 +208,13 @@ pub struct DrivingSettingsCallbacks<Msg> {
     pub on_open_trips: Option<Msg> = .None
     pub on_speed_alert: [Option<Msg>; 5] = [.None, .None, .None, .None, .None]
     pub on_toggle_motion_lock: Option<Msg> = .None
+    pub on_camera_peek: Option<Msg> = .None
+    pub on_cycle_key_binding: [Option<Msg>; 9] = [.None, .None, .None, .None, .None, .None, .None, .None, .None]
+    pub on_reset_keymap: Option<Msg> = .None
+    pub on_obd_connect: Option<Msg> = .None
+    pub on_obd_disconnect: Option<Msg> = .None
+    pub on_obd_read_dtcs: Option<Msg> = .None
+    pub on_obd_clear_dtcs: Option<Msg> = .None
 }
 
 /// Renders the `Driving` settings pane.
@@ -407,6 +424,190 @@ pub fn draw_driving_settings<Msg: std.Clone>(
                 v.end(move r)
             }
             .None => {}
+        }
+    }
+
+    // Group: Camera peek (optional; supplied by app wiring)
+    match cb.on_camera_peek.clone() {
+        .Some(msg) => {
+            let grp = v.open_col("camera_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+            defer v.end(move grp)
+            sv_group_header(mut v, "Reverse camera peek")
+            let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+            defer v.end(move card)
+            let outer = v.open_col("cam_peek", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Camera peek", "Temporarily preview the rear camera")
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            let lbl = if props.camera_peek_on { "Stop peek" } else { "Camera peek" }
+            graphite.compact_button(mut v, "peek_btn", lbl, graphite.CompactTone.Normal, false, 0.0, false, msg)
+            v.end(move end_g)
+            v.end(move r)
+        }
+        .None => {}
+    }
+
+    // Group: Steering wheel & panel keys (optional; supplied by app wiring)
+    let has_keymap = match cb.on_reset_keymap.clone() {
+        .Some(_) => true
+        .None => false
+    }
+    if has_keymap {
+        let grp = v.open_col("keymap_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Steering wheel & panel keys")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+
+        {
+            let outer = v.open_col("keymap_live_wrap", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, props.keymap_live_label.clone(), "Press any steering-wheel or panel key")
+            v.end(move r)
+            sv_draw_divider(mut v, true)
+        }
+
+        let ki: i32 = 0
+        while ki < 9 {
+            let idx = ki.to_u64()
+            match cb.on_cycle_key_binding[idx].clone() {
+                .Some(msg) => {
+                    let outer = v.open_col("keymap_row_wrap_${ki}", ui.Box { w: .Fill, h: .Hug })
+                    let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 62.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+                    v.on_click(msg.clone())
+                    sv_draw_copy(mut v, keymap_slot_label(ki), "")
+                    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+                    graphite.compact_button(
+                        mut v,
+                        "cycle_btn",
+                        keymap_action_label(props.keymap_slots[idx]),
+                        graphite.CompactTone.Normal,
+                        false,
+                        0.0,
+                        false,
+                        msg,
+                    )
+                    v.end(move end_g)
+                    v.end(move r)
+                    v.end(move outer)
+                    if ki < 8 {
+                        sv_draw_divider(mut v, true)
+                    }
+                }
+                .None => {}
+            }
+            ki = ki + 1
+        }
+
+        match cb.on_reset_keymap.clone() {
+            .Some(msg) => {
+                sv_draw_divider(mut v, true)
+                let outer = v.open_col("keymap_reset_wrap", ui.Box { w: .Fill, h: .Hug })
+                defer v.end(move outer)
+                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+                sv_draw_copy(mut v, "Reset defaults", "Restore Phone, Mode, Navi and panel keys")
+                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+                graphite.compact_button(
+                    mut v,
+                    "keymap_reset",
+                    "Reset defaults",
+                    graphite.CompactTone.Normal,
+                    false,
+                    0.0,
+                    false,
+                    msg,
+                )
+                v.end(move end_g)
+                v.end(move r)
+            }
+            .None => {}
+        }
+    }
+
+    // Group: OBD-II vehicle adapter (optional; supplied by app wiring)
+    let has_obd_connect = match cb.on_obd_connect.clone() {
+        .Some(_) => true
+        .None => false
+    }
+    if has_obd_connect {
+        let grp = v.open_col("obd_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "OBD-II vehicle adapter")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+
+        {
+            let outer = v.open_col("obd_state", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "OBD-II vehicle adapter", props.obd_state_label.clone())
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            let connect_msg = if props.obd_connected {
+                cb.on_obd_disconnect.clone()
+            } else {
+                cb.on_obd_connect.clone()
+            }
+            match connect_msg {
+                .Some(msg) => {
+                    let btn_lbl = if props.obd_connected { "Disconnect" } else { "Connect USB OBD" }
+                    graphite.compact_button(mut v, "obd_connect_btn", btn_lbl, graphite.CompactTone.Normal, false, 0.0, false, msg)
+                }
+                .None => {}
+            }
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, true)
+        }
+
+        {
+            let outer = v.open_col("obd_live", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let live_detail = "Battery ${props.obd_battery_text} · Coolant ${props.obd_coolant_text} · RPM ${props.obd_rpm_text} · ECU speed ${props.obd_ecu_speed_text}"
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Live telemetry", live_detail)
+            v.end(move r)
+            sv_draw_divider(mut v, true)
+        }
+
+        {
+            let outer = v.open_col("obd_actions", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Fault codes", "Read or clear stored trouble codes")
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            match cb.on_obd_read_dtcs.clone() {
+                .Some(msg) => {
+                    graphite.compact_button(mut v, "obd_read_btn", "Read codes", graphite.CompactTone.Normal, false, 0.0, false, msg)
+                }
+                .None => {}
+            }
+            match cb.on_obd_clear_dtcs.clone() {
+                .Some(msg) => {
+                    graphite.compact_button(mut v, "obd_clear_btn", "Clear codes", graphite.CompactTone.Danger, false, 0.0, false, msg)
+                }
+                .None => {}
+            }
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, true)
+        }
+
+        {
+            let outer = v.open_col("obd_dtcs_wrap", ui.Box {
+                w: .Fill
+                h: .Hug
+                gap: 6.0
+                pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 12.0 }
+            })
+            defer v.end(move outer)
+            sv_draw_copy(mut v, "Decoded fault codes", "")
+            let dtc_st = v.style(ui.Style {
+                color: .Some(graphite.c_quiet())
+                font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
+            })
+            v.text_box("dtc_list", props.obd_dtcs_text.clone(), .Fill, .Hug, dtc_st)
         }
     }
 }
@@ -1527,6 +1728,7 @@ pub struct SoundSettingsProps {
     pub scv_level: i32 = 0
     pub scv_boost_label: str = ""
     pub scv_boost_active: bool = false
+    pub audio_source: i32 = 0
 }
 
 pub struct SoundSettingsCallbacks<Msg> {
@@ -1535,6 +1737,7 @@ pub struct SoundSettingsCallbacks<Msg> {
     pub on_reset_eq: Msg
     pub on_center_stage: Msg
     pub on_scv_level: [Option<Msg>; 4] = [.None, .None, .None, .None]
+    pub on_audio_source: [Option<Msg>; 5] = [.None, .None, .None, .None, .None]
 }
 
 /// Renders the `Sound & EQ` settings pane across `EQ`, `Volume`, and `Balance` tabs.
@@ -1609,6 +1812,75 @@ pub fn draw_sound_settings<Msg: std.Clone>(
             let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
             defer v.end(move root)
             let card_st = sv_group_style(mut v)
+
+            let has_audio_source = match (
+                cb.on_audio_source[0u64].clone(),
+                cb.on_audio_source[1u64].clone(),
+                cb.on_audio_source[2u64].clone(),
+                cb.on_audio_source[3u64].clone(),
+                cb.on_audio_source[4u64].clone(),
+            ) {
+                (.Some(_), .Some(_), .Some(_), .Some(_), .Some(_)) => true
+                _ => false
+            }
+            if has_audio_source {
+                let outer = v.open_col("audio_source", ui.Box { w: .Fill, h: .Hug })
+                defer v.end(move outer)
+                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+                sv_draw_copy(mut v, "Audio source", "")
+                let tray_st = v.style(ui.Style {
+                    bg: .Some(graphite.c_base())
+                    radius: 12.0
+                    pad: ui.Insets.all(3.0)
+                })
+                let sel_st = v.style(ui.Style {
+                    bg: .Some(graphite.c_line())
+                    radius: 9.0
+                })
+                let unsel_st = v.style(ui.Style {
+                    pressed_bg: .Some(graphite.c_raised())
+                    radius: 9.0
+                })
+                let sel_txt_st = v.style(ui.Style {
+                    color: .Some(graphite.c_ink())
+                    font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+                    text_trim: ui.TextTrim.Cap
+                })
+                let unsel_txt_st = v.style(ui.Style {
+                    color: .Some(graphite.c_quiet())
+                    font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+                    text_trim: ui.TextTrim.Cap
+                })
+                let selected = clamp_i32_local(props.audio_source, 0, 4)
+                let tray = v.open_row("ch", ui.Box { w: .Hug, h: .Hug, style: tray_st })
+                let si: i32 = 0
+                while si < 5 {
+                    let active = si == selected
+                    let item_st = if active { sel_st } else { unsel_st }
+                    let txt_st = if active { sel_txt_st } else { unsel_txt_st }
+                    match cb.on_audio_source[si.to_u64()].clone() {
+                        .Some(msg) => {
+                            v.row_ix(
+                                si.to_u64(),
+                                ui.Box {
+                                    w: .Fixed { pt: 96.0 }
+                                    h: .Fixed { pt: 40.0 }
+                                    align: .Center
+                                    justify: .Center
+                                    style: item_st
+                                },
+                            ) { mut v =>
+                                v.on_click(msg)
+                                v.text("lbl", audio_source_short_label(si), txt_st)
+                            }
+                        }
+                        .None => {}
+                    }
+                    si = si + 1
+                }
+                v.end(move tray)
+                v.end(move r)
+            }
 
             {
                 let grp = v.open_col("vol_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
@@ -2307,7 +2579,7 @@ pub fn draw_system_settings<Msg: std.Clone>(
     props: SystemSettingsProps,
     cb: SystemSettingsCallbacks<Msg>,
 ) {
-    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
     defer v.end(move root)
     let card_st = sv_group_style(mut v)
 
@@ -3236,7 +3508,7 @@ pub fn draw_about_settings<Msg>(mut v: ui.View<Msg>, key: str, props: AboutSetti
                 lbl_st,
                 val_st,
             )
-            about_spec_row(mut v, "engine", "Engine", "Blood 0.0.27 · Native ARMv7 · Graphite UI", lbl_st, val_st)
+            about_spec_row(mut v, "engine", "Engine", "Blood 0.0.27 · Native Wasm/GLES2 · Graphite UI", lbl_st, val_st)
         }
 
         v.text("license", "Released under the MIT License", footer_st)

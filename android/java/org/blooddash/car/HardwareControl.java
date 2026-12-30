@@ -13,6 +13,8 @@ import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
+import android.media.audiofx.Equalizer;
+import android.media.audiofx.LoudnessEnhancer;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -43,6 +45,7 @@ public class HardwareControl {
         void onMediaPlayPause();
         void onMediaPlay();
         void onMediaPause();
+        void onHardwareKey(int keyCode, int keyType);
         void onVolumeUp();
         void onVolumeDown();
         void onMuteToggle();
@@ -66,6 +69,13 @@ public class HardwareControl {
     public static final int CMD_SET_DATETIME = 5301;
     public static final int CMD_SET_TIMEZONE = 5302;
     public static final int CMD_SET_SHORTCUTS = 5400;
+    public static final int CMD_SET_KEYMAP = 5701;
+
+    public static final String ACTION_CHANGE_SOURCE = "com.nwd.action.ACTION_CHANGE_SOURCE";
+    public static final String ACTION_BACKCAR_START = "com.zjinnova.zlink.action.BACKCAR_START";
+    public static final String ACTION_BACKCAR_STOP = "com.zjinnova.zlink.action.BACKCAR_STOP";
+    public static final int AUDIO_SOURCE_COUNT = 5;
+    public static final String DEFAULT_KEYMAP = "9,8,7,3,6,2,1,9,9";
 
     public static final String ACTION_SET_DISPLAY = "com.nwd.ACTION_SET_DISYPLAY";
     public static final String ACTION_SET_BACKLIGHT_SWITCH = "com.nwd.action.ACTION_SET_BACKLIGHT_SWITCH";
@@ -143,6 +153,8 @@ public class HardwareControl {
     private static final String PREF_SPEED_ALERT_KMH = "speed_alert_kmh";
     private static final String PREF_MOTION_LOCK = "motion_lock_enabled";
     private static final String PREF_SHORTCUTS = "cockpit_shortcuts";
+    private static final String PREF_KEYMAP = "steering_keymap";
+    private static final String PREF_AUDIO_SOURCE = "audio_source";
     private static final String PREF_RETURN_PILL = "return_pill_enabled";
     private static final String PREF_AUTO_ZRAM = "auto_zram_enabled";
     private static final int[] SPEED_ALERT_CHOICES_KMH = {0, 60, 80, 100, 120};
@@ -248,10 +260,15 @@ public class HardwareControl {
 
     private Object settingFeature = null;
     private boolean settingServiceBound = false;
+    private boolean settingServiceBinding = false;
+    private boolean cameraPeekActive = false;
+    private Equalizer fallbackEq = null;
+    private LoudnessEnhancer fallbackLoudness = null;
 
     private final ServiceConnection settingServiceConnection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
+            settingServiceBinding = false;
             // Avoid raw Binder.transact with unverified transaction codes; use Stub reflection when present.
             try {
                 Class<?> stub = Class.forName(SETTING_FEATURE_STUB);
@@ -261,11 +278,18 @@ public class HardwareControl {
                 settingFeature = null;
                 Log.d(TAG, "SettingFeature stub unavailable, using broadcast/fallback paths: " + t.getMessage());
             }
+            if (settingFeature != null) {
+                releaseFallbackAudioEffects();
+            } else {
+                applyFallbackAudioEffects();
+            }
         }
 
         @Override
         public void onServiceDisconnected(ComponentName name) {
             settingFeature = null;
+            settingServiceBinding = false;
+            applyFallbackAudioEffects();
         }
     };
 
@@ -385,14 +409,24 @@ public class HardwareControl {
     }
 
     private void bindSettingService() {
-        if (!isPackageInstalled(SETTING_SERVICE_PKG)) return;
+        settingServiceBinding = false;
+        if (!isPackageInstalled(SETTING_SERVICE_PKG)) {
+            applyFallbackAudioEffects();
+            return;
+        }
         try {
             Intent intent = new Intent(ACTION_SETTING_SERVICE);
             intent.setPackage(SETTING_SERVICE_PKG);
             settingServiceBound = context.bindService(intent, settingServiceConnection, Context.BIND_AUTO_CREATE);
+            settingServiceBinding = settingServiceBound;
+            if (!settingServiceBinding) {
+                applyFallbackAudioEffects();
+            }
         } catch (Exception e) {
             settingServiceBound = false;
+            settingServiceBinding = false;
             Log.w(TAG, "Unable to bind setting service: " + e.getMessage());
+            applyFallbackAudioEffects();
         }
     }
 
@@ -441,6 +475,7 @@ public class HardwareControl {
     private void handleHardwareKey(int key, int type) {
         Listener l = listener;
         if (l == null) return;
+        l.onHardwareKey(key, type);
         if (screenOff) {
             setScreenOff(false);
             l.onWakeRequested();
@@ -720,7 +755,7 @@ public class HardwareControl {
         if (band < 0 || band > 2) return;
         int clamped = clamp(db, EQ_MIN_DB, EQ_MAX_DB);
         prefs.edit().putInt(PREF_EQ_BAND_PREFIX + band, clamped).apply();
-        // Verify exact SettingFeature EQ param types on T3 hardware before issuing Binder writes.
+        applyFallbackAudioEffects();
     }
 
     public int getEqBand(int band) {
@@ -741,6 +776,7 @@ public class HardwareControl {
     /** Enables or disables loudness / heavy bass boost. */
     public void setLoudness(boolean enabled) {
         prefs.edit().putBoolean(PREF_LOUDNESS, enabled).apply();
+        applyFallbackAudioEffects();
     }
 
     public boolean isLoudnessEnabled() {
@@ -763,6 +799,87 @@ public class HardwareControl {
 
     public int getFader() {
         return prefs.getInt(PREF_FADER, DEFAULT_FADER);
+    }
+
+    /** Applies real Android Equalizer + LoudnessEnhancer shaping only when SettingFeature Binder is absent. */
+    private void applyFallbackAudioEffects() {
+        if (released) return;
+        if (settingFeature != null || settingServiceBinding) {
+            releaseFallbackAudioEffects();
+            return;
+        }
+        try {
+            if (fallbackEq == null) {
+                fallbackEq = new Equalizer(0, 0);
+            }
+            int bands = fallbackEq.getNumberOfBands();
+            if (bands > 0) {
+                short[] range = fallbackEq.getBandLevelRange();
+                int min = range != null && range.length >= 2 ? range[0] : -1500;
+                int max = range != null && range.length >= 2 ? range[1] : 1500;
+                int bass = clamp(getEqBand(0), EQ_MIN_DB, EQ_MAX_DB);
+                int mid = clamp(getEqBand(1), EQ_MIN_DB, EQ_MAX_DB);
+                int treble = clamp(getEqBand(2), EQ_MIN_DB, EQ_MAX_DB);
+                if (bands == 1) {
+                    setFallbackBand(fallbackEq, bands, 0, mid, min, max);
+                } else {
+                    setFallbackBand(fallbackEq, bands, 0, bass, min, max);
+                    setFallbackBand(fallbackEq, bands, bands / 2, mid, min, max);
+                    setFallbackBand(fallbackEq, bands, bands - 1, treble, min, max);
+                    if (bands >= 5) {
+                        setFallbackBand(fallbackEq, bands, 1, bass, min, max);
+                        setFallbackBand(fallbackEq, bands, bands - 2, treble, min, max);
+                    }
+                }
+                fallbackEq.setEnabled(true);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Android Equalizer fallback unavailable: " + t.getMessage());
+        }
+        try {
+            if (fallbackLoudness == null) {
+                fallbackLoudness = new LoudnessEnhancer(0);
+            }
+            boolean loud = isLoudnessEnabled();
+            fallbackLoudness.setTargetGain(loud ? 600 : 0);
+            fallbackLoudness.setEnabled(loud);
+        } catch (Throwable t) {
+            Log.w(TAG, "Android LoudnessEnhancer fallback unavailable: " + t.getMessage());
+        }
+    }
+
+    private void setFallbackBand(Equalizer eq, int bands, int band, int db, int min, int max) {
+        if (eq == null || band < 0 || band >= bands) return;
+        try {
+            int level = clamp(db * 100, min, max);
+            eq.setBandLevel((short) band, (short) level);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void releaseFallbackAudioEffects() {
+        if (fallbackEq != null) {
+            try {
+                fallbackEq.setEnabled(false);
+            } catch (Throwable ignored) {
+            }
+            try {
+                fallbackEq.release();
+            } catch (Throwable ignored) {
+            }
+            fallbackEq = null;
+        }
+        if (fallbackLoudness != null) {
+            try {
+                fallbackLoudness.setEnabled(false);
+            } catch (Throwable ignored) {
+            }
+            try {
+                fallbackLoudness.release();
+            } catch (Throwable ignored) {
+            }
+            fallbackLoudness = null;
+        }
     }
 
     // ---------------------------------------------------------------- brightness & display
@@ -1598,6 +1715,79 @@ public class HardwareControl {
         prefs.edit().putString(PREF_SHORTCUTS, normalizeShortcuts(raw)).apply();
     }
 
+    /** Compact serialized steering-wheel/panel key bindings synced to Blood string slot 37. */
+    public String getKeymapSerialized() {
+        String raw = prefs.getString(PREF_KEYMAP, DEFAULT_KEYMAP);
+        return normalizeKeymap(raw);
+    }
+
+    public void setKeymapSerialized(String raw) {
+        prefs.edit().putString(PREF_KEYMAP, normalizeKeymap(raw)).apply();
+    }
+
+    private static String normalizeKeymap(String raw) {
+        String[] defaults = DEFAULT_KEYMAP.split(",");
+        int[] slots = new int[9];
+        for (int i = 0; i < slots.length && i < defaults.length; i++) {
+            try {
+                slots[i] = clamp(Integer.parseInt(defaults[i].trim()), 0, 11);
+            } catch (Exception e) {
+                slots[i] = 0;
+            }
+        }
+        if (raw != null && raw.length() > 0) {
+            String[] tokens = raw.split(",", -1);
+            for (int i = 0; i < slots.length && i < tokens.length; i++) {
+                try {
+                    slots[i] = clamp(Integer.parseInt(tokens[i].trim()), 0, 11);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < slots.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(slots[i]);
+        }
+        return sb.toString();
+    }
+
+    /** Persists active audio source label index (0 Bluetooth, 1 Android, 2 CarPlay, 3 Radio, 4 USB/AUX). */
+    public int getAudioSource() {
+        return clamp(prefs.getInt(PREF_AUDIO_SOURCE, 0), 0, AUDIO_SOURCE_COUNT - 1);
+    }
+
+    public void setAudioSource(int idx) {
+        int src = clamp(idx, 0, AUDIO_SOURCE_COUNT - 1);
+        prefs.edit().putInt(PREF_AUDIO_SOURCE, src).apply();
+        Intent intent = new Intent(ACTION_CHANGE_SOURCE);
+        intent.putExtra("extra_source_id", (byte) src);
+        context.sendBroadcast(intent);
+    }
+
+    public boolean isCameraPeekActive() {
+        return cameraPeekActive;
+    }
+
+    /** Temporarily previews the rear camera via ZLink reverse-camera actions when available. */
+    public void toggleCameraPeek() {
+        boolean next = !cameraPeekActive;
+        boolean hasZlink = isPackageInstalled("com.zjinnova.zlink");
+        boolean hasBackcar = isPackageInstalled("com.nwd.backcar") || isPackageInstalled("com.nwd.kernel");
+        if (!hasZlink && !hasBackcar) {
+            cameraPeekActive = false;
+            notifyStatus("No reverse camera service available");
+            return;
+        }
+        Intent intent = new Intent(next ? ACTION_BACKCAR_START : ACTION_BACKCAR_STOP);
+        if (hasZlink) {
+            intent.setPackage("com.zjinnova.zlink");
+        }
+        context.sendBroadcast(intent);
+        cameraPeekActive = next;
+        notifyStatus(next ? "Camera peek on" : "Camera peek off");
+    }
+
     private static String normalizeShortcuts(String raw) {
         int[] dock = {0, 1, 2, 3, 4};
         int[] shade = {0, 1, 2, 3};
@@ -2049,6 +2239,7 @@ public class HardwareControl {
             setReverseAudioMode(getReverseAudioMode());
             setReverseAutoSwitch(isReverseAutoSwitchEnabled());
             setReverseMirror(isReverseMirrorEnabled());
+            applyFallbackAudioEffects();
 
             manualTimeSet = !isAutoTimeEnabled();
             if (!isAutoTimezoneEnabled()) {
@@ -2493,6 +2684,7 @@ public class HardwareControl {
 
     public void release() {
         released = true;
+        releaseFallbackAudioEffects();
         cancelVolumeClamp();
         mainHandler.removeCallbacksAndMessages(null);
         try {

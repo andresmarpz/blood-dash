@@ -739,6 +739,12 @@ pub struct SpeedTripProps<Msg> {
     pub altitude_text: str = "—"
     pub satellites_text: str = "—"
     pub max_speed_text: str = "—"
+    pub obd_speed_fallback: bool = false
+    pub obd_connected: bool = false
+    pub obd_coolant_text: str = "—"
+    pub obd_rpm_text: str = "—"
+    pub obd_battery_text: str = "—"
+    pub obd_dtcs_text: str = "—"
     pub on_tap: Option<Msg> = .None
     pub on_reset: Option<Msg> = .None
 }
@@ -774,12 +780,15 @@ pub fn speed_trip<Msg: std.Clone>(
     props: SpeedTripProps<Msg>,
 ) {
     let has_fix = props.state == GpsState.Driving || props.state == GpsState.Parked
+    let has_speed = has_fix || props.obd_speed_fallback
+    let is_obd = props.mode == 2
+    let obd_offline = is_obd && !props.obd_connected
     let scale_max = if std.f32.is_finite(props.scale_max) && props.scale_max > 0.0 {
         props.scale_max
     } else {
         SPEED_MAX
     }
-    let target_speed = if has_fix {
+    let target_speed = if has_speed {
         let clamped = if props.speed_kmh < 0.0 {
             0.0
         } else if props.speed_kmh > scale_max {
@@ -805,12 +814,18 @@ pub fn speed_trip<Msg: std.Clone>(
     let speed_unit = props.speed_unit.clone()
     let distance_unit = props.distance_unit.clone()
 
-    let (readout_val, readout_sub, readout_sub_col) = match props.state {
-        GpsState.Driving => ("${speed_int}", speed_unit.clone(), c_active())
-        GpsState.Parked => ("${speed_int}", speed_unit.clone(), c_active())
-        GpsState.Acquiring => ("—", "Acquiring GPS", c_sky_blue())
-        GpsState.SignalLost => ("—", "Signal lost", c_danger())
-        GpsState.GpsOff => ("—", "GPS off", c_quiet())
+    let (readout_val, readout_sub, readout_sub_col) = if obd_offline {
+        ("—", "OBD offline", c_quiet())
+    } else if props.obd_speed_fallback {
+        ("${speed_int}", "OBD", c_active())
+    } else {
+        match props.state {
+            GpsState.Driving => ("${speed_int}", speed_unit.clone(), c_active())
+            GpsState.Parked => ("${speed_int}", speed_unit.clone(), c_active())
+            GpsState.Acquiring => ("—", "Acquiring GPS", c_sky_blue())
+            GpsState.SignalLost => ("—", "Signal lost", c_danger())
+            GpsState.GpsOff => if is_obd { ("—", "OBD ready", c_quiet()) } else { ("—", "GPS off", c_quiet()) }
+        }
     }
 
     let (dist_txt, time_txt, avg_txt, stats_opacity): (str, str, str, f32) = match props.state {
@@ -821,9 +836,9 @@ pub fn speed_trip<Msg: std.Clone>(
         GpsState.GpsOff => ("—", "—", "—", 1.0f32)
     }
 
-    let is_acquiring = props.state == GpsState.Acquiring
+    let is_acquiring = props.state == GpsState.Acquiring && !props.obd_speed_fallback
     let is_compass = props.mode == 1
-    let alert_on = props.alert_active && has_fix
+    let alert_on = props.alert_active && has_speed
 
     let card_st = v.style(ui.Style {
         bg: .Some(c_panel())
@@ -833,7 +848,7 @@ pub fn speed_trip<Msg: std.Clone>(
         pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 18.0 }
     })
     let speed_st = v.style(ui.Style {
-        color: .Some(if alert_on { c_danger() } else if has_fix { c_ink() } else { c_quiet() })
+        color: .Some(if alert_on { c_danger() } else if has_speed { c_ink() } else { c_quiet() })
         font: font_sized(52.0, ui.FACE_SEMIBOLD, -0.03, true)
         text_trim: ui.TextTrim.Cap
     })
@@ -945,7 +960,7 @@ pub fn speed_trip<Msg: std.Clone>(
                     }
                     let r_in = r_out - tick_len
 
-                    let (ink, width): (ui.Color, f32) = if has_fix {
+                    let (ink, width): (ui.Color, f32) = if has_speed {
                         if i <= lit_ticks && speed_clamped > 0.5 {
                             (if alert_on { c_danger() } else { c_tick_lit() }, 4.1f32)
                         } else if (i % 4) == 0 {
@@ -972,8 +987,8 @@ pub fn speed_trip<Msg: std.Clone>(
                     i += 1
                 }
 
-                // Bright white pointer needle when GPS has a valid fix.
-                if has_fix {
+                // Bright white pointer needle when GPS or OBD speed is valid.
+                if has_speed {
                     let needle_deg = start_deg + frac * span_deg
                     let nrad = (needle_deg - 90.0) * std.f32.PI / 180.0
                     let nca = std.f32.cos(nrad)
@@ -1067,7 +1082,7 @@ pub fn speed_trip<Msg: std.Clone>(
                     "mode_pill",
                     ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: mode_pill_st },
                 ) { mut v =>
-                    v.text("lbl", if is_compass { "Compass" } else { "Trip" }, mode_txt_st)
+                    v.text("lbl", if is_obd { "OBD" } else if is_compass { "Compass" } else { "Trip" }, mode_txt_st)
                 }
                 if props.state != GpsState.GpsOff {
                     if props.on_reset is .Some(reset_msg) {
@@ -1095,6 +1110,20 @@ pub fn speed_trip<Msg: std.Clone>(
                     draw_trip_stat(mut v, "alt", "Altitude", props.altitude_text.clone(), "", compass_lbl_st, compass_val_st, stat_unit_st)
                     draw_trip_stat(mut v, "sats", "Satellites", props.satellites_text.clone(), "", compass_lbl_st, compass_val_st, stat_unit_st)
                     draw_trip_stat(mut v, "max", "Max speed", props.max_speed_text.clone(), "", compass_lbl_st, compass_val_st, stat_unit_st)
+                }
+            } else if is_obd {
+                v.row(
+                    "obd_row",
+                    ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, style: stats_row_st },
+                ) { mut v =>
+                    let coolant_txt = if props.obd_connected { props.obd_coolant_text.clone() } else { "—" }
+                    let rpm_txt = if props.obd_connected { props.obd_rpm_text.clone() } else { "—" }
+                    let batt_txt = if props.obd_connected { props.obd_battery_text.clone() } else { "—" }
+                    let dtc_txt = if props.obd_connected { props.obd_dtcs_text.clone() } else { "—" }
+                    draw_trip_stat(mut v, "coolant", "Coolant", coolant_txt, "", compass_lbl_st, stat_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "rpm", "RPM", rpm_txt, "", compass_lbl_st, stat_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "battery", "Battery", batt_txt, "", compass_lbl_st, stat_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "dtcs", "DTCs", dtc_txt, "", compass_lbl_st, stat_val_st, stat_unit_st)
                 }
             } else {
                 v.row(

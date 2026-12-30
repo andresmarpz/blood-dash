@@ -193,7 +193,6 @@ public class OverlayService extends Service {
         private int startX;
         private int startY;
         private boolean dragging;
-        private boolean pressed;
 
         PillView(Context context, WindowManager.LayoutParams lp, int widthPx, int heightPx) {
             super(context);
@@ -258,7 +257,6 @@ public class OverlayService extends Service {
                     startX = lp.x;
                     startY = lp.y;
                     dragging = false;
-                    pressed = true;
                     invalidate();
                     return true;
                 case MotionEvent.ACTION_MOVE: {
@@ -266,7 +264,6 @@ public class OverlayService extends Service {
                     float dy = event.getRawY() - downRawY;
                     if (!dragging && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
                         dragging = true;
-                        pressed = false;
                     }
                     if (dragging) {
                         int maxX = Math.max(0, screenW - widthPx);
@@ -282,7 +279,6 @@ public class OverlayService extends Service {
                     return true;
                 }
                 case MotionEvent.ACTION_UP:
-                    pressed = false;
                     if (dragging) {
                         snapToEdgeAndPersist();
                         invalidate();
@@ -292,7 +288,6 @@ public class OverlayService extends Service {
                     dragging = false;
                     return true;
                 case MotionEvent.ACTION_CANCEL:
-                    pressed = false;
                     dragging = false;
                     invalidate();
                     return true;

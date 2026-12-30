@@ -143,6 +143,7 @@ public class DashActivity extends Activity {
     private AppManagerBridge appManagerBridge;
     private MediaSessionBridge mediaSessionBridge;
     private SystemHealthBridge healthBridge;
+    private ObdBridge obdBridge;
     private int pendingFilesRootId = -1;
     private int pendingHealthAction = -1;
     private boolean lastMediaActive = false;
@@ -198,10 +199,7 @@ public class DashActivity extends Activity {
     private final Runnable clearToastRunnable = new Runnable() {
         @Override
         public void run() {
-            if (statusToast.length() > 0) {
-                statusToast = "";
-                pushState();
-            }
+            statusToast = "";
         }
     };
 
@@ -329,6 +327,11 @@ public class DashActivity extends Activity {
             int cpuFreqMhz, int cpuTempC);
 
     private native void nativeSetAdbWifi(boolean enabled);
+
+    private native void nativeOnHwKey(int keyCode, int keyType, long elapsedMs);
+
+    private native void nativeSetObd(
+            int connected, int batteryTenths, int coolantC, int rpm, int ecuSpeedKmh);
 
     private native void nativeSetState(
             int btState, int carplayState, int isPlaying,
@@ -495,7 +498,22 @@ public class DashActivity extends Activity {
                         pushTripData();
                         if (hardwareControl != null) {
                             nativeSetString(28, hardwareControl.getShortcutsSerialized());
+                            nativeSetString(37, hardwareControl.getKeymapSerialized());
+                            nativeSetString(38, String.valueOf(hardwareControl.getAudioSource()));
                             nativeSetHeadlights(hardwareControl.isHeadlightOn());
+                        }
+                        if (obdBridge != null && obdBridge.isConnected()) {
+                            nativeSetObd(
+                                    1,
+                                    obdBridge.getBatteryTenths(),
+                                    obdBridge.getCoolantC(),
+                                    obdBridge.getRpm(),
+                                    obdBridge.getEcuSpeedKmh());
+                        } else {
+                            nativeSetObd(0, 0, -100, 0, 0);
+                        }
+                        if (statusToast.length() > 0) {
+                            nativeSetString(3, statusToast);
                         }
                         if (appManagerBridge != null) appManagerBridge.onResume();
                         if (mediaSessionBridge != null) mediaSessionBridge.refresh();
@@ -623,6 +641,12 @@ public class DashActivity extends Activity {
             if (cmdId == HardwareControl.CMD_SET_SHORTCUTS) {
                 hardwareControl.setShortcutsSerialized(payload);
                 nativeSetString(28, hardwareControl.getShortcutsSerialized());
+                return;
+            }
+            if (cmdId == HardwareControl.CMD_SET_KEYMAP) {
+                hardwareControl.setKeymapSerialized(payload);
+                nativeSetString(37, hardwareControl.getKeymapSerialized());
+                if (glView != null && surfaceReady) glView.requestRender();
                 return;
             }
         }
@@ -773,6 +797,49 @@ public class DashActivity extends Activity {
         carPlayWatchdog = new CarPlayWatchdog(this);
         carPlayWatchdog.setBluetoothBridge(bluetoothBridge);
         hardwareControl = new HardwareControl(this);
+        obdBridge = new ObdBridge(this);
+        obdBridge.setListener(new ObdBridge.Listener() {
+            @Override
+            public void onState(final boolean connected, final int batteryTenths, final int coolantC,
+                                final int rpm, final int ecuSpeedKmh) {
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed) return;
+                        if (surfaceReady) {
+                            nativeSetObd(connected ? 1 : 0, batteryTenths, coolantC, rpm, ecuSpeedKmh);
+                            if (glView != null) glView.requestRender();
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onDtcs(final String codes) {
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed) return;
+                        if (surfaceReady) {
+                            nativeSetString(39, codes == null ? "" : codes);
+                            if (glView != null) glView.requestRender();
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onStatusMessage(final String message) {
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed) return;
+                        showStatusToast(message);
+                        if (glView != null && surfaceReady) glView.requestRender();
+                    }
+                });
+            }
+        });
         healthBridge = new SystemHealthBridge(this);
         healthBridge.setHardwareControl(hardwareControl);
         hardwareControl.setHealthBridge(healthBridge);
@@ -821,12 +888,14 @@ public class DashActivity extends Activity {
             }
 
             @Override
-            public void onSettingsRestored(int[] values, String shortcuts, String timezoneOverride) {
+            public void onSettingsRestored(int[] values, String shortcuts, String timezoneOverride, String keymap) {
                 if (hardwareControl == null) return;
                 hardwareControl.applyRestoredSettings(values, shortcuts, timezoneOverride);
+                if (keymap != null) hardwareControl.setKeymapSerialized(keymap);
                 if (!surfaceReady) return;
                 nativeSetSettings(hardwareControl.snapshotSettings());
                 nativeSetString(28, hardwareControl.getShortcutsSerialized());
+                nativeSetString(37, hardwareControl.getKeymapSerialized());
                 if (bluetoothBridge != null) {
                     bluetoothBridge.setAutoReconnect(hardwareControl.isAutoReconnectEnabled());
                 }
@@ -884,6 +953,13 @@ public class DashActivity extends Activity {
             public void onMediaPlay() { mediaPlay(); }
             @Override
             public void onMediaPause() { mediaPause(); }
+            @Override
+            public void onHardwareKey(int keyCode, int keyType) {
+                if (!surfaceReady) return;
+                nativeOnHwKey(keyCode, keyType, SystemClock.elapsedRealtime());
+                drainActions();
+                if (glView != null) glView.requestRender();
+            }
             @Override
             public void onVolumeUp() {
                 int pct = hardwareControl.adjustVolumeByStep(1);
@@ -1362,8 +1438,11 @@ public class DashActivity extends Activity {
         if (reverseCameraActive) return;
         mainHandler.removeCallbacks(clearToastRunnable);
         statusToast = message == null ? "" : message;
-        pushState();
         if (statusToast.length() > 0) {
+            if (surfaceReady) {
+                nativeSetString(3, statusToast);
+                if (glView != null) glView.requestRender();
+            }
             mainHandler.postDelayed(clearToastRunnable, STATUS_TOAST_MS);
         }
     }
@@ -1379,8 +1458,9 @@ public class DashActivity extends Activity {
             String bridgeToast = bluetoothBridge.getStatusToast();
             if (bridgeToast != null && !bridgeToast.equals(lastBridgeToast)) {
                 lastBridgeToast = bridgeToast;
-                if (bridgeToast.length() > 0 && !reverseCameraActive) {
+                if (bridgeToast.length() > 0 && !reverseCameraActive && surfaceReady) {
                     statusToast = bridgeToast;
+                    nativeSetString(3, bridgeToast);
                     mainHandler.removeCallbacks(clearToastRunnable);
                     mainHandler.postDelayed(clearToastRunnable, STATUS_TOAST_MS);
                 }
@@ -1454,10 +1534,9 @@ public class DashActivity extends Activity {
                     wifiBridge.getSavedMask(),
                     wifiBridge.getConnectedIdx());
         }
-        String effectiveToast = reverseCameraActive ? "" : statusToast;
         nativeSetState(btState, carplayState, isPlaying ? 1 : 0,
                 pairedCount, activePairedIdx,
-                btDevice, trackTitle, trackArtist, effectiveToast);
+                btDevice, trackTitle, trackArtist, "");
         boolean wirelessCarPlay = carPlayWatchdog != null && !carPlayWatchdog.isUsbCarPlay();
         nativeSetCarPlayMode(wirelessCarPlay ? 1 : 0);
         if (glView != null) {
@@ -1528,6 +1607,7 @@ public class DashActivity extends Activity {
         mainHandler.removeCallbacks(clockTicker);
         mainHandler.post(clockTicker);
         if (healthBridge != null) healthBridge.onResume();
+        if (obdBridge != null) obdBridge.setForeground(true);
         if (gpsMonitor != null && gpsMonitor.hasLocationPermission()) {
             gpsMonitor.start();
         }
@@ -1554,6 +1634,7 @@ public class DashActivity extends Activity {
         activityResumed = false;
         mainHandler.removeCallbacks(clockTicker);
         if (healthBridge != null) healthBridge.onPause();
+        if (obdBridge != null) obdBridge.setForeground(false);
         glView.onPause();
         syncReturnPillOverlay();
         super.onPause();
@@ -1574,6 +1655,7 @@ public class DashActivity extends Activity {
         } catch (Exception ignored) {
         }
         if (healthBridge != null) healthBridge.release();
+        if (obdBridge != null) obdBridge.release();
         if (bluetoothBridge != null) bluetoothBridge.release();
         if (carPlayWatchdog != null) carPlayWatchdog.release();
         if (hardwareControl != null) hardwareControl.release();
@@ -1870,6 +1952,24 @@ public class DashActivity extends Activity {
                 if (hardwareControl != null) hardwareControl.deleteTripAtIndex(code - 7550);
             } else if (code >= 7600 && code <= 7700) {
                 if (hardwareControl != null) hardwareControl.applyScvVolume(code - 7600);
+            } else if (code >= 7790 && code <= 7795) {
+                if (code == 7790) {
+                    if (hardwareControl != null) hardwareControl.toggleCameraPeek();
+                } else if (code == 7791) {
+                    if (obdBridge != null) obdBridge.connect();
+                } else if (code == 7792) {
+                    if (obdBridge != null) obdBridge.disconnect();
+                } else if (code == 7793) {
+                    if (obdBridge != null) obdBridge.readDtcs();
+                } else if (code == 7794) {
+                    if (obdBridge != null) obdBridge.clearDtcs();
+                } else if (code == 7795) {
+                    if (bluetoothBridge != null) bluetoothBridge.voiceDial();
+                }
+            } else if (code >= 7800 && code <= 7804) {
+                int src = code - 7800;
+                if (hardwareControl != null) hardwareControl.setAudioSource(src);
+                if (surfaceReady) nativeSetString(38, String.valueOf(src));
             } else if (code == SystemHealthBridge.ACTION_EXPORT_DIAGNOSTICS
                     || code == SystemHealthBridge.ACTION_BACKUP_SETTINGS
                     || code == SystemHealthBridge.ACTION_RESTORE_SETTINGS) {

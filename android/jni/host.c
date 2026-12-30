@@ -229,7 +229,6 @@ static WasmBuf g_wb_str2 = {0, 0};
 static WasmBuf g_wb_str3 = {0, 0};
 static WasmBuf g_wb_str4 = {0, 0};
 static WasmBuf g_wb_str5 = {0, 0};
-static WasmBuf g_wb_str6 = {0, 0};
 static WasmBuf g_wb_adv = {0, 0};
 static WasmBuf g_wb_settings = {0, 0};
 
@@ -1502,7 +1501,7 @@ static void push_jstring_slot(JNIEnv* env, int slot, jstring value) {
         return;
     }
     size_t max_len = 256u;
-    if (slot == 15 || slot == 20) max_len = 1024u;
+    if (slot == 15 || slot == 20 || slot == 39) max_len = 1024u;
     else if (slot == 26) max_len = 2048u;
     u32 ptr = ensure_wasm_buf(&g_wb_str, (u32)max_len, 4u);
     wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
@@ -1886,6 +1885,33 @@ Java_org_blooddash_car_DashActivity_nativeSetAdbWifi(
     pthread_mutex_lock(&g_lock);
     if (g_wasm_ready && g_handle) {
         w2c_blood__dash_dash_set_adb_wifi(&g_inst, g_handle, enabled ? 1u : 0u);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeOnHwKey(
+        JNIEnv* env, jobject thiz, jint keyCode, jint keyType, jlong elapsedMs) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_on_hw_key(
+            &g_inst, g_handle, (u32)keyCode, (u32)keyType, (int64_t)elapsedMs);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetObd(
+        JNIEnv* env, jobject thiz,
+        jint connected, jint batteryTenths, jint coolantC, jint rpm, jint ecuSpeedKmh) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_obd(
+            &g_inst, g_handle,
+            (u32)connected, (u32)batteryTenths, (u32)coolantC,
+            (u32)rpm, (u32)ecuSpeedKmh);
     }
     pthread_mutex_unlock(&g_lock);
 }

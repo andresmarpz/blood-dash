@@ -47,7 +47,7 @@ public class AppManagerBridge {
     private static final String PREFS_NAME = "blood_dash_apps";
     private static final String KEY_FAVORITES = "favorites";
     private static final String SELF_PACKAGE = "org.blooddash.car";
-    private static final Pattern PACKAGE_PATTERN = Pattern.compile("^[A-Za-z0-9_.]+$");
+    private static final Pattern PACKAGE_PATTERN = Pattern.compile("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$");
 
     public interface Sink {
         void begin();
@@ -301,6 +301,14 @@ public class AppManagerBridge {
         }
     }
 
+    private boolean isPackageInstalled(String pkg) {
+        try {
+            return pm.getPackageInfo(pkg, 0) != null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public void launchApp(final String pkg) {
         if (!isValidPackage(pkg)) {
             notifyStatus("Invalid package");
@@ -337,6 +345,15 @@ public class AppManagerBridge {
         new Thread(new Runnable() {
             @Override
             public void run() {
+                if (!isPackageInstalled(pkg)) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            notifyStatus("App not installed");
+                        }
+                    });
+                    return;
+                }
                 final boolean rooted = runSuCommand("am force-stop " + pkg);
                 mainHandler.post(new Runnable() {
                     @Override
@@ -369,6 +386,15 @@ public class AppManagerBridge {
         new Thread(new Runnable() {
             @Override
             public void run() {
+                if (!isPackageInstalled(pkg)) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            notifyStatus("App not installed");
+                        }
+                    });
+                    return;
+                }
                 final boolean rooted = runSuCommand(
                         "rm -rf /data/data/" + pkg + "/cache/* /sdcard/Android/data/" + pkg + "/cache/*");
                 mainHandler.post(new Runnable() {

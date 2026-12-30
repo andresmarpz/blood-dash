@@ -107,7 +107,18 @@ public class NotificationBridge extends NotificationListenerService {
 
     public static List<Entry> snapshot() {
         synchronized (LOCK) {
-            return new ArrayList<Entry>(sEntries);
+            List<Entry> out = new ArrayList<Entry>(sEntries.size());
+            for (Entry e : sEntries) {
+                out.add(new Entry(
+                        e.key,
+                        e.appName,
+                        e.title,
+                        e.text,
+                        formatTimeLabel(e.postTime),
+                        e.clearable,
+                        e.postTime));
+            }
+            return out;
         }
     }
 

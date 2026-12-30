@@ -74,7 +74,7 @@ priv fn cq_locked_model(speed: f32) -> DashModel {
     m
 }
 
-test "SpeedTrip cycles Trip/Compass and speed alert fires once per excursion with -5 km/h hysteresis" {
+test "SpeedTrip cycles Trip/Compass/OBD and speed alert fires once per excursion with -5 km/h hysteresis" {
     // Mode toggle and GpsOff permission behavior
     let m = DashModel.new()
     m.host_gps_active = true
@@ -83,6 +83,8 @@ test "SpeedTrip cycles Trip/Compass and speed alert fires once per excursion wit
     let cmds = ui.Cmds.new<DashMsg>()
     on(mut m, DashMsg.DemoCycleSpeed, mut cmds)
     assert m.speed_card_mode == 1
+    on(mut m, DashMsg.DemoCycleSpeed, mut cmds)
+    assert m.speed_card_mode == 2
     on(mut m, DashMsg.DemoCycleSpeed, mut cmds)
     assert m.speed_card_mode == 0
 

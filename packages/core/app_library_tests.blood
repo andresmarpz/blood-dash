@@ -221,3 +221,21 @@ test "app library filter pill cycles categories and filters grid tiles" {
     sc.step_with(s, mut sh, text, draw_app_lib_test)
     assert sc.rect_of(tile_id_for(1u64, graphite.AppId.YouTube)) is .Some
 }
+
+test "app package validation rejects traversal and malformed segments" {
+    assert app_package_valid("com.spotify.music")
+    assert app_package_valid("com.android.documentsui")
+    assert app_package_valid("a.b")
+    assert app_package_valid("org_1.app_2")
+    assert !app_package_valid("")
+    assert !app_package_valid(".")
+    assert !app_package_valid("..")
+    assert !app_package_valid("com..evil")
+    assert !app_package_valid(".com.evil")
+    assert !app_package_valid("com.evil.")
+    assert !app_package_valid("com/evil")
+    assert !app_package_valid("com.evil;rm -rf /")
+    assert !app_package_valid("1com.evil")
+    assert !app_package_valid("com.1evil")
+    assert !app_package_valid("com.evil-app")
+}
