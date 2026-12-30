@@ -96,6 +96,10 @@ pub const ACTION_AUTO_NIGHT_MODE_BASE: i32 = 6900
 pub const ACTION_NIGHT_TINT_MODE_BASE: i32 = 6910
 pub const ACTION_NIGHT_TINT_AUTO_BASE: i32 = 6920
 pub const ACTION_REQUEST_LOCATION_PERM: i32 = 7502
+pub const ACTION_SPEED_ALERT_BEEP: i32 = 7503
+pub const ACTION_SPEED_ALERT_BASE: i32 = 6950
+pub const ACTION_MOTION_LOCK_BASE: i32 = 6970
+pub const CMD_SET_SHORTCUTS: i32 = 5400
 pub const ACTION_VOLUME_HUD_POS_BASE: i32 = 5960
 pub const VOLUME_HUD_DURATION_NS: u64 = 2_400_000_000u64
 
@@ -111,6 +115,8 @@ pub enum Screen {
 pub enum DashMsg {
     // Top bar & global navigation
     OpenCarPlay
+    LaunchCarPlay
+    RestartCarPlayQuick
     OpenVideo
     OpenAppLibrary
     OpenFiles
@@ -171,6 +177,8 @@ pub enum DashMsg {
     ToggleCameraReverse
     ToggleMirrorCamera
     ToggleBtAutoResume
+    SetSpeedAlert { kmh: i32 }
+    ToggleMotionLock
 
     // Trips & parked modal
     OpenTrips
@@ -249,6 +257,10 @@ pub enum DashMsg {
     // App Library & Dock
     CycleAppCategory
     LaunchApp { app: graphite.AppId }
+    CycleDockSlot { idx: i32 }
+    CycleShadeSlot { idx: i32 }
+    ResetShortcuts
+    LaunchDockShortcut { idx: i32 }
 
     // Files browser
     FilesSelectRoot { root: StorageRoot }
@@ -373,6 +385,9 @@ pub struct DashModel {
     pub mirror_camera: bool = true
     pub bt_auto_resume: bool = true
     pub reverse_active: bool = false
+    pub speed_alert_kmh: i32 = 0
+    pub motion_lock_enabled: bool = true
+    pub passenger_override: bool = false
 
     // Connections
     pub auto_reconnect: bool = true
@@ -403,6 +418,12 @@ pub struct DashModel {
     pub vol_nav: i32 = 54
     pub vol_calls: i32 = 66
     pub vol_wake: i32 = 30
+
+    // Smart SpeedTrip card, gestures & customizable Dock / Quick Shade slots
+    pub speed_card_mode: i32 = 0
+    pub speed_alert_active: bool = false
+    pub dock_slots: [i32; 5] = [0, 1, 2, 3, 4]
+    pub shade_slots: [i32; 4] = [0, 1, 2, 3]
 
     // Display
     pub day_brightness: i32 = 86
@@ -628,6 +649,332 @@ pub fn distance_unit_label(imperial: bool) -> str {
     if imperial { "mi" } else { "km" }
 }
 
+// ---------- Smart SpeedTrip, Motion Lock & Custom Shortcuts ----------
+
+pub fn speed_alert_choices_kmh() -> [i32; 5] {
+    [0, 60, 80, 100, 120]
+}
+
+pub fn normalize_speed_alert_kmh(v: i32) -> i32 {
+    if v <= 30 { 0 }
+    else if v <= 70 { 60 }
+    else if v <= 90 { 80 }
+    else if v <= 110 { 100 }
+    else { 120 }
+}
+
+pub fn speed_alert_to_index(kmh: i32) -> i32 {
+    let n = normalize_speed_alert_kmh(kmh)
+    if n == 0 { 0 }
+    else if n == 60 { 1 }
+    else if n == 80 { 2 }
+    else if n == 100 { 3 }
+    else { 4 }
+}
+
+pub fn speed_alert_display_value(kmh: i32, imperial: bool) -> i32 {
+    let n = normalize_speed_alert_kmh(kmh)
+    if n == 0 {
+        0
+    } else if imperial {
+        std.f32.round(n.to_f32() * KMH_TO_MPH).to_i32()
+    } else {
+        n
+    }
+}
+
+pub fn speed_alert_choice_label(kmh: i32, imperial: bool) -> str {
+    let n = normalize_speed_alert_kmh(kmh)
+    if n == 0 {
+        "Off"
+    } else if imperial {
+        "${speed_alert_display_value(n, true)} mph"
+    } else {
+        "${n} km/h"
+    }
+}
+
+pub fn speed_alert_choice_labels(imperial: bool) -> [str; 5] {
+    let choices = speed_alert_choices_kmh()
+    [
+        speed_alert_choice_label(choices[0u64], imperial),
+        speed_alert_choice_label(choices[1u64], imperial),
+        speed_alert_choice_label(choices[2u64], imperial),
+        speed_alert_choice_label(choices[3u64], imperial),
+        speed_alert_choice_label(choices[4u64], imperial),
+    ]
+}
+
+pub fn speed_alert_badge_text(kmh: i32, imperial: bool) -> str {
+    let n = normalize_speed_alert_kmh(kmh)
+    if n == 0 {
+        ""
+    } else {
+        "LIMIT ${speed_alert_display_value(n, imperial)}"
+    }
+}
+
+/// Pure-Blood over-speed alert state machine with -5 km/h re-arm hysteresis.
+pub fn update_speed_alert(mut s: DashModel) {
+    let limit = normalize_speed_alert_kmh(s.speed_alert_kmh)
+    if limit <= 0 {
+        s.speed_alert_active = false
+        return
+    }
+    let thresh = limit.to_f32()
+    if s.speed_alert_active {
+        if s.speed_kmh <= thresh - 5.0 {
+            s.speed_alert_active = false
+        }
+    } else if s.speed_kmh >= thresh {
+        s.speed_alert_active = true
+        s.pending_actions.push(ACTION_SPEED_ALERT_BEEP)
+    }
+}
+
+pub fn model_carplay_connected(s: DashModel) -> bool {
+    s.carplay_state == 2
+}
+
+pub fn compass_heading_label(heading_deg: i32) -> str {
+    if heading_deg < 0 {
+        return "—"
+    }
+    let d = ((heading_deg % 360) + 360) % 360
+    let card = bearing_cardinal(d.to_f32())
+    let pad = if d < 10 {
+        "00${d}"
+    } else if d < 100 {
+        "0${d}"
+    } else {
+        "${d}"
+    }
+    "${card} · ${pad}°"
+}
+
+pub fn compass_altitude_label(altitude_m: i32, imperial: bool) -> str {
+    if altitude_m < 0 {
+        return "—"
+    }
+    if imperial {
+        let feet = std.f32.round(altitude_m.to_f32() * 3.28084).to_i32()
+        "${feet} ft"
+    } else {
+        "${altitude_m} m"
+    }
+}
+
+pub fn compass_satellites_label(satellites: i32) -> str {
+    let n = if satellites < 0 { 0 } else { satellites }
+    "${n} sats"
+}
+
+pub fn compass_max_speed_label(max_kmh: i32, imperial: bool) -> str {
+    let v = avg_speed_display(max_kmh, imperial)
+    "${v} ${speed_unit_label(imperial)}"
+}
+
+/// Pure-Blood speed-gated Driving safety lock (strictly above 15 km/h while Driving).
+pub fn is_motion_locked(m: DashModel) -> bool {
+    m.motion_lock_enabled
+        && !m.passenger_override
+        && m.speed_kmh > 15.0
+        && (m.gps_state is graphite.GpsState.Driving)
+}
+
+pub fn motion_lock_status_label(s: DashModel) -> str {
+    if !s.motion_lock_enabled {
+        "Off"
+    } else if s.passenger_override {
+        "Passenger override"
+    } else {
+        "Active"
+    }
+}
+
+pub const DOCK_SLOT_COUNT: u64 = 5u64
+pub const SHADE_SLOT_COUNT: u64 = 4u64
+pub const DOCK_SHORTCUT_COUNT: i32 = 10
+pub const SHADE_TILE_COUNT: i32 = 8
+
+pub fn default_dock_slots() -> [i32; 5] {
+    [0, 1, 2, 3, 4]
+}
+
+pub fn default_shade_slots() -> [i32; 4] {
+    [0, 1, 2, 3]
+}
+
+pub fn clamp_dock_shortcut(id: i32) -> i32 {
+    clamp_i32(id, 0, DOCK_SHORTCUT_COUNT - 1)
+}
+
+pub fn clamp_shade_tile(id: i32) -> i32 {
+    clamp_i32(id, 0, SHADE_TILE_COUNT - 1)
+}
+
+pub fn next_dock_shortcut(id: i32) -> i32 {
+    let n = clamp_dock_shortcut(id)
+    if n + 1 >= DOCK_SHORTCUT_COUNT { 0 } else { n + 1 }
+}
+
+pub fn next_shade_tile(id: i32) -> i32 {
+    let n = clamp_shade_tile(id)
+    if n + 1 >= SHADE_TILE_COUNT { 0 } else { n + 1 }
+}
+
+pub fn dock_shortcut_label(id: i32) -> str {
+    match clamp_dock_shortcut(id) {
+        0 => "CarPlay"
+        1 => "Music / BT"
+        2 => "Video"
+        3 => "Files"
+        4 => "Settings"
+        5 => "Apps"
+        6 => "Night Panel"
+        7 => "Screen Off"
+        8 => "Trips"
+        _ => "Restart CarPlay"
+    }
+}
+
+pub fn shade_tile_label(id: i32) -> str {
+    match clamp_shade_tile(id) {
+        0 => "Wi-Fi"
+        1 => "Bluetooth"
+        2 => "Night dim"
+        3 => "Screen off"
+        4 => "Night Panel"
+        5 => "Mute audio"
+        6 => "Trips"
+        _ => "Restart CarPlay"
+    }
+}
+
+pub fn encode_shortcuts(s: DashModel) -> str {
+    "${s.dock_slots[0u64]},${s.dock_slots[1u64]},${s.dock_slots[2u64]},${s.dock_slots[3u64]},${s.dock_slots[4u64]}|${s.shade_slots[0u64]},${s.shade_slots[1u64]},${s.shade_slots[2u64]},${s.shade_slots[3u64]}"
+}
+
+priv fn parse_compact_i32_list(s: str, start: u64, end: u64) -> Vec<i32> {
+    let out: Vec<i32> = Vec.with_capacity<i32>(8u64)
+    if end <= start {
+        return move out
+    }
+    let v: i32 = 0
+    let neg = false
+    let in_num = false
+    let i = start
+    while i < end {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            v = v * 10 + (b - 48u8).to_i32()
+            in_num = true
+        } else if b == 45u8 && !in_num {
+            neg = true
+        } else {
+            if in_num {
+                out.push(if neg { -v } else { v })
+                v = 0
+                neg = false
+                in_num = false
+            } else {
+                neg = false
+            }
+        }
+        i += 1u64
+    }
+    if in_num {
+        out.push(if neg { -v } else { v })
+    }
+    move out
+}
+
+pub fn apply_shortcuts_serialized(mut s: DashModel, text: str) {
+    s.dock_slots = default_dock_slots()
+    s.shade_slots = default_shade_slots()
+    let total = text.len()
+    if total == 0u64 {
+        return
+    }
+    let bar = total
+    let i = 0u64
+    while i < total {
+        if text.byte(i) == 124u8 {
+            bar = i
+            break
+        }
+        i += 1u64
+    }
+    let dock_part = parse_compact_i32_list(text, 0u64, bar)
+    let shade_start = if bar < total { bar + 1u64 } else { total }
+    let shade_part = parse_compact_i32_list(text, shade_start, total)
+    let di = 0u64
+    while di < dock_part.len() && di < DOCK_SLOT_COUNT {
+        s.dock_slots[di] = clamp_dock_shortcut(dock_part[di])
+        di += 1u64
+    }
+    let si = 0u64
+    while si < shade_part.len() && si < SHADE_SLOT_COUNT {
+        s.shade_slots[si] = clamp_shade_tile(shade_part[si])
+        si += 1u64
+    }
+}
+
+pub fn model_shortcuts_sync_payload(s: DashModel) -> str {
+    encode_shortcuts(s)
+}
+
+priv fn motion_guard(mut s: DashModel) -> bool {
+    if is_motion_locked(s) {
+        s.power_dialog_open = false
+        s.dock_open = false
+        s.quick_shade_open = false
+        s.confirm_kind = ConfirmKind.MotionLockOverride
+        s.confirm_subject_idx = 0
+        true
+    } else {
+        false
+    }
+}
+
+priv fn push_shortcuts_command(mut s: DashModel) {
+    s.push_command(CMD_SET_SHORTCUTS, encode_shortcuts(s))
+}
+
+pub fn trigger_dock_shortcut(mut s: DashModel, shortcut_id: i32) {
+    let id = clamp_dock_shortcut(shortcut_id)
+    s.dock_open = false
+    match id {
+        0 => s.pending_actions.push(ACTION_CARPLAY)
+        1 => s.pending_actions.push(ACTION_APP_MUSIC)
+        2 => s.pending_actions.push(ACTION_VIDEO)
+        3 => {
+            s.screen = Screen.Files
+            s.pending_actions.push(ACTION_FILES_OPEN_ROOT_BASE + storage_root_id(s.files.root))
+        }
+        4 => {
+            s.screen = Screen.Settings
+            s.connections_sub = ConnectionsSubView.Overview
+        }
+        5 => s.screen = Screen.AppLibrary
+        6 => open_night_panel(mut s)
+        7 => {
+            if !s.screen_off {
+                s.screen_off = true
+                s.pending_actions.push(5901)
+            }
+        }
+        8 => {
+            s.trips_modal_open = true
+        }
+        _ => {
+            if !motion_guard(mut s) {
+                s.pending_actions.push(ACTION_RESTART_CARPLAY)
+            }
+        }
+    }
+}
+
 // ---------- Offline solar / auto dimming / night tint state ----------
 
 pub fn model_local_min(s: DashModel) -> i32 {
@@ -734,6 +1081,7 @@ pub fn model_solar_shade_summary(s: DashModel) -> str {
 pub fn open_night_panel(mut s: DashModel) {
     s.dock_open = false
     s.quick_shade_open = false
+    s.trips_modal_open = false
     s.power_dialog_open = false
     s.eq_presets_open = false
     s.timezone_picker_open = false
@@ -838,6 +1186,10 @@ pub fn clone_trips_for_model(s: DashModel) -> Vec<TripRecord> {
 }
 
 pub fn model_archive_current_trip(mut s: DashModel) {
+    if !(s.trip_km > 0.0 || s.trip_min > 0 || s.trip_max_kmh > 0) {
+        set_toast(mut s, "No active trip to archive")
+        return
+    }
     let label = "${format_date(s.weekday, s.date_month, s.date_day)} · ${format_clock(s.clock_hour, s.clock_minute, s.clock_24h)}"
     let rec = TripRecord {
         id: s.next_trip_id
@@ -1182,6 +1534,61 @@ priv fn confirm_subject_name(s: DashModel) -> str {
     }
 }
 
+priv fn dock_shortcut_app_id(id: i32) -> Option<graphite.AppId> {
+    match clamp_dock_shortcut(id) {
+        0 => .Some(graphite.AppId.CarPlay)
+        1 => .Some(graphite.AppId.Music)
+        2 => .Some(graphite.AppId.YouTube)
+        3 => .Some(graphite.AppId.Files)
+        4 => .Some(graphite.AppId.Settings)
+        _ => .None
+    }
+}
+
+priv fn dock_shortcut_icon(id: i32) -> graphite.PhosphorIcon {
+    match clamp_dock_shortcut(id) {
+        5 => graphite.PhosphorIcon.DotsNine
+        6 => graphite.PhosphorIcon.Moon
+        7 => graphite.PhosphorIcon.MonitorOff
+        8 => graphite.PhosphorIcon.NavigationArrow
+        _ => graphite.PhosphorIcon.ArrowClockwise
+    }
+}
+
+priv fn draw_dock_action_tile<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: graphite.PhosphorIcon,
+    msg: Msg,
+) {
+    let tile_st = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.srgb(0x36u8, 0x36u8, 0x36u8, 1.0)
+            to: ui.Color.srgb(0x27u8, 0x27u8, 0x27u8, 1.0)
+            vertical: true
+            rim_alpha: 0.14
+        })
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: 72.0 * 0.21
+        clip_children: true
+        pressed_opacity: .Some(0.84)
+    })
+    v.stack(
+        key,
+        ui.Box {
+            w: .Fixed { pt: 72.0 }
+            h: .Fixed { pt: 72.0 }
+            align: .Center
+            justify: .Center
+            style: tile_st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        graphite.phosphor_icon(mut v, "glyph", icon, 32.0, graphite.c_ink())
+    }
+}
+
 priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
     let root_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
@@ -1289,7 +1696,15 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                         speed_unit: speed_unit_label(s.unit_imperial).clone()
                         distance_unit: distance_unit_label(s.unit_imperial).clone()
                         scale_max: if s.unit_imperial { 120.0 } else { 200.0 }
+                        mode: s.speed_card_mode
+                        alert_active: s.speed_alert_active
+                        alert_limit_label: speed_alert_badge_text(s.speed_alert_kmh, s.unit_imperial)
+                        heading_text: compass_heading_label(s.gps_heading_deg)
+                        altitude_text: compass_altitude_label(s.gps_altitude_m, s.unit_imperial)
+                        satellites_text: compass_satellites_label(s.gps_satellites)
+                        max_speed_text: compass_max_speed_label(s.trip_max_kmh, s.unit_imperial)
                         on_tap: .Some(DashMsg.DemoCycleSpeed)
+                        on_reset: .Some(DashMsg.OpenConfirm { kind: ConfirmKind.ResetTrip, subject_idx: 0 })
                     },
                 )
             }
@@ -1342,14 +1757,19 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                     v.row("dock_scrim_left", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                         v.on_click(DashMsg.CloseDock)
                     }
-                    let items: [(graphite.AppId, DashMsg); 5] = [
-                        (graphite.AppId.YouTube, DashMsg.LaunchApp { app: graphite.AppId.YouTube }),
-                        (graphite.AppId.CarPlay, DashMsg.LaunchApp { app: graphite.AppId.CarPlay }),
-                        (graphite.AppId.Equalizer, DashMsg.LaunchApp { app: graphite.AppId.Equalizer }),
-                        (graphite.AppId.Files, DashMsg.LaunchApp { app: graphite.AppId.Files }),
-                        (graphite.AppId.Settings, DashMsg.LaunchApp { app: graphite.AppId.Settings }),
-                    ]
-                    graphite.app_dock_items(mut v, "dock", 72.0, items)
+                    graphite.app_dock(mut v, "dock") { mut v =>
+                        let di = 0u64
+                        while di < DOCK_SLOT_COUNT {
+                            let sid = clamp_dock_shortcut(s.dock_slots[di])
+                            let msg = DashMsg.LaunchDockShortcut { idx: di.to_i32() }
+                            let tile_key = "slot_${di}"
+                            match dock_shortcut_app_id(sid) {
+                                .Some(app) => graphite.app_key(mut v, tile_key, app, 72.0, msg)
+                                .None => draw_dock_action_tile(mut v, tile_key, dock_shortcut_icon(sid), msg)
+                            }
+                            di += 1u64
+                        }
+                    }
                     v.row("dock_scrim_right", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                         v.on_click(DashMsg.CloseDock)
                     }
@@ -1378,6 +1798,12 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     mirror_camera: s.mirror_camera
                     bt_auto_resume: s.bt_auto_resume
                     parked_summary: model_parked_summary(s)
+                    speed_alert_kmh: s.speed_alert_kmh
+                    unit_imperial: s.unit_imperial
+                    motion_lock_enabled: s.motion_lock_enabled
+                    passenger_override: s.passenger_override
+                    motion_locked: is_motion_locked(s)
+                    motion_status: motion_lock_status_label(s)
                 },
                 DrivingSettingsCallbacks<DashMsg> {
                     on_toggle_auto_carplay: DashMsg.ToggleAutoCarPlay
@@ -1386,6 +1812,14 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     on_toggle_mirror_camera: DashMsg.ToggleMirrorCamera
                     on_toggle_bt_auto_resume: .Some(DashMsg.ToggleBtAutoResume)
                     on_open_trips: .Some(DashMsg.OpenTrips)
+                    on_speed_alert: [
+                        .Some(DashMsg.SetSpeedAlert { kmh: 0 }),
+                        .Some(DashMsg.SetSpeedAlert { kmh: 60 }),
+                        .Some(DashMsg.SetSpeedAlert { kmh: 80 }),
+                        .Some(DashMsg.SetSpeedAlert { kmh: 100 }),
+                        .Some(DashMsg.SetSpeedAlert { kmh: 120 }),
+                    ]
+                    on_toggle_motion_lock: .Some(DashMsg.ToggleMotionLock)
                 },
                 |mode| DashMsg.SetReverseAudio { mode },
             )
@@ -1539,6 +1973,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     reverse_audio: s.reverse_audio
                     balance: s.balance
                     fader: s.fader
+                    unit_imperial: s.unit_imperial
                     scv_level: s.scv_level
                     scv_boost_label: model_scv_badge(s)
                     scv_boost_active: model_scv_active(s)
@@ -1580,6 +2015,8 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     night_tint_mode: s.night_tint_mode
                     night_tint_auto: s.night_tint_auto
                     solar_subtitle: model_solar_subtitle(s)
+                    dock_slots: s.dock_slots
+                    shade_slots: s.shade_slots
                 },
                 DisplaySettingsCallbacks<DashMsg> {
                     on_toggle_dim_headlights: DashMsg.ToggleDimHeadlights
@@ -1600,6 +2037,20 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     ]
                     on_toggle_night_tint_auto: [.Some(DashMsg.ToggleNightTintAuto)]
                     on_open_night_panel: [.Some(DashMsg.OpenNightPanel)]
+                    on_cycle_dock_slot: [
+                        .Some(DashMsg.CycleDockSlot { idx: 0 }),
+                        .Some(DashMsg.CycleDockSlot { idx: 1 }),
+                        .Some(DashMsg.CycleDockSlot { idx: 2 }),
+                        .Some(DashMsg.CycleDockSlot { idx: 3 }),
+                        .Some(DashMsg.CycleDockSlot { idx: 4 }),
+                    ]
+                    on_cycle_shade_slot: [
+                        .Some(DashMsg.CycleShadeSlot { idx: 0 }),
+                        .Some(DashMsg.CycleShadeSlot { idx: 1 }),
+                        .Some(DashMsg.CycleShadeSlot { idx: 2 }),
+                        .Some(DashMsg.CycleShadeSlot { idx: 3 }),
+                    ]
+                    on_reset_shortcuts: .Some(DashMsg.ResetShortcuts)
                 },
                 |pct| DashMsg.SetDayBrightness { pct },
                 |pct| DashMsg.SetNightBrightness { pct },
@@ -1687,12 +2138,16 @@ priv fn draw_settings(s: DashModel, mut v: ui.View<DashMsg>) {
     v.stack("settings_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("settings_root", ui.Box { w: .Fill, h: .Fill, gap: 20.0, style: root_st }) { mut v =>
             graphite.settings_header(mut v, "hdr", title, DashMsg.BackNav) { mut v =>
+                let cp_connected = model_carplay_connected(s)
                 if s.settings_section == graphite.SettingsSection.SoundEq {
-                    graphite.sound_tabs(mut v, "stabs", s.sound_tab, clock_str.clone(), |tab| DashMsg.SelectSoundTab { tab })
+                    graphite.sound_tabs_carplay(mut v, "stabs", s.sound_tab, clock_str.clone(), cp_connected, .Some(DashMsg.LaunchCarPlay), |tab| DashMsg.SelectSoundTab { tab })
                 } else if s.settings_section == graphite.SettingsSection.System {
-                    system_tabs(mut v, "stabs", s.system_tab, clock_str.clone(), |tab| DashMsg.SelectSystemTab { tab })
+                    system_tabs_carplay(mut v, "stabs", s.system_tab, clock_str.clone(), cp_connected, .Some(DashMsg.LaunchCarPlay), |tab| DashMsg.SelectSystemTab { tab })
                 } else {
-                    v.text("clk", clock_str.clone(), clk_st)
+                    v.row("trailing_row", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                        graphite.carplay_return_pill(mut v, "carplay_return", cp_connected, DashMsg.LaunchCarPlay)
+                        v.text("clk", clock_str.clone(), clk_st)
+                    }
                 }
             }
             v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 24.0 }) { mut v =>
@@ -1753,6 +2208,7 @@ priv fn draw_quick_shade(s: DashModel, mut v: ui.View<DashMsg>) {
             vol_media: s.vol_media
             muted: s.muted
             solar_summary: model_solar_shade_summary(s)
+            shade_slots: s.shade_slots
         },
         QuickShadeCallbacks<DashMsg> {
             on_close: DashMsg.CloseQuickShade
@@ -1763,6 +2219,9 @@ priv fn draw_quick_shade(s: DashModel, mut v: ui.View<DashMsg>) {
             on_toggle_night_dim: DashMsg.ToggleNightDim
             on_screen_off: DashMsg.PowerSelect { action: graphite.PowerAction.ScreenOff }
             on_open_night_panel: DashMsg.OpenNightPanel
+            on_toggle_mute: .Some(DashMsg.ToggleMute)
+            on_open_trips: .Some(DashMsg.OpenTrips)
+            on_restart_carplay: .Some(DashMsg.RestartCarPlayQuick)
         },
         |pct| DashMsg.SetShadeBrightness { pct },
         |pct| DashMsg.SetShadeVolume { pct },
@@ -1976,8 +2435,9 @@ priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
     draw_volume_hud(s, mut v)
     draw_keyboard(s, mut v)
 
+    let night_panel_has_fix = s.gps_state == graphite.GpsState.Driving || s.gps_state == graphite.GpsState.Parked
     let speed_val = std.f32.round(speed_display(s.speed_kmh, s.unit_imperial)).to_i32()
-    let speed_text = "${speed_val}"
+    let speed_text = if night_panel_has_fix { "${speed_val}" } else { "—" }
     night_panel_overlay(
         mut v,
         "night_panel",
@@ -2006,11 +2466,13 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
         Screen.Settings => draw_settings(s, mut v)
         Screen.AppLibrary => {
             v.stack("app_lib_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                draw_app_library_clock(
+                draw_app_library_clock_carplay(
                     mut v,
                     "app_lib",
                     format_clock(s.clock_hour, s.clock_minute, s.clock_24h),
                     s.app_category,
+                    model_carplay_connected(s),
+                    .Some(DashMsg.LaunchCarPlay),
                     DashMsg.BackHome,
                     DashMsg.CycleAppCategory,
                     |app| DashMsg.LaunchApp { app },
@@ -2020,10 +2482,12 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
         }
         Screen.Files => {
             v.stack("files_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                draw_files_view_clock(
+                draw_files_view_clock_carplay(
                     mut v,
                     "files",
                     format_clock(s.clock_hour, s.clock_minute, s.clock_24h),
+                    model_carplay_connected(s),
+                    .Some(DashMsg.LaunchCarPlay),
                     s.files,
                     FilesViewActions<DashMsg> {
                         on_back: DashMsg.BackHome
@@ -2120,10 +2584,10 @@ priv fn bt_guard_reset(mut s: DashModel) -> bool {
     false
 }
 
-pub const SETTINGS_COUNT: u64 = 38u64
+pub const SETTINGS_COUNT: u64 = 40u64
 
 /// Applies persisted head-unit settings in ABI slot order with full range clamping.
-pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 38]) {
+pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 40]) {
     m.eq_preset_idx = clamp_i32(vals[0u64], 0, 8)
     m.loudness = vals[1u64] != 0
     m.eq_bass = graphite.clamp_db(vals[2u64])
@@ -2167,6 +2631,12 @@ pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 38]) {
     m.night_tint_auto = vals[35u64] != 0
     m.scv_level = clamp_scv_level(vals[36u64])
     m.bt_auto_resume = vals[37u64] != 0
+    m.speed_alert_kmh = normalize_speed_alert_kmh(vals[38u64])
+    m.motion_lock_enabled = vals[39u64] != 0
+    m.speed_alert_active = false
+    if !m.motion_lock_enabled {
+        m.passenger_override = false
+    }
     if m.auto_time {
         sync_manual_from_live(mut m)
     }
@@ -2312,11 +2782,26 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
     match move msg {
         DashMsg.OpenCarPlay => {
             if s.carplay_state == 3 {
-                s.confirm_kind = ConfirmKind.RestartCarPlay
-                s.confirm_subject_idx = 0
+                if !motion_guard(mut s) {
+                    s.confirm_kind = ConfirmKind.RestartCarPlay
+                    s.confirm_subject_idx = 0
+                }
             } else {
                 s.pending_actions.push(ACTION_CARPLAY)
             }
+        }
+        DashMsg.LaunchCarPlay => {
+            s.dock_open = false
+            s.quick_shade_open = false
+            s.pending_actions.push(ACTION_CARPLAY)
+        }
+        DashMsg.RestartCarPlayQuick => {
+            if motion_guard(mut s) {
+                return
+            }
+            s.dock_open = false
+            s.quick_shade_open = false
+            s.pending_actions.push(ACTION_RESTART_CARPLAY)
         }
         DashMsg.OpenVideo => s.pending_actions.push(ACTION_VIDEO)
         DashMsg.OpenAppLibrary => {
@@ -2345,6 +2830,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let p = clamp_pct(pct)
             s.vol_media = p
             if p > 0 { s.muted = false }
+            s.scv.last_level = s.scv_level
             s.scv.rebase_to(p)
             s.pending_actions.push(4000 + p)
         }
@@ -2407,14 +2893,26 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                     s.pending_actions.push(5900 + if s.screen_off { 1 } else { 0 })
                 }
                 graphite.PowerAction.RestartSystem => {
-                    s.confirm_kind = ConfirmKind.RestartUnit
+                    if !motion_guard(mut s) {
+                        s.confirm_kind = ConfirmKind.RestartUnit
+                    }
                 }
                 graphite.PowerAction.ShutDown => {
-                    s.confirm_kind = ConfirmKind.Shutdown
+                    if !motion_guard(mut s) {
+                        s.confirm_kind = ConfirmKind.Shutdown
+                    }
                 }
             }
         }
         DashMsg.OpenConfirm { kind, subject_idx } => {
+            let destructive = kind == ConfirmKind.Shutdown
+                || kind == ConfirmKind.RestartUnit
+                || kind == ConfirmKind.RestartCarPlay
+                || kind == ConfirmKind.RestartBluetooth
+                || kind == ConfirmKind.ResetBtModule
+            if destructive && motion_guard(mut s) {
+                return
+            }
             s.confirm_kind = kind
             s.confirm_subject_idx = subject_idx
         }
@@ -2423,7 +2921,19 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let kind = s.confirm_kind
             let idx = s.confirm_subject_idx
             s.confirm_kind = ConfirmKind.None
+            let destructive = kind == ConfirmKind.Shutdown
+                || kind == ConfirmKind.RestartUnit
+                || kind == ConfirmKind.RestartCarPlay
+                || kind == ConfirmKind.RestartBluetooth
+                || kind == ConfirmKind.ResetBtModule
+            if destructive && motion_guard(mut s) {
+                return
+            }
             match kind {
+                ConfirmKind.MotionLockOverride => {
+                    s.passenger_override = true
+                    set_toast(mut s, "Passenger override active")
+                }
                 ConfirmKind.Shutdown => s.pending_actions.push(ACTION_SHUTDOWN)
                 ConfirmKind.RestartUnit => s.pending_actions.push(ACTION_REBOOT)
                 ConfirmKind.RestartCarPlay => s.pending_actions.push(ACTION_RESTART_CARPLAY)
@@ -2516,7 +3026,11 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         }
         DashMsg.MediaNext => s.pending_actions.push(ACTION_MEDIA_NEXT)
         DashMsg.ToggleMute => {
+            let was_muted = s.muted
             s.muted = !s.muted
+            if was_muted && !s.muted {
+                s.scv.last_output_pct = clamp_scv_pct(s.scv.base_volume_pct)
+            }
             if s.volume_hud_visible {
                 s.volume_hud_remaining_ns = VOLUME_HUD_DURATION_NS
             }
@@ -2556,24 +3070,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
         }
         DashMsg.DemoCycleSpeed => {
-            if s.host_gps_active {
-                if s.gps_state == graphite.GpsState.GpsOff {
-                    s.pending_actions.push(ACTION_REQUEST_LOCATION_PERM)
-                } else {
-                    s.confirm_kind = ConfirmKind.ResetTrip
-                    s.confirm_subject_idx = 0
-                }
+            if s.host_gps_active && s.gps_state == graphite.GpsState.GpsOff {
+                s.pending_actions.push(ACTION_REQUEST_LOCATION_PERM)
             } else {
-                s.gps_state = graphite.GpsState.Driving
-                s.speed_kmh = if s.speed_kmh < 40.0 {
-                    48.0
-                } else if s.speed_kmh < 90.0 {
-                    112.0
-                } else if s.speed_kmh < 150.0 {
-                    164.0
-                } else {
-                    0.0
-                }
+                s.speed_card_mode = if s.speed_card_mode == 1 { 0 } else { 1 }
             }
         }
 
@@ -2612,6 +3112,20 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.ToggleBtAutoResume => {
             s.bt_auto_resume = !s.bt_auto_resume
             s.pending_actions.push(ACTION_BT_AUTO_RESUME_BASE + if s.bt_auto_resume { 1 } else { 0 })
+        }
+        DashMsg.SetSpeedAlert { kmh } => {
+            let n = normalize_speed_alert_kmh(kmh)
+            s.speed_alert_kmh = n
+            s.speed_alert_active = false
+            s.pending_actions.push(ACTION_SPEED_ALERT_BASE + speed_alert_to_index(n))
+            update_speed_alert(mut s)
+        }
+        DashMsg.ToggleMotionLock => {
+            s.motion_lock_enabled = !s.motion_lock_enabled
+            if !s.motion_lock_enabled {
+                s.passenger_override = false
+            }
+            s.pending_actions.push(ACTION_MOTION_LOCK_BASE + if s.motion_lock_enabled { 1 } else { 0 })
         }
 
         // Trips & parked
@@ -2656,6 +3170,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             set_toast(mut s, "Bluetooth: ${s.bt_name}")
         }
         DashMsg.EditBtName => {
+            if motion_guard(mut s) { return }
             s.keyboard.open_text(
                 KEY_PURPOSE_BT_NAME,
                 "Bluetooth name",
@@ -2669,6 +3184,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             )
         }
         DashMsg.EditBtPin => {
+            if motion_guard(mut s) { return }
             s.keyboard.open_pin(
                 KEY_PURPOSE_BT_PIN,
                 "Pairing PIN",
@@ -2735,6 +3251,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
         }
         DashMsg.ResetBtModule => {
+            if motion_guard(mut s) { return }
             s.confirm_kind = ConfirmKind.ResetBtModule
             s.confirm_subject_idx = 0
         }
@@ -2756,6 +3273,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             } else if !secured {
                 s.pending_actions.push(ACTION_WIFI_CONNECT_BASE + i)
             } else {
+                if motion_guard(mut s) { return }
                 s.wifi_pending_ssid = raw.clone()
                 s.keyboard.open_text(
                     KEY_PURPOSE_WIFI_WPA,
@@ -2803,6 +3321,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.wifi_connected = false
         }
         DashMsg.AddHiddenWifi => {
+            if motion_guard(mut s) { return }
             s.wifi_pending_ssid = ""
             s.keyboard.open_text(
                 KEY_PURPOSE_WIFI_HIDDEN_SSID,
@@ -2846,6 +3365,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 || (s.scv.last_output_pct >= 0 && s.scv.last_output_pct != s.vol_media)
             s.scv_level = lvl
             s.pending_actions.push(ACTION_SCV_LEVEL_BASE + lvl)
+            s.scv.last_level = lvl
+            s.scv.driver_base_pct = s.vol_media
+            s.scv.base_volume_pct = s.vol_media
             s.scv.applied_boost_pct = 0
             s.scv.active = false
             s.scv.anchor_speed_kmh = s.scv.filtered_speed_kmh - SCV_HYSTERESIS_KMH
@@ -2909,6 +3431,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let ch = if channel < 0 { 0 } else if channel > 3 { 3 } else { channel }
             if ch == 0 {
                 s.vol_media = p
+                s.scv.last_level = s.scv_level
                 s.scv.rebase_to(p)
             }
             else if ch == 1 { s.vol_nav = p }
@@ -2922,21 +3445,18 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let p = clamp_pct(pct)
             s.day_brightness = p
             s.pending_actions.push(5000 + p)
-            if s.auto_night_mode != 0 {
-                let _ = refresh_display_automation(mut s)
-            }
+            let _ = refresh_display_automation(mut s)
         }
         DashMsg.SetNightBrightness { pct } => {
             let p = clamp_pct(pct)
             s.night_brightness = p
             s.pending_actions.push(5200 + p)
-            if s.auto_night_mode != 0 {
-                let _ = refresh_display_automation(mut s)
-            }
+            let _ = refresh_display_automation(mut s)
         }
         DashMsg.ToggleDimHeadlights => {
             s.dim_with_headlights = !s.dim_with_headlights
             s.pending_actions.push(5400 + if s.dim_with_headlights { 1 } else { 0 })
+            let _ = refresh_display_automation(mut s)
         }
         DashMsg.SetPicturePreset { idx } => {
             let p = clamp_i32(idx, 0, 2)
@@ -2969,6 +3489,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let p = clamp_pct(pct)
             s.vol_media = p
             if p > 0 { s.muted = false }
+            s.scv.last_level = s.scv_level
             s.scv.rebase_to(p)
             s.volume_hud_visible = true
             s.volume_hud_remaining_ns = VOLUME_HUD_DURATION_NS
@@ -3071,6 +3592,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
         }
         DashMsg.ApplyManualDateTime => {
+            if motion_guard(mut s) { return }
             let y = clamp_i32(s.manual_year, 2000, 2099)
             let mo = clamp_i32(s.manual_month, 1, 12)
             let d = clamp_day(y, mo, s.manual_day)
@@ -3101,6 +3623,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.timezone_query = ""
         }
         DashMsg.OpenTimezoneSearch => {
+            if motion_guard(mut s) { return }
             s.keyboard.open_text(
                 KEY_PURPOSE_TIMEZONE_SEARCH,
                 "Search timezones",
@@ -3129,6 +3652,25 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
 
         // App Library & Dock
         DashMsg.CycleAppCategory => s.app_category = next_app_category(s.app_category)
+        DashMsg.CycleDockSlot { idx } => {
+            let i = clamp_i32(idx, 0, (DOCK_SLOT_COUNT - 1u64).to_i32()).to_u64()
+            s.dock_slots[i] = next_dock_shortcut(s.dock_slots[i])
+            push_shortcuts_command(mut s)
+        }
+        DashMsg.CycleShadeSlot { idx } => {
+            let i = clamp_i32(idx, 0, (SHADE_SLOT_COUNT - 1u64).to_i32()).to_u64()
+            s.shade_slots[i] = next_shade_tile(s.shade_slots[i])
+            push_shortcuts_command(mut s)
+        }
+        DashMsg.ResetShortcuts => {
+            s.dock_slots = default_dock_slots()
+            s.shade_slots = default_shade_slots()
+            push_shortcuts_command(mut s)
+        }
+        DashMsg.LaunchDockShortcut { idx } => {
+            let i = clamp_i32(idx, 0, (DOCK_SLOT_COUNT - 1u64).to_i32()).to_u64()
+            trigger_dock_shortcut(mut s, s.dock_slots[i])
+        }
         DashMsg.LaunchApp { app } => {
             s.dock_open = false
             match app {
@@ -3194,10 +3736,17 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.files.clear_selection()
             s.files.select_mode = false
         }
-        DashMsg.FilesOpenCopy => s.files.open_copy_modal()
-        DashMsg.FilesOpenDelete => s.files.open_delete_modal()
+        DashMsg.FilesOpenCopy => {
+            if motion_guard(mut s) { return }
+            s.files.open_copy_modal()
+        }
+        DashMsg.FilesOpenDelete => {
+            if motion_guard(mut s) { return }
+            s.files.open_delete_modal()
+        }
         DashMsg.FilesPickCopyTarget { root } => s.files.copy_target = root
         DashMsg.FilesConfirmCopy => {
+            if motion_guard(mut s) { return }
             if s.files.host_backed {
                 let dest_id = clamp_i32(storage_root_id(s.files.copy_target), 0, 2)
                 s.pending_actions.push(ACTION_FILES_COPY_BASE + dest_id)
@@ -3209,6 +3758,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
         }
         DashMsg.FilesConfirmDelete => {
+            if motion_guard(mut s) { return }
             if s.files.host_backed {
                 s.pending_actions.push(ACTION_FILES_DELETE)
                 s.files.close_modal()

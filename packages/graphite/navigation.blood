@@ -284,12 +284,76 @@ pub fn sound_tab_key(tab: SoundTab) -> str {
     }
 }
 
+/// Compact persistent `CarPlay →` return pill for sub-screen headers.
+/// Renders nothing unless projection is connected.
+pub fn carplay_return_pill<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    connected: bool,
+    msg: Msg,
+) {
+    if !connected {
+        return
+    }
+    let pill_st = v.style(ui.Style {
+        bg: .Some(c_active_tint())
+        pressed_bg: .Some(c_active_tint_pressed())
+        border_w: 1.0
+        border: .Some(ui.Color.srgb(0x3Au8, 0x6Au8, 0xA8u8, 0.85))
+        radius: 12.0
+        pad: ui.Insets.xy(14.0, 0.0)
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Hug
+            h: .Fixed { pt: 40.0 }
+            align: .Center
+            justify: .Center
+            style: pill_st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        v.text("lbl", "CarPlay →", txt_st)
+    }
+}
+
 /// Segmented `EQ / Volume / Balance` tab switcher with trailing tabular clock readout.
 pub fn sound_tabs<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
     active: SoundTab,
     clock: str,
+    on_select: (SoundTab) -> Msg,
+) {
+    sound_tabs_inner(mut v, key, active, clock, false, .None, on_select)
+}
+
+/// Sound tabs with an optional persistent `CarPlay →` pill left of the clock.
+pub fn sound_tabs_carplay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    active: SoundTab,
+    clock: str,
+    carplay_connected: bool,
+    on_carplay: Option<Msg>,
+    on_select: (SoundTab) -> Msg,
+) {
+    sound_tabs_inner(mut v, key, active, clock, carplay_connected, on_carplay, on_select)
+}
+
+priv fn sound_tabs_inner<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    active: SoundTab,
+    clock: str,
+    carplay_connected: bool,
+    on_carplay: Option<Msg>,
     on_select: (SoundTab) -> Msg,
 ) {
     let tray_st = v.style(ui.Style {
@@ -329,7 +393,8 @@ pub fn sound_tabs<Msg: std.Clone>(
     })
 
     let tabs = sound_tabs_order()
-    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 32.0, align: .Center }) { mut v =>
+    let row_gap = if carplay_connected { 20.0 } else { 32.0 }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: row_gap, align: .Center }) { mut v =>
         v.row("tray", ui.Box { w: .Hug, h: .Hug, align: .Center, style: tray_st }) { mut v =>
             let i: u64 = 0u64
             while i < 3u64 {
@@ -354,6 +419,12 @@ pub fn sound_tabs<Msg: std.Clone>(
                     v.text("lbl", label, txt_st)
                 }
                 i += 1u64
+            }
+        }
+        if carplay_connected {
+            match on_carplay.clone() {
+                .Some(cp_msg) => carplay_return_pill(mut v, "carplay_return", true, cp_msg)
+                .None => {}
             }
         }
         v.text("clock", clock, clock_st)

@@ -125,6 +125,7 @@ test "leap year and month-day clamping on manual date steppers" {
 
 test "manual date and time apply emits CMD_SET_DATETIME in YYYY-MM-DD HH:MM" {
     let m = DashModel.new()
+    m.speed_kmh = 0.0
     m.auto_time = false
     m.manual_year = 2024
     m.manual_month = 2
@@ -151,6 +152,7 @@ test "manual date and time apply emits CMD_SET_DATETIME in YYYY-MM-DD HH:MM" {
 
     // On Android the host clock is authoritative: manual apply waits for host push.
     let hm = DashModel.new()
+    hm.speed_kmh = 0.0
     hm.host_clock_active = true
     hm.auto_time = false
     hm.manual_year = 2025
@@ -189,6 +191,7 @@ test "timezone list filters case-insensitively and selection emits CMD_SET_TIMEZ
     assert filtered_timezones("zzzz-no-match").len() == 0u64
 
     let m = DashModel.new()
+    m.speed_kmh = 0.0
     let cmds = ui.Cmds.new<DashMsg>()
     on(mut m, DashMsg.OpenTimezonePicker, mut cmds)
     assert m.timezone_picker_open
@@ -226,7 +229,7 @@ test "timezone list filters case-insensitively and selection emits CMD_SET_TIMEZ
 
 test "persisted settings round-trip includes all date, time, and unit slots" {
     let m = DashModel.new()
-    let vals: [i32; 38] = [
+    let vals: [i32; 40] = [
         0, 1, 6, -3, 3, -2, 3,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -235,6 +238,7 @@ test "persisted settings round-trip includes all date, time, and unit slots" {
         0, 1, 1, 0, 1, 0,
         0, 0, 1,
         2, 1,
+        80, 1,
     ]
     apply_persisted_settings(mut m, vals)
     assert !m.clock_24h

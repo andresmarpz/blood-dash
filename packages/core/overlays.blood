@@ -347,6 +347,7 @@ pub enum ConfirmKind {
     ForgetDevice
     ResetTrip
     ResetBtModule
+    MotionLockOverride
 }
 
 pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
@@ -359,6 +360,7 @@ pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
         ConfirmKind.ForgetDevice => "Forget ${subject}?"
         ConfirmKind.ResetTrip => "Reset trip stats?"
         ConfirmKind.ResetBtModule => "Reset Bluetooth module?"
+        ConfirmKind.MotionLockOverride => "Driving safety lock"
     }
 }
 
@@ -372,6 +374,7 @@ pub fn confirm_body(kind: ConfirmKind) -> str {
         ConfirmKind.ForgetDevice => "You will need to pair this phone again to use calls and audio."
         ConfirmKind.ResetTrip => "Distance, time, and average speed will return to zero."
         ConfirmKind.ResetBtModule => "The Bluetooth module will restart and disconnect active phones."
+        ConfirmKind.MotionLockOverride => "Controls that need attention are locked above 15 km/h. Unlock only when you are a passenger."
     }
 }
 
@@ -385,12 +388,14 @@ pub fn confirm_button_label(kind: ConfirmKind) -> str {
         ConfirmKind.ForgetDevice => "Forget"
         ConfirmKind.ResetTrip => "Reset"
         ConfirmKind.ResetBtModule => "Reset"
+        ConfirmKind.MotionLockOverride => "I'm a passenger (unlock)"
     }
 }
 
 pub fn confirm_button_tone(kind: ConfirmKind) -> graphite.CompactTone {
     match kind {
         ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule => graphite.CompactTone.Danger
+        ConfirmKind.MotionLockOverride => graphite.CompactTone.Primary
         _ => graphite.CompactTone.Primary
     }
 }
@@ -877,6 +882,7 @@ pub struct QuickShadeProps {
     pub vol_media: i32
     pub muted: bool
     pub solar_summary: str = ""
+    pub shade_slots: [i32; 4] = [0, 1, 2, 3]
 }
 
 pub struct QuickShadeCallbacks<Msg> {
@@ -888,6 +894,9 @@ pub struct QuickShadeCallbacks<Msg> {
     pub on_toggle_night_dim: Msg
     pub on_screen_off: Msg
     pub on_open_night_panel: Msg
+    pub on_toggle_mute: Option<Msg> = .None
+    pub on_open_trips: Option<Msg> = .None
+    pub on_restart_carplay: Option<Msg> = .None
 }
 
 priv fn c_shade_tile_active() -> ui.Color { ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0) }
@@ -896,6 +905,19 @@ priv fn c_shade_tile_inactive() -> ui.Color { ui.Color.srgb(0x2Au8, 0x2Au8, 0x2A
 priv fn c_shade_tile_inactive_pressed() -> ui.Color { ui.Color.srgb(0x36u8, 0x36u8, 0x36u8, 1.0) }
 priv fn c_shade_tile_active_sub() -> ui.Color { ui.Color.srgb(0xC6u8, 0xDFu8, 0xFDu8, 1.0) }
 
+priv fn shade_key_for_id(id: i32) -> str {
+    match clamp_shade_tile(id) {
+        0 => "wifi"
+        1 => "bt"
+        2 => "dim"
+        3 => "screen_off"
+        4 => "night_panel"
+        5 => "mute"
+        6 => "trips"
+        _ => "restart_carplay"
+    }
+}
+
 priv fn shade_tile<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
@@ -903,7 +925,7 @@ priv fn shade_tile<Msg: std.Clone>(
     title: str,
     subtitle: str,
     active: bool,
-    on_click: Msg,
+    on_click: Option<Msg>,
 ) {
     let bg = if active { c_shade_tile_active() } else { c_shade_tile_inactive() }
     let pressed_bg = if active { c_shade_tile_active_pressed() } else { c_shade_tile_inactive_pressed() }
@@ -936,7 +958,10 @@ priv fn shade_tile<Msg: std.Clone>(
             style: tile_st
         },
     )
-    v.on_click(on_click.clone())
+    match on_click.clone() {
+        .Some(msg) => v.on_click(msg)
+        .None => {}
+    }
     graphite.phosphor_icon(mut v, "ic", icon, 24.0, graphite.c_ink())
     let col = v.open_col("txt", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
     v.text("title", title, title_st)
@@ -1113,12 +1138,55 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     v.end(move hdr_btns)
     v.end(move hdr)
 
-    // 2. 4 Quick-Toggle Tiles row
+    // 2. 4 Quick-Toggle Tiles row (user-configurable slots)
     let tiles = v.open_row("tiles", ui.Box { w: .Fill, h: .Fixed { pt: 78.0 }, gap: 12.0, align: .Center })
-    shade_tile(mut v, "wifi", graphite.PhosphorIcon.WifiHigh, "Wi-Fi", wifi_sub, wifi_active, cb.on_toggle_wifi.clone())
-    shade_tile(mut v, "bt", graphite.PhosphorIcon.Bluetooth, "Bluetooth", bt_sub, props.bt_connected, cb.on_open_bluetooth.clone())
-    shade_tile(mut v, "dim", graphite.PhosphorIcon.Moon, "Night dim", dim_sub, props.night_dim, cb.on_toggle_night_dim.clone())
-    shade_tile(mut v, "screen_off", graphite.PhosphorIcon.MonitorOff, "Screen off", "Tap to sleep", false, cb.on_screen_off.clone())
+    let slot_ids = props.shade_slots
+    let t = 0u64
+    while t < 4u64 {
+        let sid = clamp_shade_tile(slot_ids[t])
+        let base_key = shade_key_for_id(sid)
+        let dupe = false
+        let pj = 0u64
+        while pj < t {
+            if clamp_shade_tile(slot_ids[pj]) == sid {
+                dupe = true
+            }
+            pj += 1u64
+        }
+        let tile_key = if dupe { "${base_key}_${t}" } else { base_key.clone() }
+        let icon = if sid == 0 { graphite.PhosphorIcon.WifiHigh }
+            else if sid == 1 { graphite.PhosphorIcon.Bluetooth }
+            else if sid == 2 { graphite.PhosphorIcon.Moon }
+            else if sid == 3 { graphite.PhosphorIcon.MonitorOff }
+            else if sid == 4 { graphite.PhosphorIcon.Moon }
+            else if sid == 5 { graphite.PhosphorIcon.SpeakerX }
+            else if sid == 6 { graphite.PhosphorIcon.NavigationArrow }
+            else { graphite.PhosphorIcon.ArrowClockwise }
+        let title = shade_tile_label(sid)
+        let sub = if sid == 0 { wifi_sub.clone() }
+            else if sid == 1 { bt_sub.clone() }
+            else if sid == 2 { dim_sub.clone() }
+            else if sid == 3 { "Tap to sleep".clone() }
+            else if sid == 4 { "Minimal display".clone() }
+            else if sid == 5 { if props.muted { "Muted".clone() } else { "Sound on".clone() } }
+            else if sid == 6 { "History & parked".clone() }
+            else { "Recover ZLink".clone() }
+        let active = if sid == 0 { wifi_active }
+            else if sid == 1 { props.bt_connected }
+            else if sid == 2 { props.night_dim }
+            else if sid == 5 { props.muted }
+            else { false }
+        let msg: Option<Msg> = if sid == 0 { .Some(cb.on_toggle_wifi.clone()) }
+            else if sid == 1 { .Some(cb.on_open_bluetooth.clone()) }
+            else if sid == 2 { .Some(cb.on_toggle_night_dim.clone()) }
+            else if sid == 3 { .Some(cb.on_screen_off.clone()) }
+            else if sid == 4 { .Some(cb.on_open_night_panel.clone()) }
+            else if sid == 5 { cb.on_toggle_mute.clone() }
+            else if sid == 6 { cb.on_open_trips.clone() }
+            else { cb.on_restart_carplay.clone() }
+        shade_tile(mut v, tile_key, icon, title, sub, active, msg)
+        t += 1u64
+    }
     v.end(move tiles)
 
     // 3. 2 Side-by-Side Interactive Sliders row

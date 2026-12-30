@@ -1,0 +1,685 @@
+/// Tests for Smart SpeedTrip, eyes-free HomePlayer gestures, persistent CarPlay pill,
+/// customizable Dock/Quick Shade shortcuts, and speed-gated Motion Lock.
+namespace core
+
+priv fn cq_step(mut sc: ui.Scene<DashMsg>, m: DashModel, mut sh: ui.FakeShell, txt: DashText) {
+    sc.invalidate()
+    let _ = sc.step_with(m, mut sh, txt, draw)
+}
+
+priv fn cq_dispatch(mut sc: ui.Scene<DashMsg>, mut m: DashModel, ev: ui.Input) {
+    sc.input_with(mut m, ev, draw, |mut s, move msg, move cmds| {
+        on(mut s, move msg, mut cmds)
+        move cmds
+    })
+}
+
+priv fn cq_rect(sc: ui.Scene<DashMsg>, id: ui.Id) -> ui.Rect {
+    match sc.rect_of(id) {
+        .Some(r) => r,
+        .None => ui.Rect.zero()
+    }
+}
+
+priv fn cq_rect_opt(sc: ui.Scene<DashMsg>, id: ui.Id) -> Option<ui.Rect> {
+    sc.rect_of(id)
+}
+
+priv fn cq_overlap(a: ui.Rect, b: ui.Rect) -> bool {
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+priv fn cq_write_buffer(handle: u64, text: str) -> u64 needs { std.Unsafe } {
+    let ptr = match std.hot.try_with_box_mut<DashRuntime, u64>(handle, |rt| rt.last_cmd_payload_ptr) {
+        .Some(v) => v
+        .None => 0u64
+    }
+    let dst = std.ffi.MutPtr.from_raw<u8>(ptr)
+    let i: u64 = 0u64
+    let n = text.len()
+    while i < n {
+        dst.add(i).write(text.byte(i))
+        i += 1u64
+    }
+    ptr
+}
+
+priv fn cq_clear_actions(h: u64) {
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.pending_actions = []
+        1
+    })
+}
+
+priv fn cq_action_count(h: u64) -> u64 {
+    match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| rt.model.pending_actions.len()) {
+        .Some(v) => v,
+        .None => 0u64
+    }
+}
+
+priv fn cq_action_at(h: u64, idx: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(h, |rt| rt.model.pending_actions[idx]) {
+        .Some(v) => v,
+        .None => 0
+    }
+}
+
+priv fn cq_locked_model(speed: f32) -> DashModel {
+    let m = DashModel.new()
+    m.gps_state = graphite.GpsState.Driving
+    m.speed_kmh = speed
+    m.motion_lock_enabled = true
+    m.passenger_override = false
+    m
+}
+
+test "SpeedTrip cycles Trip/Compass and speed alert fires once per excursion with -5 km/h hysteresis" {
+    // Mode toggle and GpsOff permission behavior
+    let m = DashModel.new()
+    m.host_gps_active = true
+    m.gps_state = graphite.GpsState.Driving
+    m.speed_card_mode = 0
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.DemoCycleSpeed, mut cmds)
+    assert m.speed_card_mode == 1
+    on(mut m, DashMsg.DemoCycleSpeed, mut cmds)
+    assert m.speed_card_mode == 0
+
+    m.gps_state = graphite.GpsState.GpsOff
+    m.pending_actions = []
+    on(mut m, DashMsg.DemoCycleSpeed, mut cmds)
+    assert m.speed_card_mode == 0
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_REQUEST_LOCATION_PERM
+
+    // Compass / GNSS formatting in metric and imperial
+    assert compass_heading_label(45) == "NE · 045°"
+    assert compass_heading_label(0) == "N · 000°"
+    assert compass_heading_label(359) == "N · 359°"
+    assert compass_heading_label(-1) == "—"
+    assert compass_altitude_label(142, false) == "142 m"
+    assert compass_altitude_label(142, true) == "466 ft"
+    assert compass_satellites_label(9) == "9 sats"
+    assert compass_satellites_label(-3) == "0 sats"
+    assert compass_max_speed_label(52, false) == "52 km/h"
+    assert compass_max_speed_label(100, true) == "62 mph"
+
+    assert speed_alert_choice_label(0, false) == "Off"
+    assert speed_alert_choice_label(60, false) == "60 km/h"
+    assert speed_alert_choice_label(60, true) == "37 mph"
+    assert speed_alert_choice_label(80, true) == "50 mph"
+    assert speed_alert_choice_label(100, true) == "62 mph"
+    assert speed_alert_choice_label(120, true) == "75 mph"
+    assert speed_alert_badge_text(0, false) == ""
+    assert speed_alert_badge_text(80, false) == "LIMIT 80"
+    assert speed_alert_badge_text(80, true) == "LIMIT 50"
+    assert normalize_speed_alert_kmh(-5) == 0
+    assert normalize_speed_alert_kmh(70) == 60
+    assert normalize_speed_alert_kmh(90) == 80
+    assert normalize_speed_alert_kmh(110) == 100
+    assert normalize_speed_alert_kmh(200) == 120
+
+    // Setting action emits persistence index and updates badge config
+    m.gps_state = graphite.GpsState.Driving
+    m.speed_kmh = 0.0
+    m.pending_actions = []
+    on(mut m, DashMsg.SetSpeedAlert { kmh: 100 }, mut cmds)
+    assert m.speed_alert_kmh == 100
+    assert m.pending_actions[0u64] == ACTION_SPEED_ALERT_BASE + 3
+    assert !m.speed_alert_active
+
+    // Runtime over-speed alert with hysteresis through dash_set_gps
+    let h = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.speed_alert_kmh = 60
+        rt.model.pending_actions = []
+        1
+    })
+    assert dash_set_gps(h, 0, 59.0, 0.0, 0, 0) == 1
+    assert cq_action_count(h) == 0u64
+    assert dash_set_gps(h, 0, 60.0, 0.0, 0, 0) == 1
+    assert cq_action_count(h) == 1u64
+    assert cq_action_at(h, 0u64) == ACTION_SPEED_ALERT_BEEP
+    let active1 = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.speed_alert_active) { .Some(v) => v, .None => false }
+    assert active1
+
+    // Remaining above threshold never re-fires
+    assert dash_set_gps(h, 0, 65.0, 0.0, 0, 0) == 1
+    assert dash_set_gps(h, 0, 70.0, 0.0, 0, 0) == 1
+    assert cq_action_count(h) == 1u64
+    // Still inside -5 km/h hysteresis (55.5 > 55) stays armed
+    assert dash_set_gps(h, 0, 55.5, 0.0, 0, 0) == 1
+    let still_active = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.speed_alert_active) { .Some(v) => v, .None => false }
+    assert still_active
+    assert dash_set_gps(h, 0, 60.0, 0.0, 0, 0) == 1
+    assert cq_action_count(h) == 1u64
+    // Dropping 5 km/h below threshold re-arms without a beep
+    assert dash_set_gps(h, 0, 55.0, 0.0, 0, 0) == 1
+    let rearmed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| !rt.model.speed_alert_active) { .Some(v) => v, .None => false }
+    assert rearmed
+    assert cq_action_count(h) == 1u64
+    // Next excursion fires exactly one new beep
+    assert dash_set_gps(h, 0, 60.0, 0.0, 0, 0) == 1
+    assert cq_action_count(h) == 2u64
+    assert cq_action_at(h, 1u64) == ACTION_SPEED_ALERT_BEEP
+    assert dash_set_gps(h, 0, 75.0, 0.0, 0, 0) == 1
+    assert cq_action_count(h) == 2u64
+}
+
+test "SpeedTrip renders Compass row, mode pill, and alert limit badge within the home card" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Home
+    m.gps_state = graphite.GpsState.Driving
+    m.speed_kmh = 95.0
+    m.trip_max_kmh = 112
+    m.gps_heading_deg = 45
+    m.gps_altitude_m = 142
+    m.gps_satellites = 9
+    m.speed_card_mode = 1
+    m.speed_alert_kmh = 80
+    m.speed_alert_active = true
+
+    cq_step(mut sc, m, mut sh, txt)
+    let card_id = ui.key("home_stack").child("root").child("main").child("speed")
+    let card_r = cq_rect(sc, card_id)
+    let mode_pill_r = cq_rect(sc, card_id.child("dial_wrap").child("dial_chrome").child("mode_pill"))
+    let reset_r = cq_rect(sc, card_id.child("dial_wrap").child("dial_chrome").child("reset_btn"))
+    let badge_r = cq_rect(sc, card_id.child("dial_wrap").child("readout").child("limit_badge"))
+    let compass_row_r = cq_rect(sc, card_id.child("trip").child("compass_row"))
+    assert card_r.w > 300.0 && card_r.h > 200.0
+    assert mode_pill_r.w > 0.0 && reset_r.w > 0.0 && badge_r.w > 0.0
+    assert compass_row_r.w > 0.0 && compass_row_r.x + compass_row_r.w <= card_r.x + card_r.w
+    assert badge_r.x >= card_r.x && badge_r.x + badge_r.w <= card_r.x + card_r.w
+    let h_id = card_id.child("trip").child("compass_row").child("heading")
+    let a_id = card_id.child("trip").child("compass_row").child("alt")
+    let s_id = card_id.child("trip").child("compass_row").child("sats")
+    let mx_id = card_id.child("trip").child("compass_row").child("max")
+    let hr = cq_rect(sc, h_id)
+    let ar = cq_rect(sc, a_id)
+    let sr = cq_rect(sc, s_id)
+    let mr = cq_rect(sc, mx_id)
+    assert hr.w > 0.0 && ar.w > 0.0 && sr.w > 0.0 && mr.w > 0.0
+    assert hr.x + hr.w <= ar.x && ar.x + ar.w <= sr.x && sr.x + sr.w <= mr.x
+    assert mr.x + mr.w <= compass_row_r.x + compass_row_r.w
+}
+
+test "HomePlayer swipes left/right for media transport and title tap toggles play/pause" {
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 16_000_000u64)
+    let player_id = ui.key("home_stack").child("root").child("main").child("player")
+    let pr = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        match rt.scene.rect_of(player_id) {
+            .Some(r) => r,
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    assert pr.w > 500.0 && pr.h > 200.0
+    let cy = pr.y + pr.h * 0.5
+    let cx = pr.x + pr.w * 0.5
+
+    // Swipe left (dx <= -56, horizontal) -> MediaNext once, no release click / PlayPause
+    cq_clear_actions(h)
+    let _ = dash_touch(h, 0, cx, cy)
+    let _ = dash_touch(h, 1, cx - 30.0, cy)
+    let _ = dash_touch(h, 1, cx - 80.0, cy + 4.0)
+    let _ = dash_touch(h, 2, cx - 80.0, cy + 4.0)
+    assert cq_action_count(h) == 1u64
+    assert cq_action_at(h, 0u64) == ACTION_MEDIA_NEXT
+    let playing_after_next = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.is_playing) { .Some(v) => v, .None => false }
+    assert playing_after_next
+
+    // Swipe right -> MediaPrev once
+    cq_clear_actions(h)
+    let _ = dash_touch(h, 0, cx, cy)
+    let _ = dash_touch(h, 1, cx + 40.0, cy)
+    let _ = dash_touch(h, 1, cx + 90.0, cy - 5.0)
+    let _ = dash_touch(h, 2, cx + 90.0, cy - 5.0)
+    assert cq_action_count(h) == 1u64
+    assert cq_action_at(h, 0u64) == ACTION_MEDIA_PREV
+
+    // Short horizontal nudge (< 56px) does not dispatch transport
+    cq_clear_actions(h)
+    let _ = dash_touch(h, 0, cx, cy)
+    let _ = dash_touch(h, 1, cx - 20.0, cy)
+    let _ = dash_touch(h, 2, cx - 20.0, cy)
+    assert cq_action_count(h) == 0u64
+
+    // Tap track title/artist area toggles Play/Pause
+    let tx = pr.x + pr.w * 0.5
+    let ty = pr.y + 22.0 + 24.0 + 32.0
+    let before = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.is_playing) { .Some(v) => v, .None => false }
+    let _ = dash_touch(h, 0, tx, ty)
+    let _ = dash_touch(h, 2, tx, ty)
+    assert cq_action_count(h) == 1u64
+    assert cq_action_at(h, 0u64) == ACTION_MEDIA_PLAY_PAUSE
+    let after = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.is_playing) { .Some(v) => v, .None => false }
+    assert after != before
+
+    // Swipe outside HomePlayer does not fire transport
+    cq_clear_actions(h)
+    let ox = pr.x + pr.w * 0.5
+    let oy = 90.0
+    let _ = dash_touch(h, 0, ox, oy)
+    let _ = dash_touch(h, 1, ox - 100.0, oy)
+    let _ = dash_touch(h, 2, ox - 100.0, oy)
+    assert cq_action_count(h) == 0u64
+}
+
+test "CarPlay return pill shows only when connected, dispatches LaunchCarPlay, and clears 1024x600 headers" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.carplay_state = 2
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.SoundEq
+
+    cq_step(mut sc, m, mut sh, txt)
+    let settings_hdr = ui.key("settings_stack").child("settings_root").child("hdr")
+    let pill_id = settings_hdr.child("trailing").child("stabs").child("carplay_return")
+    let pill_r = cq_rect(sc, pill_id)
+    let left_r = cq_rect(sc, settings_hdr.child("left"))
+    let tray_r = cq_rect(sc, settings_hdr.child("trailing").child("stabs").child("tray"))
+    let clock_r = cq_rect(sc, settings_hdr.child("trailing").child("stabs").child("clock"))
+    let hdr_r = cq_rect(sc, settings_hdr)
+    assert pill_r.w > 0.0 && pill_r.h == 40.0
+    assert hdr_r.x >= 0.0 && hdr_r.x + hdr_r.w <= 1024.0
+    assert !cq_overlap(left_r, pill_r)
+    assert !cq_overlap(tray_r, pill_r)
+    assert !cq_overlap(pill_r, clock_r)
+    assert tray_r.x + tray_r.w <= pill_r.x
+    assert pill_r.x + pill_r.w <= clock_r.x
+    assert left_r.x + left_r.w <= tray_r.x
+
+    m.pending_actions = []
+    cq_dispatch(mut sc, mut m, ui.Input.Activate { id: pill_id })
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_CARPLAY
+
+    // System tabbed header keeps clear spacing too
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.System
+    cq_step(mut sc, m, mut sh, txt)
+    let sys_pill = settings_hdr.child("trailing").child("stabs").child("carplay_return")
+    let sys_pill_r = cq_rect(sc, sys_pill)
+    let sys_clock_r = cq_rect(sc, settings_hdr.child("trailing").child("stabs").child("clock"))
+    let sys_tray_r = cq_rect(sc, settings_hdr.child("trailing").child("stabs").child("tray"))
+    assert sys_pill_r.w > 0.0
+    assert !cq_overlap(sys_tray_r, sys_pill_r)
+    assert !cq_overlap(sys_pill_r, sys_clock_r)
+
+    // Non-tabbed Settings header
+    m.settings_section = graphite.SettingsSection.Driving
+    cq_step(mut sc, m, mut sh, txt)
+    let drv_pill = settings_hdr.child("trailing").child("trailing_row").child("carplay_return")
+    let drv_pill_r = cq_rect(sc, drv_pill)
+    let drv_clock_r = cq_rect(sc, settings_hdr.child("trailing").child("trailing_row").child("clk"))
+    let drv_left_r = cq_rect(sc, settings_hdr.child("left"))
+    assert drv_pill_r.w > 0.0 && drv_pill_r.h == 40.0
+    assert !cq_overlap(drv_left_r, drv_pill_r)
+    assert !cq_overlap(drv_pill_r, drv_clock_r)
+
+    // Files header
+    m.screen = Screen.Files
+    cq_step(mut sc, m, mut sh, txt)
+    let files_hdr = ui.key("files_stack").child("files").child("root").child("hdr")
+    let files_pill = files_hdr.child("right").child("carplay_return")
+    let files_pill_r = cq_rect(sc, files_pill)
+    let files_left_r = cq_rect(sc, files_hdr.child("left"))
+    let files_clock_r = cq_rect(sc, files_hdr.child("right").child("clock"))
+    let files_search_r = cq_rect(sc, files_hdr.child("right").child("search"))
+    assert files_pill_r.w > 0.0
+    assert !cq_overlap(files_left_r, files_pill_r)
+    assert !cq_overlap(files_pill_r, files_clock_r)
+    assert files_left_r.x + files_left_r.w <= files_pill_r.x
+    assert files_pill_r.x + files_pill_r.w <= files_clock_r.x
+    assert files_clock_r.x + files_clock_r.w <= files_search_r.x
+    assert files_search_r.x + files_search_r.w <= 1024.0
+
+    // App Library header
+    m.screen = Screen.AppLibrary
+    cq_step(mut sc, m, mut sh, txt)
+    let lib_hdr = ui.key("app_lib_stack").child("app_lib").child("hdr")
+    let lib_pill = lib_hdr.child("status").child("carplay_return")
+    let lib_pill_r = cq_rect(sc, lib_pill)
+    let lib_left_r = cq_rect(sc, lib_hdr.child("left"))
+    let lib_clock_r = cq_rect(sc, lib_hdr.child("status").child("clock"))
+    let lib_filter_r = cq_rect(sc, lib_hdr.child("filter"))
+    assert lib_pill_r.w > 0.0
+    assert !cq_overlap(lib_left_r, lib_pill_r)
+    assert !cq_overlap(lib_pill_r, lib_clock_r)
+    assert lib_left_r.x + lib_left_r.w <= lib_pill_r.x
+    assert lib_pill_r.x + lib_pill_r.w <= lib_clock_r.x
+    assert lib_clock_r.x + lib_clock_r.w <= lib_filter_r.x
+    assert lib_filter_r.x + lib_filter_r.w <= 1024.0
+
+    // Hidden when CarPlay Offline / Connecting / Stalled
+    m.carplay_state = 0
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.SoundEq
+    cq_step(mut sc, m, mut sh, txt)
+    assert cq_rect_opt(sc, settings_hdr.child("trailing").child("stabs").child("carplay_return")) is .None
+    m.screen = Screen.Files
+    cq_step(mut sc, m, mut sh, txt)
+    assert cq_rect_opt(sc, files_hdr.child("right").child("carplay_return")) is .None
+    m.screen = Screen.AppLibrary
+    cq_step(mut sc, m, mut sh, txt)
+    assert cq_rect_opt(sc, lib_hdr.child("status").child("carplay_return")) is .None
+}
+
+test "customizable Dock and Quick Shade slots cycle, dispatch custom actions, reset, and persist slot 28" {
+    let m = DashModel.new()
+    assert m.dock_slots == [0, 1, 2, 3, 4]
+    assert m.shade_slots == [0, 1, 2, 3]
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    on(mut m, DashMsg.CycleDockSlot { idx: 0 }, mut cmds)
+    assert m.dock_slots[0u64] == 1
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_SET_SHORTCUTS
+    assert m.pending_commands[0u64].payload == "1,1,2,3,4|0,1,2,3"
+
+    // Wrap 9 -> 0 and clamp invalid slot index
+    m.dock_slots[0u64] = 9
+    m.pending_commands = []
+    on(mut m, DashMsg.CycleDockSlot { idx: 0 }, mut cmds)
+    assert m.dock_slots[0u64] == 0
+    on(mut m, DashMsg.CycleDockSlot { idx: 99 }, mut cmds)
+    assert m.dock_slots[4u64] == 5
+
+    // Quick Shade cycles 0..7 and wraps
+    m.shade_slots[0u64] = 7
+    m.pending_commands = []
+    on(mut m, DashMsg.CycleShadeSlot { idx: 0 }, mut cmds)
+    assert m.shade_slots[0u64] == 0
+    assert m.pending_commands[0u64].payload == "0,1,2,3,5|0,1,2,3"
+    on(mut m, DashMsg.CycleShadeSlot { idx: 1 }, mut cmds)
+    assert m.shade_slots[1u64] == 2
+
+    // Custom dispatch: Night Panel and Trips from Dock
+    m.speed_kmh = 0.0
+    m.dock_slots = [6, 8, 7, 9, 5]
+    m.pending_actions = []
+    on(mut m, DashMsg.LaunchDockShortcut { idx: 0 }, mut cmds)
+    assert m.night_panel_open
+    assert !m.dock_open
+    m.night_panel_open = false
+    on(mut m, DashMsg.LaunchDockShortcut { idx: 1 }, mut cmds)
+    assert m.trips_modal_open
+    m.trips_modal_open = false
+    on(mut m, DashMsg.LaunchDockShortcut { idx: 2 }, mut cmds)
+    assert m.screen_off
+    m.screen_off = false
+    m.pending_actions = []
+    on(mut m, DashMsg.LaunchDockShortcut { idx: 3 }, mut cmds)
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_RESTART_CARPLAY
+
+    // Reset to defaults emits canonical persistence payload
+    m.screen = Screen.Settings
+    m.pending_commands = []
+    on(mut m, DashMsg.ResetShortcuts, mut cmds)
+    assert m.dock_slots == [0, 1, 2, 3, 4]
+    assert m.shade_slots == [0, 1, 2, 3]
+    assert m.pending_commands[0u64].payload == "0,1,2,3,4|0,1,2,3"
+
+    // Serialization parser clamps values and restores defaults for malformed text
+    apply_shortcuts_serialized(mut m, "9,8,6,7,5|7,6,5,4")
+    assert m.dock_slots == [9, 8, 6, 7, 5]
+    assert m.shade_slots == [7, 6, 5, 4]
+    assert encode_shortcuts(m) == "9,8,6,7,5|7,6,5,4"
+    apply_shortcuts_serialized(mut m, "25,99")
+    assert m.dock_slots == [9, 9, 2, 3, 4]
+    assert m.shade_slots == [0, 1, 2, 3]
+
+    // ABI string slot 28 syncs Dock + Quick Shade 1-for-1
+    let h = dash_init(1024, 600)
+    let payload = "6,8,7,9,5|4,5,6,7"
+    let ptr = provide { std.Unsafe } { cq_write_buffer(h, payload) }
+    assert dash_set_string(h, 28, ptr, payload.len().to_i32()) == 1
+    let synced = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.dock_slots[0u64] == 6
+            && rt.model.dock_slots[1u64] == 8
+            && rt.model.dock_slots[2u64] == 7
+            && rt.model.dock_slots[3u64] == 9
+            && rt.model.dock_slots[4u64] == 5
+            && rt.model.shade_slots[0u64] == 4
+            && rt.model.shade_slots[1u64] == 5
+            && rt.model.shade_slots[2u64] == 6
+            && rt.model.shade_slots[3u64] == 7
+    }) { .Some(v) => v, .None => false }
+    assert synced
+
+    // Dock renders 5 72px slots including custom Night Panel / Trips tiles
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let dm = DashModel.new()
+    dm.dock_open = true
+    dm.dock_slots = [6, 8, 7, 9, 5]
+    dm.screen = Screen.Home
+    cq_step(mut sc, dm, mut sh, txt)
+    let dock_id = ui.key("home_stack").child("dock_overlay").child("dock_mid").child("dock")
+    let di: u64 = 0u64
+    while di < 5u64 {
+        let sr = cq_rect(sc, dock_id.child("slot_${di}"))
+        assert sr.w == 72.0 && sr.h == 72.0
+        di += 1u64
+    }
+    cq_dispatch(mut sc, mut dm, ui.Input.Activate { id: dock_id.child("slot_0") })
+    assert dm.night_panel_open
+
+    // Quick Shade renders custom tile keys and dispatches Night Panel / Mute / Trips / Restart
+    let sm = DashModel.new()
+    sm.screen = Screen.Home
+    sm.quick_shade_open = true
+    sm.shade_slots = [4, 5, 6, 7]
+    sm.muted = false
+    sm.pending_actions = []
+    cq_step(mut sc, sm, mut sh, txt)
+    cq_dispatch(mut sc, mut sm, ui.Input.Tick { now_ns: 500_000_000u64 })
+    cq_step(mut sc, sm, mut sh, txt)
+    let tiles_id = ui.key("home_stack").child("quick_shade").child("band").child("card").child("tiles")
+    assert sc.rect_of(tiles_id.child("night_panel")) is .Some
+    assert sc.rect_of(tiles_id.child("mute")) is .Some
+    assert sc.rect_of(tiles_id.child("trips")) is .Some
+    assert sc.rect_of(tiles_id.child("restart_carplay")) is .Some
+    cq_dispatch(mut sc, mut sm, ui.Input.Activate { id: tiles_id.child("mute") })
+    assert sm.muted
+    assert sm.pending_actions[0u64] == ACTION_TOGGLE_MUTE
+    // New model to click Night Panel tile without state interference
+    let sm2 = DashModel.new()
+    sm2.screen = Screen.Home
+    sm2.quick_shade_open = true
+    sm2.shade_slots = [4, 5, 6, 7]
+    cq_step(mut sc, sm2, mut sh, txt)
+    cq_dispatch(mut sc, mut sm2, ui.Input.Tick { now_ns: 500_000_000u64 })
+    cq_step(mut sc, sm2, mut sh, txt)
+    cq_dispatch(mut sc, mut sm2, ui.Input.Activate { id: tiles_id.child("night_panel") })
+    assert sm2.night_panel_open
+    assert !sm2.quick_shade_open
+}
+
+test "Motion Lock blocks high-distraction actions above 15 km/h and passenger override unlocks" {
+    let m = cq_locked_model(25.0)
+    assert is_motion_locked(m)
+    assert motion_lock_status_label(m) == "Active"
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    // Keyboard flows are blocked with a one-tap Passenger Override confirm
+    on(mut m, DashMsg.EditBtName, mut cmds)
+    assert !m.keyboard.open
+    assert m.confirm_kind == ConfirmKind.MotionLockOverride
+    assert confirm_title(ConfirmKind.MotionLockOverride, "") == "Driving safety lock"
+    assert confirm_button_label(ConfirmKind.MotionLockOverride) == "I'm a passenger (unlock)"
+    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
+    assert m.confirm_kind == ConfirmKind.None
+    assert m.passenger_override
+    assert !is_motion_locked(m)
+    assert m.status_toast == "Passenger override active"
+    assert motion_lock_status_label(m) == "Passenger override"
+
+    // Unlocked now allows opening the editor
+    on(mut m, DashMsg.EditBtName, mut cmds)
+    assert m.keyboard.open
+    on(mut m, DashMsg.KeyCancel, mut cmds)
+
+    // Each protected action is gated while locked
+    let g = cq_locked_model(25.0)
+    g.files.select_mode = true
+    on(mut g, DashMsg.EditBtPin, mut cmds)
+    assert !g.keyboard.open && g.confirm_kind == ConfirmKind.MotionLockOverride
+    g.confirm_kind = ConfirmKind.None
+    on(mut g, DashMsg.AddHiddenWifi, mut cmds)
+    assert !g.keyboard.open && g.confirm_kind == ConfirmKind.MotionLockOverride
+    g.confirm_kind = ConfirmKind.None
+    on(mut g, DashMsg.OpenTimezoneSearch, mut cmds)
+    assert !g.keyboard.open && g.confirm_kind == ConfirmKind.MotionLockOverride
+    g.confirm_kind = ConfirmKind.None
+    on(mut g, DashMsg.FilesOpenDelete, mut cmds)
+    assert g.files.modal is .None && g.confirm_kind == ConfirmKind.MotionLockOverride
+    g.confirm_kind = ConfirmKind.None
+    on(mut g, DashMsg.FilesOpenCopy, mut cmds)
+    assert g.files.modal is .None && g.confirm_kind == ConfirmKind.MotionLockOverride
+    g.confirm_kind = ConfirmKind.None
+    on(mut g, DashMsg.FilesConfirmDelete, mut cmds)
+    assert g.pending_actions.len() == 0u64 && g.confirm_kind == ConfirmKind.MotionLockOverride
+    g.confirm_kind = ConfirmKind.None
+    on(mut g, DashMsg.ResetBtModule, mut cmds)
+    assert g.confirm_kind == ConfirmKind.MotionLockOverride
+    g.confirm_kind = ConfirmKind.None
+    g.power_dialog_open = true
+    on(mut g, DashMsg.PowerSelect { action: graphite.PowerAction.RestartSystem }, mut cmds)
+    assert !g.power_dialog_open && g.confirm_kind == ConfirmKind.MotionLockOverride
+    g.confirm_kind = ConfirmKind.None
+    on(mut g, DashMsg.PowerSelect { action: graphite.PowerAction.ShutDown }, mut cmds)
+    assert g.confirm_kind == ConfirmKind.MotionLockOverride
+    g.confirm_kind = ConfirmKind.None
+    on(mut g, DashMsg.OpenConfirm { kind: ConfirmKind.RestartCarPlay, subject_idx: 0 }, mut cmds)
+    assert g.confirm_kind == ConfirmKind.MotionLockOverride
+    g.confirm_kind = ConfirmKind.None
+    on(mut g, DashMsg.RestartCarPlayQuick, mut cmds)
+    assert g.confirm_kind == ConfirmKind.MotionLockOverride && g.pending_actions.len() == 0u64
+    g.confirm_kind = ConfirmKind.None
+    let before_cmds = g.pending_commands.len()
+    on(mut g, DashMsg.ApplyManualDateTime, mut cmds)
+    assert g.pending_commands.len() == before_cmds
+    assert g.confirm_kind == ConfirmKind.MotionLockOverride
+    // Confirming a destructive dialog after speed rises is also gated
+    g.confirm_kind = ConfirmKind.Shutdown
+    on(mut g, DashMsg.ExecuteConfirm, mut cmds)
+    assert g.pending_actions.len() == 0u64
+    assert g.confirm_kind == ConfirmKind.MotionLockOverride
+
+    // Below or at 15 km/h is allowed; 15.1 locks
+    let slow = cq_locked_model(10.0)
+    assert !is_motion_locked(slow)
+    on(mut slow, DashMsg.EditBtName, mut cmds)
+    assert slow.keyboard.open && slow.confirm_kind == ConfirmKind.None
+    on(mut slow, DashMsg.KeyCancel, mut cmds)
+    on(mut slow, DashMsg.ApplyManualDateTime, mut cmds)
+    assert slow.confirm_kind == ConfirmKind.None
+    assert slow.pending_commands.len() == 1u64
+    assert slow.pending_commands[0u64].cmd_id == CMD_SET_DATETIME
+    slow.speed_kmh = 15.0
+    assert !is_motion_locked(slow)
+    slow.speed_kmh = 15.1
+    assert is_motion_locked(slow)
+
+    // Toggle off clears override and emits persistence action 6970; on emits 6971
+    slow.passenger_override = true
+    slow.pending_actions = []
+    on(mut slow, DashMsg.ToggleMotionLock, mut cmds)
+    assert !slow.motion_lock_enabled && !slow.passenger_override
+    assert slow.pending_actions[0u64] == ACTION_MOTION_LOCK_BASE
+    on(mut slow, DashMsg.ToggleMotionLock, mut cmds)
+    assert slow.motion_lock_enabled
+    assert slow.pending_actions[1u64] == ACTION_MOTION_LOCK_BASE + 1
+    assert motion_lock_status_label(slow) == "Active"
+
+    // Override resets when vehicle stops or leaves Driving
+    let h = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.passenger_override = true
+        rt.model.speed_kmh = 25.0
+        rt.model.gps_state = graphite.GpsState.Driving
+        1
+    })
+    assert dash_set_gps(h, 0, 25.0, 0.0, 0, 0) == 1
+    let kept = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.passenger_override) { .Some(v) => v, .None => false }
+    assert kept
+    assert dash_set_gps(h, 0, 0.0, 0.0, 0, 0) == 1
+    let cleared = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| !rt.model.passenger_override) { .Some(v) => v, .None => false }
+    assert cleared
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.passenger_override = true
+        1
+    })
+    assert dash_set_gps(h, 1, 0.0, 0.0, 0, 0) == 1
+    let parked_cleared = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| !rt.model.passenger_override) { .Some(v) => v, .None => false }
+    assert parked_cleared
+}
+
+test "Driving and Display settings expose speed alert, motion lock, and shortcut cycle controls" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 1000.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.Driving
+    m.speed_kmh = 25.0
+    m.unit_imperial = true
+    m.speed_alert_kmh = 80
+    m.motion_lock_enabled = true
+    m.passenger_override = false
+
+    cq_step(mut sc, m, mut sh, txt)
+    let alerts_card = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("driving").child("driver_alerts").child("card")
+    let speed_row = alerts_card.child("speed_alert").child("row")
+    assert sc.rect_of(speed_row) is .Some
+    // Imperial labels display mph equivalents; index 2 maps to 80 km/h (50 mph)
+    m.pending_actions = []
+    cq_dispatch(mut sc, mut m, ui.Input.Activate { id: speed_row.child("end").child("ch").index(1) })
+    assert m.speed_alert_kmh == 60
+    assert m.pending_actions[0u64] == ACTION_SPEED_ALERT_BASE + 1
+
+    m.speed_kmh = 25.0
+    m.pending_actions = []
+    cq_step(mut sc, m, mut sh, txt)
+    let motion_row = alerts_card.child("motion_lock").child("row")
+    cq_dispatch(mut sc, mut m, ui.Input.Activate { id: motion_row.child("end").child("sw") })
+    assert !m.motion_lock_enabled
+    assert m.pending_actions[0u64] == ACTION_MOTION_LOCK_BASE
+
+    // Display shortcuts section in tall scroll scene
+    let sc2 = ui.Scene.open<DashMsg>(256u64, 1024.0, 2200.0)
+    defer sc2.close()
+    let dm = DashModel.new()
+    dm.screen = Screen.Settings
+    dm.settings_section = graphite.SettingsSection.Display
+    cq_step(mut sc2, dm, mut sh, txt)
+    let shortcuts_card = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("display").child("shortcuts").child("card")
+    let dock0_btn = shortcuts_card.child("dock_0").child("row").child("end").child("cycle_btn")
+    assert sc2.rect_of(dock0_btn) is .Some
+    dm.pending_commands = []
+    cq_dispatch(mut sc2, mut dm, ui.Input.Activate { id: dock0_btn })
+    assert dm.dock_slots[0u64] == 1
+    assert dm.pending_commands[0u64].cmd_id == CMD_SET_SHORTCUTS
+    cq_step(mut sc2, dm, mut sh, txt)
+    let shade0_btn = shortcuts_card.child("shade_0").child("row").child("end").child("cycle_btn")
+    cq_dispatch(mut sc2, mut dm, ui.Input.Activate { id: shade0_btn })
+    assert dm.shade_slots[0u64] == 1
+    let reset_btn = shortcuts_card.child("reset_shortcuts").child("row").child("end").child("reset_btn")
+    cq_step(mut sc2, dm, mut sh, txt)
+    cq_dispatch(mut sc2, mut dm, ui.Input.Activate { id: reset_btn })
+    assert dm.dock_slots == [0, 1, 2, 3, 4]
+    assert dm.shade_slots == [0, 1, 2, 3]
+}

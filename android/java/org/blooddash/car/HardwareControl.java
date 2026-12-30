@@ -12,6 +12,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -49,7 +50,7 @@ public class HardwareControl {
         void onStatusMessage(String message);
         void onWakeRequested();
         void onReverseStateChanged(boolean active);
-        void onVolumeChanged(int pct, boolean muted);
+        void onVolumeChanged(int pct, boolean muted, boolean rebaseScv);
         void onScreenOffChanged(boolean off);
         void onBrightnessChanged(int pct);
         void onClockStateChanged();
@@ -64,6 +65,7 @@ public class HardwareControl {
 
     public static final int CMD_SET_DATETIME = 5301;
     public static final int CMD_SET_TIMEZONE = 5302;
+    public static final int CMD_SET_SHORTCUTS = 5400;
 
     public static final String ACTION_SET_DISPLAY = "com.nwd.ACTION_SET_DISYPLAY";
     public static final String ACTION_SET_BACKLIGHT_SWITCH = "com.nwd.action.ACTION_SET_BACKLIGHT_SWITCH";
@@ -138,6 +140,11 @@ public class HardwareControl {
     private static final String PREF_TIMEZONE_OVERRIDE = "timezone_override";
     private static final String PREF_SCV_LEVEL = "scv_level";
     private static final String PREF_BT_AUTO_RESUME = "bt_auto_resume";
+    private static final String PREF_SPEED_ALERT_KMH = "speed_alert_kmh";
+    private static final String PREF_MOTION_LOCK = "motion_lock_enabled";
+    private static final String PREF_SHORTCUTS = "cockpit_shortcuts";
+    private static final int[] SPEED_ALERT_CHOICES_KMH = {0, 60, 80, 100, 120};
+    public static final String DEFAULT_SHORTCUTS = "0,1,2,3,4|0,1,2,3";
     private static final String PREF_ACC_OFF_EPOCH_MS = "acc_off_epoch_ms";
     private static final String PREF_ACC_OFF_WAS_PLAYING = "acc_off_was_playing";
     private static final String PREF_ACTIVE_TRIP_KM = "active_trip_km";
@@ -145,6 +152,7 @@ public class HardwareControl {
     private static final String PREF_ACTIVE_TRIP_AVG = "active_trip_avg";
     private static final String PREF_ACTIVE_TRIP_MAX = "active_trip_max";
     private static final String PREF_ACTIVE_TRIP_START_EPOCH_SEC = "active_trip_start_epoch_sec";
+    private static final String PREF_ACTIVE_TRIP_ELAPSED_MS = "active_trip_elapsed_ms";
     private static final String PREF_TRIP_HISTORY = "trip_history";
     private static final String PREF_TRIP_NEXT_ID = "trip_next_id";
     private static final String PREF_PARKED_VALID = "parked_valid";
@@ -180,6 +188,8 @@ public class HardwareControl {
     private static final int STAGE_MAX = 7;
     private static final int MAX_CLAMP_STEPS = 40;
     private static final long ACC_TRIP_CONTINUITY_MS = 30L * 60L * 1000L;
+    private static final long SCV_SYNC_TOLERANCE_MS = 400L;
+    private static final int SCV_SYNC_TOLERANCE_PCT = 4;
     private static final float TRIP_ARCHIVE_MIN_KM = 0.2f;
     private static final int TRIP_ARCHIVE_MIN_MINUTES = 2;
     private static final int TRIP_HISTORY_MAX = 15;
@@ -228,7 +238,10 @@ public class HardwareControl {
     private GpsMonitor gpsMonitor;
     private BluetoothBridge bluetoothBridge;
     private int scvAppliedPct = -1;
+    private long scvAppliedElapsedMs = -1L;
     private boolean scvApplying = false;
+    private boolean callActive = false;
+    private ToneGenerator speedAlertTone = null;
 
     private Object settingFeature = null;
     private boolean settingServiceBound = false;
@@ -474,7 +487,10 @@ public class HardwareControl {
     public void setChannelVolume(int channel, float pct) {
         if (channel < CHANNEL_MEDIA || channel > CHANNEL_WAKE) return;
         float fraction = clamp01(pct);
-        if (channel == CHANNEL_MEDIA) scvAppliedPct = -1;
+        if (channel == CHANNEL_MEDIA) {
+            scvAppliedPct = -1;
+            scvAppliedElapsedMs = -1L;
+        }
         prefs.edit().putFloat(PREF_VOL_PREFIX + channel, fraction).apply();
 
         int nwdValue = Math.round(fraction * NWD_MAX_VOLUME);
@@ -561,8 +577,10 @@ public class HardwareControl {
         } finally {
             scvApplying = false;
         }
-        scvAppliedPct = target;
-        lastSyncedVolumePct = target;
+        int actualPct = getMediaVolumePct();
+        scvAppliedPct = actualPct;
+        scvAppliedElapsedMs = SystemClock.elapsedRealtime();
+        lastSyncedVolumePct = actualPct;
         lastSyncedMuted = isMuted();
     }
 
@@ -656,6 +674,26 @@ public class HardwareControl {
             am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
         }
         boolean nowMuted = !wasMuted;
+        if (!nowMuted && scvAppliedPct >= 0) {
+            int basePct = getBaseMediaVolumePct();
+            scvApplying = true;
+            try {
+                int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                if (max > 0) {
+                    int level = clamp(Math.round(max * basePct / 100f), 0, max);
+                    try {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0);
+                    } catch (Throwable ignored) {
+                    }
+                    applyNwdVolume(Math.round(basePct * NWD_MAX_VOLUME / 100f));
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                scvApplying = false;
+            }
+            scvAppliedPct = -1;
+            scvAppliedElapsedMs = -1L;
+        }
         broadcastSetMute(nowMuted);
         lastSyncedVolumePct = getMediaVolumePct();
         lastSyncedMuted = nowMuted;
@@ -755,7 +793,17 @@ public class HardwareControl {
         prefs.edit().putFloat(PREF_DAY_BRIGHTNESS, clamped).apply();
         putSystemInt("mcu_back_light_day", value);
         invokeSettingFeature("setDayBackLight", new Class<?>[]{int.class}, value);
-        setBrightness(clamped);
+        // Let Blood's computed effective brightness drive the panel whenever a
+        // night/solar/headlight dim state is active instead of fighting it.
+        if (!isDisplayDimmed()) {
+            setBrightness(clamped);
+        }
+    }
+
+    private boolean isDisplayDimmed() {
+        if (isNightDimEnabled()) return true;
+        if (isHeadlightAutoDimEnabled() && readHeadlightState()) return true;
+        return getAutoNightMode() != 0;
     }
 
     public float getDayBrightness() {
@@ -826,7 +874,13 @@ public class HardwareControl {
         if (released) return;
         if (enabled) {
             applyHeadlightAutoDim(readHeadlightState());
-        } else if (!screenOff && readHeadlightState()) {
+            return;
+        }
+        boolean headlightsOn = readHeadlightState();
+        Listener l = listener;
+        if (l != null) {
+            l.onHeadlightsChanged(headlightsOn);
+        } else if (!screenOff && headlightsOn) {
             setBrightness(isNightDimEnabled() ? getNightBrightness() : getDayBrightness());
         }
     }
@@ -1139,10 +1193,14 @@ public class HardwareControl {
     }
 
     private void notifyBloodVolume(int pct, boolean muted) {
+        notifyBloodVolume(pct, muted, true);
+    }
+
+    private void notifyBloodVolume(int pct, boolean muted, boolean rebaseScv) {
         lastSyncedVolumePct = pct;
         lastSyncedMuted = muted;
         Listener l = listener;
-        if (l != null) l.onVolumeChanged(pct, muted);
+        if (l != null) l.onVolumeChanged(pct, muted, rebaseScv);
     }
 
     private void syncExternalMute(boolean muted) {
@@ -1160,9 +1218,14 @@ public class HardwareControl {
             } catch (Throwable ignored) {
             }
         }
+        if (!muted && scvAppliedPct >= 0) {
+            scvAppliedPct = -1;
+            scvAppliedElapsedMs = -1L;
+            setChannelVolume(CHANNEL_MEDIA, getChannelVolume(CHANNEL_MEDIA));
+        }
         int pct = scvAppliedPct >= 0 ? getBaseMediaVolumePct() : getMediaVolumePct();
         if (pct == lastSyncedVolumePct && muted == lastSyncedMuted) return;
-        notifyBloodVolume(pct, muted);
+        notifyBloodVolume(pct, muted, false);
     }
 
     private void syncExternalVolume() {
@@ -1171,8 +1234,18 @@ public class HardwareControl {
         if (am == null) return;
         int pct = getMediaVolumePct();
         boolean muted = isMuted();
-        if (scvAppliedPct >= 0 && pct == scvAppliedPct) return;
+        if (scvAppliedPct >= 0) {
+            if (pct == scvAppliedPct) return;
+            long sinceApplied = scvAppliedElapsedMs > 0L
+                    ? SystemClock.elapsedRealtime() - scvAppliedElapsedMs
+                    : Long.MAX_VALUE;
+            if (sinceApplied >= 0L && sinceApplied <= SCV_SYNC_TOLERANCE_MS
+                    && Math.abs(pct - scvAppliedPct) <= SCV_SYNC_TOLERANCE_PCT) {
+                return;
+            }
+        }
         scvAppliedPct = -1;
+        scvAppliedElapsedMs = -1L;
         float fraction = pct / 100f;
         prefs.edit().putFloat(PREF_VOL_PREFIX + CHANNEL_MEDIA, fraction).apply();
         lastNwdVolume = clamp(Math.round(fraction * NWD_MAX_VOLUME), 0, NWD_MAX_VOLUME);
@@ -1275,7 +1348,7 @@ public class HardwareControl {
             l.onReverseStateChanged(false);
             if (changedVolume) {
                 int reportPct = scvAppliedPct >= 0 ? getBaseMediaVolumePct() : lastSyncedVolumePct;
-                l.onVolumeChanged(reportPct, lastSyncedMuted);
+                l.onVolumeChanged(reportPct, lastSyncedMuted, false);
             }
         }
     }
@@ -1448,6 +1521,109 @@ public class HardwareControl {
         return prefs.getBoolean(PREF_BT_AUTO_RESUME, true);
     }
 
+    /** Persists SpeedTrip speed alert limit from option index 0..4 -> 0/60/80/100/120 km/h. */
+    public void setSpeedAlertIndex(int index) {
+        int i = clamp(index, 0, SPEED_ALERT_CHOICES_KMH.length - 1);
+        prefs.edit().putInt(PREF_SPEED_ALERT_KMH, SPEED_ALERT_CHOICES_KMH[i]).apply();
+    }
+
+    public void setSpeedAlertKmh(int kmh) {
+        int best = 0;
+        int bestDist = Integer.MAX_VALUE;
+        for (int choice : SPEED_ALERT_CHOICES_KMH) {
+            int dist = Math.abs(choice - kmh);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = choice;
+            }
+        }
+        prefs.edit().putInt(PREF_SPEED_ALERT_KMH, best).apply();
+    }
+
+    public int getSpeedAlertKmh() {
+        return prefs.getInt(PREF_SPEED_ALERT_KMH, 0);
+    }
+
+    public void setMotionLockEnabled(boolean enabled) {
+        prefs.edit().putBoolean(PREF_MOTION_LOCK, enabled).apply();
+    }
+
+    public boolean isMotionLockEnabled() {
+        return prefs.getBoolean(PREF_MOTION_LOCK, true);
+    }
+
+    /** Compact serialized Dock/Quick Shade shortcut slots synced to Blood string slot 28. */
+    public String getShortcutsSerialized() {
+        String raw = prefs.getString(PREF_SHORTCUTS, DEFAULT_SHORTCUTS);
+        return normalizeShortcuts(raw);
+    }
+
+    public void setShortcutsSerialized(String raw) {
+        prefs.edit().putString(PREF_SHORTCUTS, normalizeShortcuts(raw)).apply();
+    }
+
+    private static String normalizeShortcuts(String raw) {
+        int[] dock = {0, 1, 2, 3, 4};
+        int[] shade = {0, 1, 2, 3};
+        if (raw == null) raw = "";
+        int bar = raw.indexOf('|');
+        String left = bar >= 0 ? raw.substring(0, bar) : raw;
+        String right = bar >= 0 ? raw.substring(bar + 1) : "";
+        parseSlotList(left, dock, 10);
+        parseSlotList(right, shade, 8);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < dock.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(dock[i]);
+        }
+        sb.append('|');
+        for (int i = 0; i < shade.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(shade[i]);
+        }
+        return sb.toString();
+    }
+
+    private static void parseSlotList(String part, int[] out, int maxExclusive) {
+        if (part == null || part.length() == 0) return;
+        String[] tokens = part.split(",");
+        for (int i = 0; i < out.length && i < tokens.length; i++) {
+            try {
+                int v = Integer.parseInt(tokens[i].trim());
+                out[i] = clamp(v, 0, maxExclusive - 1);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    public void setCallActive(boolean active) {
+        this.callActive = active;
+    }
+
+    /** Gentle, non-blocking over-speed chime; suppressed when muted, in call, or in reverse. */
+    public void playSpeedAlertBeep() {
+        if (released || screenOff || reverseActive || callActive || isMuted()) return;
+        try {
+            if (speedAlertTone == null) {
+                speedAlertTone = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55);
+            }
+            speedAlertTone.startTone(ToneGenerator.TONE_PROP_BEEP, 180);
+            mainHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (speedAlertTone != null) {
+                        try {
+                            speedAlertTone.stopTone();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }, 220L);
+        } catch (Throwable t) {
+            Log.w(TAG, "Unable to play speed alert beep: " + t.getMessage());
+        }
+    }
+
     public void setAccContext(GpsMonitor gps, BluetoothBridge bt) {
         this.gpsMonitor = gps;
         this.bluetoothBridge = bt;
@@ -1467,6 +1643,7 @@ public class HardwareControl {
         int tripMax = gpsMonitor != null ? gpsMonitor.getMaxSpeedKmh() : prefs.getInt(PREF_ACTIVE_TRIP_MAX, 0);
         long tripStartSec = gpsMonitor != null ? gpsMonitor.getTripStartEpochSec()
                 : prefs.getLong(PREF_ACTIVE_TRIP_START_EPOCH_SEC, 0L);
+        long tripElapsedMs = gpsMonitor != null ? gpsMonitor.getTripElapsedMs() : 0L;
         boolean wasPlaying = bluetoothBridge != null && bluetoothBridge.isPlaying();
 
         SharedPreferences.Editor ed = prefs.edit()
@@ -1476,6 +1653,7 @@ public class HardwareControl {
                 .putInt(PREF_ACTIVE_TRIP_MIN, tripMin)
                 .putInt(PREF_ACTIVE_TRIP_AVG, tripAvg)
                 .putInt(PREF_ACTIVE_TRIP_MAX, tripMax)
+                .putLong(PREF_ACTIVE_TRIP_ELAPSED_MS, Math.max(0L, tripElapsedMs))
                 .putLong(PREF_ACTIVE_TRIP_START_EPOCH_SEC, tripStartSec);
         if (latE5 != 0 || lonE5 != 0) {
             ed.putBoolean(PREF_PARKED_VALID, true)
@@ -1489,6 +1667,7 @@ public class HardwareControl {
         } catch (Throwable ignored) {
             ed.apply();
         }
+        notifyTripDataChanged();
         Listener l = listener;
         if (l != null) l.onAccOff();
     }
@@ -1506,10 +1685,13 @@ public class HardwareControl {
         if (elapsedMs < ACC_TRIP_CONTINUITY_MS) {
             if (coldBoot && gpsMonitor != null) {
                 float km = prefs.getFloat(PREF_ACTIVE_TRIP_KM, 0f);
-                int avg = prefs.getInt(PREF_ACTIVE_TRIP_AVG, 0);
                 int max = prefs.getInt(PREF_ACTIVE_TRIP_MAX, 0);
-                long startSec = prefs.getLong(PREF_ACTIVE_TRIP_START_EPOCH_SEC, 0L);
-                gpsMonitor.restoreTripState(km, avg, max, startSec);
+                long savedElapsedMs = prefs.getLong(PREF_ACTIVE_TRIP_ELAPSED_MS, -1L);
+                if (savedElapsedMs < 0L) {
+                    int mins = prefs.getInt(PREF_ACTIVE_TRIP_MIN, 0);
+                    savedElapsedMs = Math.max(0, mins) * 60000L;
+                }
+                gpsMonitor.restoreTripState(km, savedElapsedMs, max);
                 dataChanged = true;
             }
         } else {
@@ -1518,14 +1700,15 @@ public class HardwareControl {
             int avg = prefs.getInt(PREF_ACTIVE_TRIP_AVG, 0);
             int max = prefs.getInt(PREF_ACTIVE_TRIP_MAX, 0);
             if (km >= TRIP_ARCHIVE_MIN_KM || mins >= TRIP_ARCHIVE_MIN_MINUTES) {
-                appendTripRecord(km, mins, avg, max, nowMs);
+                appendTripRecord(km, mins, avg, max, offMs);
                 dataChanged = true;
             }
             ed.remove(PREF_ACTIVE_TRIP_KM)
                     .remove(PREF_ACTIVE_TRIP_MIN)
                     .remove(PREF_ACTIVE_TRIP_AVG)
                     .remove(PREF_ACTIVE_TRIP_MAX)
-                    .remove(PREF_ACTIVE_TRIP_START_EPOCH_SEC);
+                    .remove(PREF_ACTIVE_TRIP_START_EPOCH_SEC)
+                    .remove(PREF_ACTIVE_TRIP_ELAPSED_MS);
             if (gpsMonitor != null) gpsMonitor.resetTrip();
         }
         try {
@@ -1533,7 +1716,7 @@ public class HardwareControl {
         } catch (Throwable ignored) {
             ed.apply();
         }
-        if (dataChanged) notifyTripDataChanged();
+        notifyTripDataChanged();
         boolean resume = wasPlaying && isBtAutoResumeEnabled();
         Listener l = listener;
         if (l != null) l.onAccOn(resume);
@@ -1546,6 +1729,7 @@ public class HardwareControl {
                 .remove(PREF_ACTIVE_TRIP_AVG)
                 .remove(PREF_ACTIVE_TRIP_MAX)
                 .remove(PREF_ACTIVE_TRIP_START_EPOCH_SEC)
+                .remove(PREF_ACTIVE_TRIP_ELAPSED_MS)
                 .apply();
     }
 
@@ -1555,14 +1739,16 @@ public class HardwareControl {
         int mins = gps.getTripMinutes();
         int avg = gps.getAvgSpeedKmh();
         int max = gps.getMaxSpeedKmh();
+        boolean archived = false;
         if (km > 0f || mins > 0 || max > 0) {
             appendTripRecord(km, mins, avg, max, System.currentTimeMillis());
+            archived = true;
         }
         clearSavedActiveTrip();
         gps.resetTrip();
         notifyTripDataChanged();
         Listener l = listener;
-        if (l != null) l.onStatusMessage("Trip archived");
+        if (l != null) l.onStatusMessage(archived ? "Trip archived" : "No active trip to archive");
     }
 
     private void appendTripRecord(float km, int mins, int avg, int max, long nowMs) {
@@ -1685,7 +1871,7 @@ public class HardwareControl {
         return fmt.format(new Date(nowMs));
     }
 
-    /** Returns all 38 persisted settings in Blood `apply_persisted_settings` slot order. */
+    /** Returns all 40 persisted settings in Blood `apply_persisted_settings` slot order. */
     public int[] snapshotSettings() {
         return new int[]{
                 getEqPreset(),
@@ -1725,7 +1911,9 @@ public class HardwareControl {
                 getNightTintMode(),
                 isNightTintAutoEnabled() ? 1 : 0,
                 getScvLevel(),
-                isBtAutoResumeEnabled() ? 1 : 0
+                isBtAutoResumeEnabled() ? 1 : 0,
+                getSpeedAlertKmh(),
+                isMotionLockEnabled() ? 1 : 0
         };
     }
 
@@ -2240,6 +2428,13 @@ public class HardwareControl {
             }
             settingServiceBound = false;
             settingFeature = null;
+        }
+        if (speedAlertTone != null) {
+            try {
+                speedAlertTone.release();
+            } catch (Throwable ignored) {
+            }
+            speedAlertTone = null;
         }
     }
 }

@@ -213,7 +213,8 @@ pub fn haversine_distance_m(lat1: f32, lon1: f32, lat2: f32, lon2: f32) -> f32 {
     let dl = (lon2 - lon1) * rad
     let sp = std.f32.sin(dp * 0.5)
     let sl = std.f32.sin(dl * 0.5)
-    let a = sp * sp + std.f32.cos(p1) * std.f32.cos(p2) * sl * sl
+    let a_raw = sp * sp + std.f32.cos(p1) * std.f32.cos(p2) * sl * sl
+    let a = std.f32.clamp(a_raw, 0.0, 1.0)
     let c = 2.0 * std.f32.atan2(std.f32.sqrt(a), std.f32.sqrt(1.0 - a))
     EARTH_RADIUS_M * c
 }

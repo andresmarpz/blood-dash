@@ -9,6 +9,7 @@ Package {
             "dash_set_carplay_mode",
             "dash_set_settings",
             "dash_set_gps",
+            "dash_step_scv",
             "dash_set_gps_extra",
             "dash_set_trip_max",
             "dash_set_clock",

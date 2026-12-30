@@ -372,9 +372,9 @@ test "Night Panel quick-shade entry, pill play/pause, outside tap swallow, and m
     assert dash_scroll(h, 500.0, 300.0, 0.0, 60.0) == 0
 }
 
-test "persisted 38-slot settings round-trip slots 1-for-1 and ABI updates live model" {
+test "persisted settings round-trip slots 1-for-1 and ABI updates live model" {
     let m = DashModel.new()
-    let vals: [i32; 38] = [
+    let vals: [i32; 40] = [
         0, 1, 6, -3, 3, -2, 3,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -383,6 +383,7 @@ test "persisted 38-slot settings round-trip slots 1-for-1 and ABI updates live m
         1, 1, 1, 0, 1, 0,
         2, 2, 0,
         3, 0,
+        60, 1,
     ]
     apply_persisted_settings(mut m, vals)
     assert m.auto_night_mode == 2
@@ -392,7 +393,7 @@ test "persisted 38-slot settings round-trip slots 1-for-1 and ABI updates live m
     assert m.unit_imperial
 
     let h = dash_init(1024, 600)
-    let vals2: [i32; 38] = [
+    let vals2: [i32; 40] = [
         0, 1, 6, -3, 3, -2, 3,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -401,6 +402,7 @@ test "persisted 38-slot settings round-trip slots 1-for-1 and ABI updates live m
         0, 1, 1, 0, 1, 0,
         1, 2, 1,
         1, 0,
+        100, 0,
     ]
     provide { std.Unsafe } {
         let ptr = match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| rt.last_cmd_payload_ptr) {
@@ -410,12 +412,12 @@ test "persisted 38-slot settings round-trip slots 1-for-1 and ABI updates live m
         assert ptr != 0u64
         let dst = std.ffi.MutPtr.from_raw<i32>(ptr)
         let i = 0u64
-        while i < 38u64 {
+        while i < 40u64 {
             dst.add(i).write(vals2[i])
             i += 1u64
         }
     }
-    assert dash_set_settings(h, match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| rt.last_cmd_payload_ptr) { .Some(v) => v, .None => 0u64 }, 38) == 1
+    assert dash_set_settings(h, match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| rt.last_cmd_payload_ptr) { .Some(v) => v, .None => 0u64 }, 40) == 1
     let abi_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
         rt.model.auto_night_mode == 1
             && rt.model.night_tint_mode == 2

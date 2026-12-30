@@ -80,6 +80,8 @@ pub struct ScvController {
     pub last_output_pct: i32 = -1
     pub active: bool = false
     pub was_suppressed: bool = false
+    pub last_level: i32 = 0
+    pub driver_base_pct: i32 = -1
 }
 
 pub fn ScvController.new() -> ScvController {
@@ -88,13 +90,19 @@ pub fn ScvController.new() -> ScvController {
 
 /// Rebases the controller after a manual driver volume adjustment so the
 /// chosen volume is respected immediately and SCV does not fight it back.
+/// The chosen output is preserved by lowering the effective baseline by the
+/// current curve boost, so slowing down never jumps volume above the choice.
 pub fn ScvController.rebase_to(mut s: ScvController, new_base_pct: i32) {
-    let base = clamp_scv_pct(new_base_pct)
-    s.base_volume_pct = base
-    s.applied_boost_pct = 0
-    s.active = false
+    let chosen = clamp_scv_pct(new_base_pct)
+    let cur_boost = scv_curve_boost_pct(s.last_level, s.filtered_speed_kmh)
+    s.driver_base_pct = chosen
+    // Keep signed offset (may be negative when chosen < cur_boost) so clamping
+    // only happens on outputs and the next frame never jumps back up to cur_boost.
+    s.base_volume_pct = chosen - cur_boost
+    s.applied_boost_pct = cur_boost
     s.anchor_speed_kmh = s.filtered_speed_kmh
-    s.last_output_pct = base
+    s.last_output_pct = chosen
+    s.active = cur_boost > 0
     s.was_suppressed = false
 }
 
@@ -121,24 +129,36 @@ pub fn ScvController.step(
     call_active: bool,
     screen_off: bool,
 ) -> ScvResult {
-    let base = clamp_scv_pct(base_pct)
+    let base_arg = clamp_scv_pct(base_pct)
     let lvl = clamp_scv_level(level)
-    s.base_volume_pct = base
+    s.last_level = lvl
+    if s.driver_base_pct < 0 || s.driver_base_pct != base_arg {
+        s.driver_base_pct = base_arg
+        s.base_volume_pct = base_arg
+    }
+    let base = s.base_volume_pct
     let target_speed = if gps_active { speed_kmh } else { 0.0 }
     let _ = s.filter_speed(target_speed, dt_s)
 
-    let suppressed = muted || reverse_active || call_active || screen_off || lvl == SCV_OFF || !gps_active
+    let hard_suppressed = muted || reverse_active || call_active
+    let suppressed = hard_suppressed || screen_off || lvl == SCV_OFF || !gps_active
     if suppressed {
+        let prev_output = s.last_output_pct
+        let restored_base = clamp_scv_pct(base)
         s.applied_boost_pct = 0
         s.active = false
         s.anchor_speed_kmh = s.filtered_speed_kmh
         s.was_suppressed = true
+        let restore_base = !hard_suppressed && prev_output >= 0 && prev_output != restored_base
+        if restore_base {
+            s.last_output_pct = restored_base
+        }
         return ScvResult {
-            output_pct: base
+            output_pct: restored_base
             boost_pct: 0
             filtered_speed_kmh: s.filtered_speed_kmh
             active: false
-            changed: false
+            changed: restore_base
         }
     }
     if s.was_suppressed {

@@ -60,6 +60,7 @@ priv fn btt_model() -> DashModel {
     m.bt_preferred_mac = "A4C361112233"
     m.preferred_phone_idx = 0
     m.bt_discovered = []
+    m.speed_kmh = 0.0
     m
 }
 
@@ -340,6 +341,7 @@ test "active call banner exposes audio route and DTMF keypad; digits emit 5205 a
 test "bluetooth hardware transport guards show honest toasts and do not fake local state" {
     // Nothing available on hardware host.
     let m = DashModel.new()
+    m.speed_kmh = 0.0
     m.host_bt_active = true
     m.bt_serial_available = false
     m.bt_feature_available = false

@@ -1871,6 +1871,17 @@ Java_org_blooddash_car_DashActivity_nativeSetGps(
 }
 
 JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeStepScv(
+        JNIEnv* env, jobject thiz, jfloat dtS) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_step_scv(&g_inst, g_handle, (f32)dtS);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
 Java_org_blooddash_car_DashActivity_nativeSetTripMax(
         JNIEnv* env, jobject thiz, jint maxKmh) {
     (void)env; (void)thiz;

@@ -695,6 +695,8 @@ priv fn draw_files_header<Msg: std.Clone + std.Storable>(
     mut v: ui.View<Msg>,
     model: FilesModel,
     clock: str,
+    carplay_connected: bool,
+    on_carplay: Option<Msg>,
     actions: FilesViewActions<Msg>,
 ) {
     let title_st = v.style(ui.Style {
@@ -723,10 +725,16 @@ priv fn draw_files_header<Msg: std.Clone + std.Storable>(
             graphite.back_button(mut v, "back", actions.on_back.clone())
             v.text("title", title, title_st)
         }
-        if clock.len() > 0u64 {
-            v.text("clock", clock, clk_st)
-        }
-        v.row("right", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.row("right", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            if carplay_connected {
+                match on_carplay.clone() {
+                    .Some(cp_msg) => graphite.carplay_return_pill(mut v, "carplay_return", true, cp_msg)
+                    .None => {}
+                }
+            }
+            if clock.len() > 0u64 {
+                v.text("clock", clock, clk_st)
+            }
             if model.select_mode {
                 graphite.compact_button(
                     mut v,
@@ -1014,6 +1022,21 @@ pub fn draw_files_view_clock<Msg: std.Clone + std.Storable>(
     on_select_root: (StorageRoot) -> Msg,
     on_row_click: (u64) -> Msg,
 ) {
+    draw_files_view_clock_carplay(mut v, key, clock, false, .None, model, actions, on_select_root, on_row_click)
+}
+
+/// Files browser with optional persistent `CarPlay →` return pill in the header.
+pub fn draw_files_view_clock_carplay<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    clock: str,
+    carplay_connected: bool,
+    on_carplay: Option<Msg>,
+    model: FilesModel,
+    actions: FilesViewActions<Msg>,
+    on_select_root: (StorageRoot) -> Msg,
+    on_row_click: (u64) -> Msg,
+) {
     let root_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
         pad: ui.Insets { left: 24.0, top: 18.0, right: 24.0, bottom: 20.0 }
@@ -1059,7 +1082,7 @@ pub fn draw_files_view_clock<Msg: std.Clone + std.Storable>(
     defer v.end(move stack_g)
 
     let root_g = v.open_col("root", ui.Box { w: .Fill, h: .Fill, gap: 18.0, style: root_st })
-    draw_files_header(mut v, model, clock.clone(), actions)
+    draw_files_header(mut v, model, clock.clone(), carplay_connected, on_carplay, actions)
 
     let body_g = v.open_row("body", ui.Box { w: .Fill, h: .Fill, gap: 24.0 })
     draw_storage_rail(mut v, model.root, on_select_root)

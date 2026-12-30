@@ -56,6 +56,7 @@ priv fn c_tick_nofix() -> ui.Color { ui.Color.srgb(0x35u8, 0x38u8, 0x40u8, 1.0) 
 priv fn c_tick_lit() -> ui.Color { ui.Color.srgb(0x53u8, 0x96u8, 0xF2u8, 1.0) }
 priv fn c_tick_acq() -> ui.Color { ui.Color.srgb(0x49u8, 0x8Bu8, 0xE8u8, 0.65) }
 priv fn c_sky_blue() -> ui.Color { ui.Color.srgb(0x83u8, 0xB9u8, 0xFFu8, 1.0) }
+priv fn c_alert_badge_bg() -> ui.Color { ui.Color.srgb(0x4Au8, 0x20u8, 0x22u8, 1.0) }
 
 priv const CARD_RADIUS: f32 = 24.0
 priv const ROAD_W: f32 = 976.0
@@ -623,8 +624,14 @@ pub fn home_player<Msg: std.Clone>(
             v.text("src_lbl", source_lbl, src_st)
         }
 
-        // Track info (64px)
-        v.col("track_info", ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, gap: 8.0, justify: .Center }) { mut v =>
+        // Track info (64px) — large eyes-free Play/Pause tap target while connected.
+        let track_tap_st = v.style(ui.Style {
+            pressed_opacity: if !is_disc { .Some(0.72) } else { .None }
+        })
+        v.col("track_info", ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, gap: 8.0, justify: .Center, style: track_tap_st }) { mut v =>
+            if !is_disc {
+                v.on_click(props.on_play_pause.clone())
+            }
             v.text("title", title_txt, title_st)
             v.text("artist", artist_txt, artist_st)
         }
@@ -725,7 +732,15 @@ pub struct SpeedTripProps<Msg> {
     pub speed_unit: str = "km/h"
     pub distance_unit: str = "km"
     pub scale_max: f32 = 200.0
+    pub mode: i32 = 0
+    pub alert_active: bool = false
+    pub alert_limit_label: str = ""
+    pub heading_text: str = "—"
+    pub altitude_text: str = "—"
+    pub satellites_text: str = "—"
+    pub max_speed_text: str = "—"
     pub on_tap: Option<Msg> = .None
+    pub on_reset: Option<Msg> = .None
 }
 
 priv fn draw_trip_stat<Msg>(
@@ -807,6 +822,8 @@ pub fn speed_trip<Msg: std.Clone>(
     }
 
     let is_acquiring = props.state == GpsState.Acquiring
+    let is_compass = props.mode == 1
+    let alert_on = props.alert_active && has_fix
 
     let card_st = v.style(ui.Style {
         bg: .Some(c_panel())
@@ -816,7 +833,7 @@ pub fn speed_trip<Msg: std.Clone>(
         pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 18.0 }
     })
     let speed_st = v.style(ui.Style {
-        color: .Some(if has_fix { c_ink() } else { c_quiet() })
+        color: .Some(if alert_on { c_danger() } else if has_fix { c_ink() } else { c_quiet() })
         font: font_sized(52.0, ui.FACE_SEMIBOLD, -0.03, true)
         text_trim: ui.TextTrim.Cap
     })
@@ -849,6 +866,47 @@ pub fn speed_trip<Msg: std.Clone>(
     let stat_unit_st = v.style(ui.Style {
         color: .Some(c_quiet())
         font: font_sized(14.0, ui.FACE_MEDIUM, 0.0, false)
+        text_trim: ui.TextTrim.Cap
+    })
+    let compass_lbl_st = v.style(ui.Style {
+        color: .Some(c_muted())
+        font: font_sized(12.0, ui.FACE_MEDIUM, 0.0, false)
+        text_trim: ui.TextTrim.Cap
+    })
+    let compass_val_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: font_sized(15.0, ui.FACE_SEMIBOLD, -0.01, true)
+        text_trim: ui.TextTrim.Cap
+    })
+    let mode_pill_st = v.style(ui.Style {
+        bg: .Some(c_raised())
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    let mode_txt_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: font_sized(12.0, ui.FACE_SEMIBOLD, 0.04, false)
+        text_trim: ui.TextTrim.Cap
+    })
+    let reset_pill_st = v.style(ui.Style {
+        bg: .Some(c_raised())
+        pressed_bg: .Some(c_raised_pressed())
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let reset_txt_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: font_sized(12.0, ui.FACE_SEMIBOLD, 0.02, false)
+        text_trim: ui.TextTrim.Cap
+    })
+    let badge_st = v.style(ui.Style {
+        bg: .Some(c_alert_badge_bg())
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    let badge_txt_st = v.style(ui.Style {
+        color: .Some(c_danger())
+        font: font_sized(12.0, ui.FACE_SEMIBOLD, 0.06, true)
         text_trim: ui.TextTrim.Cap
     })
 
@@ -889,7 +947,7 @@ pub fn speed_trip<Msg: std.Clone>(
 
                     let (ink, width): (ui.Color, f32) = if has_fix {
                         if i <= lit_ticks && speed_clamped > 0.5 {
-                            (c_tick_lit(), 4.1f32)
+                            (if alert_on { c_danger() } else { c_tick_lit() }, 4.1f32)
                         } else if (i % 4) == 0 {
                             (c_tick_unlit(), 2.6f32)
                         } else {
@@ -922,7 +980,7 @@ pub fn speed_trip<Msg: std.Clone>(
                     let nsa = std.f32.sin(nrad)
                     let needle_st = ui.canvas.StrokeStyle {
                         width: 3.6
-                        ink: c_ink()
+                        ink: if alert_on { c_danger() } else { c_ink() }
                         caps: ui.CAP_ROUND
                     }
                     c.line(
@@ -978,19 +1036,75 @@ pub fn speed_trip<Msg: std.Clone>(
             ) { mut v =>
                 v.text("val", readout_val, speed_st)
                 v.text("sub", readout_sub, sub_st)
+                if alert_on && props.alert_limit_label.len() > 0u64 {
+                    v.row(
+                        "limit_badge",
+                        ui.Box {
+                            w: .Hug
+                            h: .Fixed { pt: 22.0 }
+                            align: .Center
+                            justify: .Center
+                            style: badge_st
+                        },
+                    ) { mut v =>
+                        v.text("lbl", props.alert_limit_label.clone(), badge_txt_st)
+                    }
+                }
+            }
+
+            // Subtle top chrome: Trip/Compass mode pill + one-tap Reset pill.
+            v.row(
+                "dial_chrome",
+                ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 38.0 }
+                    pad: ui.Insets { left: 18.0, top: 4.0, right: 18.0, bottom: 0.0 }
+                    align: .Start
+                    justify: .SpaceBetween
+                },
+            ) { mut v =>
+                v.row(
+                    "mode_pill",
+                    ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: mode_pill_st },
+                ) { mut v =>
+                    v.text("lbl", if is_compass { "Compass" } else { "Trip" }, mode_txt_st)
+                }
+                if props.state != GpsState.GpsOff {
+                    if props.on_reset is .Some(reset_msg) {
+                        v.row(
+                            "reset_btn",
+                            ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: reset_pill_st },
+                        ) { mut v =>
+                            v.on_click(reset_msg.clone())
+                            v.text("lbl", "Reset", reset_txt_st)
+                        }
+                    }
+                }
             }
         }
 
-        // Bottom trip stats row with subtle top divider.
+        // Bottom trip/compass telemetry row with subtle top divider.
         v.col("trip", ui.Box { w: .Fill, h: .Hug, gap: 14.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
             v.rect("div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
-            v.row(
-                "stats_row",
-                ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, style: stats_row_st },
-            ) { mut v =>
-                draw_trip_stat(mut v, "dist", "Distance", dist_txt, distance_unit.clone(), stat_lbl_st, stat_val_st, stat_unit_st)
-                draw_trip_stat(mut v, "time", "Time", time_txt, "min", stat_lbl_st, stat_val_st, stat_unit_st)
-                draw_trip_stat(mut v, "avg", "Avg. speed", avg_txt, speed_unit.clone(), stat_lbl_st, stat_val_st, stat_unit_st)
+            if is_compass {
+                v.row(
+                    "compass_row",
+                    ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, style: stats_row_st },
+                ) { mut v =>
+                    draw_trip_stat(mut v, "heading", "Heading", props.heading_text.clone(), "", compass_lbl_st, compass_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "alt", "Altitude", props.altitude_text.clone(), "", compass_lbl_st, compass_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "sats", "Satellites", props.satellites_text.clone(), "", compass_lbl_st, compass_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "max", "Max speed", props.max_speed_text.clone(), "", compass_lbl_st, compass_val_st, stat_unit_st)
+                }
+            } else {
+                v.row(
+                    "stats_row",
+                    ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, style: stats_row_st },
+                ) { mut v =>
+                    draw_trip_stat(mut v, "dist", "Distance", dist_txt, distance_unit.clone(), stat_lbl_st, stat_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "time", "Time", time_txt, "min", stat_lbl_st, stat_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "avg", "Avg. speed", avg_txt, speed_unit.clone(), stat_lbl_st, stat_val_st, stat_unit_st)
+                }
             }
         }
     }

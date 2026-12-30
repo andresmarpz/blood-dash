@@ -932,7 +932,7 @@ public class BluetoothBridge {
 
     /** Sends one Play/Resume command on ACC wake only when Bluetooth is connected. */
     public synchronized boolean resumeForAccWake() {
-        if (btState != BT_CONNECTED) {
+        if (btState != BT_CONNECTED || isPlaying) {
             return false;
         }
         play();

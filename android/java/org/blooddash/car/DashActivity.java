@@ -163,12 +163,15 @@ public class DashActivity extends Activity {
     private boolean startupLocationRequested = false;
     private boolean reverseCameraActive = false;
     private boolean btResumePending = false;
+    private boolean btResumeScheduled = false;
+    private long lastScvStepNs = 0L;
     private String lastTripHistory = null;
     private String lastParkedEncoded = null;
 
     private final Runnable btResumeRunnable = new Runnable() {
         @Override
         public void run() {
+            btResumeScheduled = false;
             if (!btResumePending) return;
             btResumePending = false;
             if (bluetoothBridge != null && hardwareControl != null
@@ -288,6 +291,8 @@ public class DashActivity extends Activity {
 
     private native void nativeSetGps(int gpsState, float speedKmh, float tripKm, int tripMin, int avgKmh);
 
+    private native void nativeStepScv(float dtS);
+
     private native void nativeSetTripMax(int maxKmh);
 
     private native void nativeSetGpsExtra(
@@ -398,7 +403,29 @@ public class DashActivity extends Activity {
                     nativeSetIconAtlas(iconPixels, ICON_W, ICON_H);
                 }
                 nativeInit(width, height);
+                // Seed real clock, timezone offset, headlights, and cached volatile GPS
+                // coordinates before nativeSetSettings so display automation evaluates
+                // cleanly on cold boot without touching main-thread cache fields or
+                // exposing surfaceReady before settings are loaded.
+                long nowMs = System.currentTimeMillis();
+                TimeZone tz = hardwareControl != null
+                        ? hardwareControl.getDisplayTimeZone()
+                        : TimeZone.getDefault();
+                Calendar initCal = Calendar.getInstance(tz);
+                initCal.setTimeInMillis(nowMs);
+                nativeSetDateTime(
+                        initCal.get(Calendar.HOUR_OF_DAY),
+                        initCal.get(Calendar.MINUTE),
+                        initCal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY,
+                        initCal.get(Calendar.YEAR),
+                        initCal.get(Calendar.MONTH) + 1,
+                        initCal.get(Calendar.DAY_OF_MONTH));
+                nativeSetClockInfo(tz.getOffset(nowMs) / 60000);
+                if (gpsMonitor != null) {
+                    nativeSetGpsExtra(gpsMonitor.getLatE5(), gpsMonitor.getLonE5(), -1, 0, 0, 0);
+                }
                 if (hardwareControl != null) {
+                    nativeSetHeadlights(hardwareControl.isHeadlightOn());
                     nativeSetSettings(hardwareControl.snapshotSettings());
                 }
                 surfaceReady = true;
@@ -406,12 +433,14 @@ public class DashActivity extends Activity {
                     @Override
                     public void run() {
                         if (destroyed || !surfaceReady) return;
+                        lastScvStepNs = 0L;
                         pushClock();
                         pushClockInfo();
                         pushState();
                         pushGpsState();
                         pushTripData();
                         if (hardwareControl != null) {
+                            nativeSetString(28, hardwareControl.getShortcutsSerialized());
                             nativeSetHeadlights(hardwareControl.isHeadlightOn());
                         }
                         drainActions();
@@ -529,6 +558,11 @@ public class DashActivity extends Activity {
             if (cmdId == HardwareControl.CMD_SET_TIMEZONE) {
                 hardwareControl.setTimezoneId(payload);
                 refreshClockFromHost();
+                return;
+            }
+            if (cmdId == HardwareControl.CMD_SET_SHORTCUTS) {
+                hardwareControl.setShortcutsSerialized(payload);
+                nativeSetString(28, hardwareControl.getShortcutsSerialized());
                 return;
             }
         }
@@ -664,8 +698,8 @@ public class DashActivity extends Activity {
                 if (carPlayWatchdog != null) {
                     carPlayWatchdog.onBluetoothStateChanged(bluetoothBridge.getBtState());
                 }
-                if (btResumePending && bluetoothBridge.isConnected()) {
-                    mainHandler.removeCallbacks(btResumeRunnable);
+                if (btResumePending && !btResumeScheduled && bluetoothBridge.isConnected()) {
+                    btResumeScheduled = true;
                     mainHandler.postDelayed(btResumeRunnable, 3000L);
                 }
             }
@@ -712,7 +746,7 @@ public class DashActivity extends Activity {
             @Override
             public void onMuteToggle() {
                 boolean muted = hardwareControl.toggleMute();
-                showVolumeHud(hardwareControl.getBaseMediaVolumePct(), muted);
+                showVolumeHud(hardwareControl.getBaseMediaVolumePct(), muted, false);
             }
             @Override
             public void onVoiceDial() {
@@ -739,8 +773,8 @@ public class DashActivity extends Activity {
                 }
             }
             @Override
-            public void onVolumeChanged(int pct, boolean muted) {
-                showVolumeHud(pct, muted);
+            public void onVolumeChanged(int pct, boolean muted, boolean rebaseScv) {
+                showVolumeHud(pct, muted, rebaseScv);
             }
             @Override
             public void onScreenOffChanged(boolean off) {
@@ -778,13 +812,16 @@ public class DashActivity extends Activity {
             public void onAccOn(boolean resumeBluetooth) {
                 btResumePending = resumeBluetooth;
                 mainHandler.removeCallbacks(btResumeRunnable);
+                btResumeScheduled = false;
                 if (resumeBluetooth && bluetoothBridge != null && bluetoothBridge.isConnected()) {
+                    btResumeScheduled = true;
                     mainHandler.postDelayed(btResumeRunnable, 3000L);
                 }
             }
             @Override
             public void onAccOff() {
                 btResumePending = false;
+                btResumeScheduled = false;
                 mainHandler.removeCallbacks(btResumeRunnable);
             }
         });
@@ -873,6 +910,15 @@ public class DashActivity extends Activity {
         nativeSetGpsExtra(gpsMonitor.getLatE5(), gpsMonitor.getLonE5(),
                 gpsMonitor.getHeadingDeg(), gpsMonitor.getAltitudeM(),
                 gpsMonitor.getSatellites(), gpsMonitor.getUtcEpochSec());
+        long nowNs = SystemClock.elapsedRealtimeNanos();
+        float scvDtS = 0f;
+        if (lastScvStepNs > 0L && nowNs > lastScvStepNs) {
+            double dt = (nowNs - lastScvStepNs) / 1_000_000_000.0;
+            if (dt > 10.0) dt = 10.0;
+            scvDtS = (float) dt;
+        }
+        lastScvStepNs = nowNs;
+        nativeStepScv(scvDtS);
         if (glView != null) glView.requestRender();
     }
 
@@ -903,9 +949,14 @@ public class DashActivity extends Activity {
     }
 
     private void showVolumeHud(int pct, boolean muted) {
+        showVolumeHud(pct, muted, true);
+    }
+
+    private void showVolumeHud(int pct, boolean muted, boolean rebaseScv) {
         if (reverseCameraActive) return;
         if (surfaceReady) {
-            nativeShowVolumeHud(pct, muted ? 1 : 0);
+            int mutedFlags = (muted ? 1 : 0) | (rebaseScv ? 0 : 2);
+            nativeShowVolumeHud(pct, mutedFlags);
         }
         if (glView != null) {
             glView.requestRender();
@@ -947,7 +998,7 @@ public class DashActivity extends Activity {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
             if (hardwareControl != null) {
                 boolean muted = hardwareControl.toggleMute();
-                showVolumeHud(hardwareControl.getBaseMediaVolumePct(), muted);
+                showVolumeHud(hardwareControl.getBaseMediaVolumePct(), muted, false);
             }
             return true;
         }
@@ -1051,6 +1102,9 @@ public class DashActivity extends Activity {
             int cs = bluetoothBridge.getCallState();
             int ce = bluetoothBridge.getCallElapsedSec();
             int cm = bluetoothBridge.isCallMuted() ? 1 : 0;
+            if (hardwareControl != null) {
+                hardwareControl.setCallActive(cs != BluetoothBridge.CALL_NONE);
+            }
             nativeSetCall(cs, ce, cm);
             nativeSetCallRoute(bluetoothBridge.isCallAudioOnPhone() ? 1 : 0);
             lastCallState = cs;
@@ -1184,6 +1238,7 @@ public class DashActivity extends Activity {
         destroyed = true;
         surfaceReady = false;
         btResumePending = false;
+        btResumeScheduled = false;
         mainHandler.removeCallbacks(btResumeRunnable);
         mainHandler.removeCallbacks(clockTicker);
         mainHandler.removeCallbacks(clearToastRunnable);
@@ -1341,6 +1396,10 @@ public class DashActivity extends Activity {
                 if (hardwareControl != null) hardwareControl.setScvLevel(code - 6930);
             } else if (code == 6940 || code == 6941) {
                 if (hardwareControl != null) hardwareControl.setBtAutoResume(code == 6941);
+            } else if (code >= 6950 && code <= 6954) {
+                if (hardwareControl != null) hardwareControl.setSpeedAlertIndex(code - 6950);
+            } else if (code == 6970 || code == 6971) {
+                if (hardwareControl != null) hardwareControl.setMotionLockEnabled(code == 6971);
             } else if (code == 7001) {
                 if (bluetoothBridge != null) bluetoothBridge.answerCall();
             } else if (code == 7002) {
@@ -1422,6 +1481,8 @@ public class DashActivity extends Activity {
                     }
                     gpsMonitor.start();
                 }
+            } else if (code == 7503) {
+                if (hardwareControl != null) hardwareControl.playSpeedAlertBeep();
             } else if (code == 7530) {
                 if (hardwareControl != null) hardwareControl.markParkedNow(gpsMonitor);
             } else if (code == 7531) {

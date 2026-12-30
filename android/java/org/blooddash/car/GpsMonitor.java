@@ -42,6 +42,8 @@ public class GpsMonitor {
     private static final long MIN_UPDATE_INTERVAL_MS = 1000L;
     private static final long AVG_SPEED_MIN_ELAPSED_MS = 10000L;
     private static final long FRESH_FIX_MAX_AGE_MS = 2000L;
+    private static final long COORD_PERSIST_INTERVAL_MS = 60000L;
+    private static final double COORD_PERSIST_MIN_MOVE_M = 500.0;
 
     private final Context context;
     private final SharedPreferences prefs;
@@ -58,8 +60,15 @@ public class GpsMonitor {
     private float tripKm = 0f;
     private float maxSpeedKmh = 0f;
     private long tripStartElapsedMs = -1L;
+    private long priorTripElapsedMs = 0L;
+    private boolean tripActive = false;
     private long lastFixElapsedMs = -1L;
     private Location lastLocation = null;
+    private double lastPersistedLatitude = 0.0;
+    private double lastPersistedLongitude = 0.0;
+    private boolean hasPersistedCoords = false;
+    private long lastCoordPersistElapsedMs = 0L;
+    private boolean locationReceived = false;
 
     private volatile double latitude = 0.0;
     private volatile double longitude = 0.0;
@@ -147,7 +156,11 @@ public class GpsMonitor {
         if (latE5 != 0 || lonE5 != 0) {
             latitude = latE5 / 100000.0;
             longitude = lonE5 / 100000.0;
+            lastPersistedLatitude = latitude;
+            lastPersistedLongitude = longitude;
+            hasPersistedCoords = true;
         }
+        lastCoordPersistElapsedMs = SystemClock.elapsedRealtime();
     }
 
     public void setListener(Listener listener) {
@@ -277,8 +290,10 @@ public class GpsMonitor {
             if (kmh > maxSpeedKmh) {
                 maxSpeedKmh = kmh;
             }
-            if (tripStartElapsedMs < 0L) {
+            if (!tripActive || tripStartElapsedMs < 0L) {
+                priorTripElapsedMs = 0L;
                 tripStartElapsedMs = now;
+                tripActive = true;
             }
             if (deltaM >= MIN_SEGMENT_M) {
                 tripKm += deltaM / 1000.0f;
@@ -287,13 +302,8 @@ public class GpsMonitor {
 
         latitude = location.getLatitude();
         longitude = location.getLongitude();
-        try {
-            prefs.edit()
-                    .putInt(PREF_LAT_E5, (int) Math.round(latitude * 100000.0))
-                    .putInt(PREF_LON_E5, (int) Math.round(longitude * 100000.0))
-                    .apply();
-        } catch (Throwable ignored) {
-        }
+        locationReceived = true;
+        persistCoordinates(false);
         bearingDeg = location.hasBearing() ? location.getBearing() : -1f;
         if (bearingDeg >= 360f) {
             bearingDeg = bearingDeg % 360f;
@@ -318,28 +328,27 @@ public class GpsMonitor {
         tripKm = 0f;
         maxSpeedKmh = 0f;
         tripStartElapsedMs = -1L;
+        priorTripElapsedMs = 0L;
+        tripActive = false;
         lastLocation = null;
         notifyUpdated();
     }
 
     /** Restores persisted active trip stats after ACC sleep / cold boot. */
-    public void restoreTripState(float km, int avgKmh, int maxKmh, long startEpochSec) {
+    public void restoreTripState(float km, long elapsedMs, int maxKmh) {
         tripKm = Math.max(0f, km);
-        maxSpeedKmh = Math.max(0f, Math.max(maxKmh, 0f));
-        if (startEpochSec > 0L) {
-            long elapsedMs = Math.max(0L, System.currentTimeMillis() - startEpochSec * 1000L);
-            long nowElapsed = SystemClock.elapsedRealtime();
-            tripStartElapsedMs = Math.max(0L, nowElapsed - elapsedMs);
-        } else if (tripKm > 0f || maxSpeedKmh > 0f) {
-            tripStartElapsedMs = SystemClock.elapsedRealtime();
-        } else {
-            tripStartElapsedMs = -1L;
-        }
+        priorTripElapsedMs = Math.max(0L, elapsedMs);
+        tripStartElapsedMs = SystemClock.elapsedRealtime();
+        tripActive = (km > 0f || elapsedMs > 0L);
+        maxSpeedKmh = Math.max(0f, (float) Math.max(0, maxKmh));
         lastLocation = null;
         notifyUpdated();
     }
 
     public void release() {
+        if (locationReceived || hasPersistedCoords) {
+            persistCoordinates(true);
+        }
         released = true;
         started = false;
         listening = false;
@@ -371,14 +380,17 @@ public class GpsMonitor {
     }
 
     public int getTripMinutes() {
-        if (tripStartElapsedMs < 0L) return 0;
-        long elapsedMs = Math.max(0L, tripReferenceElapsedMs() - tripStartElapsedMs);
+        long elapsedMs = totalTripElapsedMs();
         return (int) (elapsedMs / 60000L);
     }
 
+    public long getTripElapsedMs() {
+        return totalTripElapsedMs();
+    }
+
     public int getAvgSpeedKmh() {
-        if (tripStartElapsedMs < 0L) return 0;
-        long elapsedMs = Math.max(0L, tripReferenceElapsedMs() - tripStartElapsedMs);
+        if (!tripActive || tripStartElapsedMs < 0L) return 0;
+        long elapsedMs = totalTripElapsedMs();
         if (elapsedMs < AVG_SPEED_MIN_ELAPSED_MS) {
             return state == STATE_DRIVING ? Math.round(speedKmh) : 0;
         }
@@ -391,8 +403,8 @@ public class GpsMonitor {
     }
 
     public long getTripStartEpochSec() {
-        if (tripStartElapsedMs < 0L) return 0L;
-        long elapsedMs = Math.max(0L, tripReferenceElapsedMs() - tripStartElapsedMs);
+        if (!tripActive || tripStartElapsedMs < 0L) return 0L;
+        long elapsedMs = totalTripElapsedMs();
         return Math.max(0L, System.currentTimeMillis() - elapsedMs) / 1000L;
     }
 
@@ -456,6 +468,42 @@ public class GpsMonitor {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    private long totalTripElapsedMs() {
+        if (!tripActive || tripStartElapsedMs < 0L) return 0L;
+        return priorTripElapsedMs + Math.max(0L, tripReferenceElapsedMs() - tripStartElapsedMs);
+    }
+
+    private void persistCoordinates(boolean force) {
+        long now = SystemClock.elapsedRealtime();
+        double moved = hasPersistedCoords
+                ? approxDistanceMeters(lastPersistedLatitude, lastPersistedLongitude, latitude, longitude)
+                : Double.POSITIVE_INFINITY;
+        boolean due = lastCoordPersistElapsedMs <= 0L
+                || (now - lastCoordPersistElapsedMs) >= COORD_PERSIST_INTERVAL_MS;
+        if (!force && moved <= COORD_PERSIST_MIN_MOVE_M && !due) {
+            return;
+        }
+        int latE5 = (int) Math.round(latitude * 100000.0);
+        int lonE5 = (int) Math.round(longitude * 100000.0);
+        try {
+            prefs.edit()
+                    .putInt(PREF_LAT_E5, latE5)
+                    .putInt(PREF_LON_E5, lonE5)
+                    .apply();
+            lastPersistedLatitude = latitude;
+            lastPersistedLongitude = longitude;
+            hasPersistedCoords = true;
+            lastCoordPersistElapsedMs = now;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static double approxDistanceMeters(double lat1, double lon1, double lat2, double lon2) {
+        double dLat = (lat2 - lat1) * 111320.0;
+        double dLon = (lon2 - lon1) * 111320.0 * Math.cos(Math.toRadians((lat1 + lat2) * 0.5));
+        return Math.sqrt(dLat * dLat + dLon * dLon);
     }
 
     private long tripReferenceElapsedMs() {

@@ -109,7 +109,7 @@ pub fn solar_sunrise_sunset(
         return (-1, -1, false)
     }
     let cos_h = cos_num / cos_den
-    if cos_h > 1.0 || cos_h < -1.0 {
+    if !std.f32.is_finite(cos_h) || cos_h > 1.0 || cos_h < -1.0 {
         return (-1, -1, false)
     }
     let h_deg = std.f32.acos(cos_h) * 180.0 / std.f32.PI

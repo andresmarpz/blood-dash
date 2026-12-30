@@ -84,7 +84,8 @@ test "SCV hysteresis prevents hunting and driver override rebases baseline" {
     let cmds = ui.Cmds.new<DashMsg>()
     on(mut m, DashMsg.SetShadeVolume { pct: 60 }, mut cmds)
     assert m.vol_media == 60
-    assert m.scv.applied_boost_pct == 0
+    assert m.scv.base_volume_pct == 46
+    assert m.scv.applied_boost_pct == 14
     assert m.scv.last_output_pct == 60
     assert m.pending_actions[1u64] == 4060
 
@@ -119,7 +120,7 @@ test "SCV suppresses during mute, reverse, call, screen off, and returns to base
     let c4 = ScvController.new()
     let _ = c4.step(SCV_HIGH, 120.0, true, 40, 3.0, false, false, false, false)
     let soff = c4.step(SCV_HIGH, 120.0, true, 40, 3.0, false, false, false, true)
-    assert !soff.changed
+    assert soff.changed && soff.boost_pct == 0 && soff.output_pct == 40
 
     // Returning from 120 -> 0 smoothly filters down and restores base volume.
     let back = ScvController.new()
@@ -128,10 +129,36 @@ test "SCV suppresses during mute, reverse, call, screen off, and returns to base
     let down = back.step(SCV_HIGH, 0.0, true, 40, 3.0, false, false, false, false)
     assert down.boost_pct == 0 && down.output_pct == 40 && down.changed
 
-    // GPS inactive suppresses too.
+    // GPS inactive suppresses too and restores base when previously boosted.
     let off = ScvController.new()
     let r = off.step(SCV_HIGH, 120.0, false, 40, 3.0, false, false, false, false)
     assert !r.changed && r.boost_pct == 0 && r.output_pct == 40
+    let c5 = ScvController.new()
+    let _ = c5.step(SCV_HIGH, 120.0, true, 40, 3.0, false, false, false, false)
+    let lost = c5.step(SCV_HIGH, 120.0, false, 40, 3.0, false, false, false, false)
+    assert lost.changed && lost.boost_pct == 0 && lost.output_pct == 40
+}
+
+test "SCV rebase at 100 km/h then slowing to 95 km/h never jumps volume up" {
+    let c = ScvController.new()
+    let up = c.step(SCV_HIGH, 100.0, true, 40, 3.0, false, false, false, false)
+    assert up.boost_pct == 10
+    assert up.output_pct == 50
+    // Driver turns volume down to 50% at 100 km/h: rebase preserves output 50.
+    c.rebase_to(50)
+    assert c.base_volume_pct == 40
+    assert c.applied_boost_pct == 10
+    assert c.anchor_speed_kmh == 100.0
+    assert c.last_output_pct == 50
+    // Decelerating to 95 km/h must keep output 50 (never jump up to 60).
+    let slow = c.step(SCV_HIGH, 95.0, true, 50, 1.0, false, false, false, false)
+    assert slow.output_pct == 50
+    let settled = c.step(SCV_HIGH, 95.0, true, 50, 3.0, false, false, false, false)
+    assert settled.output_pct == 50
+    // Slowing further lowers the boost smoothly.
+    let slower = c.step(SCV_HIGH, 85.0, true, 50, 3.0, false, false, false, false)
+    assert slower.output_pct == 48
+    assert slower.boost_pct == 8
 }
 
 test "SCV runtime emits dedicated action without popping Volume HUD" {
@@ -147,7 +174,8 @@ test "SCV runtime emits dedicated action without popping Volume HUD" {
         rt.scene.invalidate()
         1
     })
-    let _ = dash_frame(h, 3_000_000_000u64)
+    assert dash_step_scv(h, 3.0) == 1
+    let _ = dash_frame(h, 0u64)
     let ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
         rt.model.pending_actions.len() == 1u64
             && rt.model.pending_actions[0u64] == ACTION_SCV_APPLY_VOLUME + 54
@@ -429,9 +457,9 @@ test "Trips modal guards: quick shade swipe blocked, Back/Home/Reverse close, to
     let _ = dash_set_reverse_active(h, 0)
 }
 
-test "38-slot persisted settings carry scv_level and bt_auto_resume 1-for-1" {
+test "persisted settings carry scv_level and bt_auto_resume 1-for-1" {
     let m = DashModel.new()
-    let vals: [i32; 38] = [
+    let vals: [i32; 40] = [
         0, 1, 6, -3, 3, -2, 3,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -440,6 +468,7 @@ test "38-slot persisted settings carry scv_level and bt_auto_resume 1-for-1" {
         1, 1, 1, 0, 1, 0,
         0, 0, 1,
         3, 0,
+        0, 1,
     ]
     apply_persisted_settings(mut m, vals)
     assert m.scv_level == 3
@@ -451,18 +480,18 @@ test "38-slot persisted settings carry scv_level and bt_auto_resume 1-for-1" {
     provide { std.Unsafe } {
         let dst = std.ffi.MutPtr.from_raw<i32>(ptr)
         let i = 0u64
-        while i < 38u64 {
+        while i < 40u64 {
             dst.add(i).write(vals[i])
             i += 1u64
         }
     }
-    assert dash_set_settings(h, ptr, 38) == 1
+    assert dash_set_settings(h, ptr, 40) == 1
     let ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
         rt.model.scv_level == 3 && !rt.model.bt_auto_resume
     }) { .Some(v) => v, .None => false }
     assert ok
 
-    let vals2: [i32; 38] = [
+    let vals2: [i32; 40] = [
         0, 1, 6, -3, 3, -2, 3,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -471,16 +500,17 @@ test "38-slot persisted settings carry scv_level and bt_auto_resume 1-for-1" {
         1, 1, 1, 0, 1, 0,
         0, 0, 1,
         1, 1,
+        80, 0,
     ]
     provide { std.Unsafe } {
         let dst = std.ffi.MutPtr.from_raw<i32>(ptr)
         let i = 0u64
-        while i < 38u64 {
+        while i < 40u64 {
             dst.add(i).write(vals2[i])
             i += 1u64
         }
     }
-    assert dash_set_settings(h, ptr, 38) == 1
+    assert dash_set_settings(h, ptr, 40) == 1
     let ok2 = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
         rt.model.scv_level == 1 && rt.model.bt_auto_resume
     }) { .Some(v) => v, .None => false }
@@ -566,4 +596,73 @@ test "Settings UI wires Driving trips row and Sound Volume SCV segment" {
         .None => false
     }
     assert opened
+}
+
+test "scv rebase below boost does not jump up" {
+    let ctrl = ScvController.new()
+    // Converge to 120 km/h on SCV High (+14% boost) at 40% base.
+    let i: i32 = 0
+    while i < 12 {
+        let _ = ctrl.step(SCV_HIGH, 120.0, true, 40, 1.0, false, false, false, false)
+        i = i + 1
+    }
+    assert ctrl.applied_boost_pct == 14
+    // Driver turns volume down to 4% (below current boost of 14%).
+    ctrl.rebase_to(4)
+    assert ctrl.base_volume_pct == -10
+    // Next frame at same speed must stay at 4% and NOT jump up to 14%.
+    let next = ctrl.step(SCV_HIGH, 120.0, true, 4, 0.016, false, false, false, false)
+    assert !next.changed
+    assert next.output_pct == 4
+    // Dropping to 0 km/h clamps output cleanly at 0%.
+    let j: i32 = 0
+    let res = next
+    while j < 15 {
+        res = ctrl.step(SCV_HIGH, 0.0, true, 4, 1.0, false, false, false, false)
+        j = j + 1
+    }
+    assert res.output_pct == 0
+}
+
+test "scv mute hud preserves base and reapplies on unmute" {
+    let h = dash_init(1024, 600)
+    assert h != 0u64
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.scv_level = SCV_HIGH
+        rt.model.vol_media = 40
+        rt.model.gps_state = graphite.GpsState.Driving
+        rt.model.speed_kmh = 100.0
+        rt.model.muted = false
+        rt.model.pending_actions = []
+        1
+    })
+    let i: i32 = 0
+    while i < 12 {
+        let _ = dash_step_scv(h, 1.0)
+        i = i + 1
+    }
+    let boosted_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.scv.base_volume_pct == 40 && rt.model.scv.last_output_pct >= 50
+    }) { .Some(v) => v, .None => false }
+    assert boosted_ok
+
+    // Hardware mute HUD notification (bit 2 = skip rebase) must NOT corrupt base_volume_pct.
+    let _ = dash_show_volume_hud(h, 40, 1 | 2)
+    let _ = dash_step_scv(h, 1.0)
+    let muted_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.muted && rt.model.scv.base_volume_pct == 40
+    }) { .Some(v) => v, .None => false }
+    assert muted_ok
+
+    // Hardware unmute HUD notification resets last_output_pct to 40 so next SCV step re-applies boost.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| { rt.model.pending_actions = []; 1 })
+    let _ = dash_show_volume_hud(h, 40, 0 | 2)
+    let _ = dash_step_scv(h, 1.0)
+    let unmuted_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.muted
+            && rt.model.scv.base_volume_pct == 40
+            && rt.model.scv.last_output_pct >= 50
+            && rt.model.pending_actions.len() >= 1u64
+    }) { .Some(v) => v, .None => false }
+    assert unmuted_ok
 }

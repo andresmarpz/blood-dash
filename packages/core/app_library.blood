@@ -112,6 +112,21 @@ pub fn draw_app_library_clock<Msg: std.Clone>(
     on_cycle_filter: Msg,
     on_launch: |graphite.AppId| -> Msg,
 ) {
+    draw_app_library_clock_carplay(mut v, key, clock, category, false, .None, on_back, on_cycle_filter, on_launch)
+}
+
+/// App library with clock and optional persistent `CarPlay →` return pill in the header.
+pub fn draw_app_library_clock_carplay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    clock: str,
+    category: AppCategory,
+    carplay_connected: bool,
+    on_carplay: Option<Msg>,
+    on_back: Msg,
+    on_cycle_filter: Msg,
+    on_launch: |graphite.AppId| -> Msg,
+) {
     let root_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
         pad: ui.Insets {
@@ -172,8 +187,18 @@ pub fn draw_app_library_clock<Msg: std.Clone>(
                 graphite.back_button(mut v, "back", on_back.clone())
                 v.text("title", "App library", title_st)
             }
-            if clock.len() > 0u64 {
-                v.text("clock", clock.clone(), clk_st)
+            if carplay_connected || clock.len() > 0u64 {
+                v.row("status", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    if carplay_connected {
+                        match on_carplay.clone() {
+                            .Some(cp_msg) => graphite.carplay_return_pill(mut v, "carplay_return", true, cp_msg)
+                            .None => {}
+                        }
+                    }
+                    if clock.len() > 0u64 {
+                        v.text("clock", clock.clone(), clk_st)
+                    }
+                }
             }
             v.row(
                 "filter",

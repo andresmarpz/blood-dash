@@ -19,6 +19,10 @@ pub struct DashRuntime {
     pub scroll_start_x: f32 = 0.0
     pub scroll_start_y: f32 = 0.0
     pub scroll_last_y: f32 = 0.0
+    pub player_swipe_active: bool = false
+    pub player_swipe_consumed: bool = false
+    pub player_swipe_start_x: f32 = 0.0
+    pub player_swipe_start_y: f32 = 0.0
     pub last_cmd_payload_ptr: u64 = 0u64
     pub last_cmd_payload_len: i32 = 0
 }
@@ -190,7 +194,8 @@ pub fn dash_set_call(handle: u64, state: i32, elapsed_s: i32, muted: i32) -> i32
         let mu = muted != 0
         let close_keypad = st != CallState.Active && (rt.model.call_dtmf_open || rt.model.call_dtmf_sent.len() > 0u64)
         let reset_route = st == CallState.None && rt.model.call_audio_on_phone
-        let close_night_panel = st == CallState.Incoming && rt.model.night_panel_open
+        let close_night_panel = (st == CallState.Incoming || st == CallState.Active)
+            && rt.model.night_panel_open
         if rt.model.call_state != st
             || rt.model.call_elapsed_s != el
             || rt.model.call_muted != mu
@@ -335,9 +340,12 @@ pub fn dash_set_clock_info(handle: u64, tz_offset_min: i32) -> i32 {
 pub fn dash_set_headlights(handle: u64, on: i32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
         let target = on != 0
-        if rt.model.headlight_on != target {
+        let changed = rt.model.headlight_on != target
+        if changed {
             rt.model.headlight_on = target
-            let _ = refresh_display_automation(mut rt.model)
+        }
+        let refreshed = refresh_display_automation(mut rt.model)
+        if changed || refreshed {
             rt.scene.invalidate()
         }
         1
@@ -455,9 +463,17 @@ pub fn dash_on_home_resume(handle: u64) -> i32 {
 @export("dash_show_volume_hud")
 pub fn dash_show_volume_hud(handle: u64, pct: i32, muted: i32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-        rt.model.vol_media = clamp_pct(pct)
-        rt.model.muted = muted != 0
-        rt.model.scv.rebase_to(rt.model.vol_media)
+        let is_muted = (muted & 1) != 0
+        let skip_rebase = (muted & 2) != 0
+        let was_muted = rt.model.muted
+        rt.model.muted = is_muted
+        rt.model.scv.last_level = rt.model.scv_level
+        if !skip_rebase {
+            rt.model.vol_media = clamp_pct(pct)
+            rt.model.scv.rebase_to(rt.model.vol_media)
+        } else if was_muted && !is_muted {
+            rt.model.scv.last_output_pct = clamp_scv_pct(rt.model.scv.base_volume_pct)
+        }
         rt.model.volume_hud_visible = true
         rt.model.volume_hud_remaining_ns = VOLUME_HUD_DURATION_NS
         rt.scene.invalidate()
@@ -687,7 +703,7 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
     }
     provide { std.Unsafe } {
         match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-            let vals: [i32; 38] = [
+            let vals: [i32; 40] = [
                 rt.model.eq_preset_idx,
                 if rt.model.loudness { 1 } else { 0 },
                 rt.model.eq_bass,
@@ -726,6 +742,8 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
                 if rt.model.night_tint_auto { 1 } else { 0 },
                 rt.model.scv_level,
                 if rt.model.bt_auto_resume { 1 } else { 0 },
+                rt.model.speed_alert_kmh,
+                if rt.model.motion_lock_enabled { 1 } else { 0 },
             ]
             let n = std.num.min<u64>(count.to_u64(), SETTINGS_COUNT)
             let src: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw<i32>(vals_ptr)
@@ -735,6 +753,7 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
                 i += 1u64
             }
             apply_persisted_settings(mut rt.model, vals)
+            rt.model.scv.last_level = rt.model.scv_level
             rt.model.scv.rebase_to(rt.model.vol_media)
             let _ = refresh_display_automation(mut rt.model)
             rt.scene.invalidate()
@@ -768,7 +787,32 @@ pub fn dash_set_gps(
         rt.model.trip_km = if trip_km < 0.0 { 0.0 } else { trip_km }
         rt.model.trip_min = if trip_min < 0 { 0 } else { trip_min }
         rt.model.avg_kmh = if avg_kmh < 0 { 0 } else { avg_kmh }
+        if st != graphite.GpsState.Driving || rt.model.speed_kmh <= 1.0 {
+            rt.model.passenger_override = false
+        }
+        update_speed_alert(mut rt.model)
         rt.scene.invalidate()
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+/// Advances SCV filtering/suppression using real monotonic seconds from the host.
+/// Host clamps dt to [0, 10] seconds; returns 1 so callers know the call was handled.
+@export("dash_step_scv")
+pub fn dash_step_scv(handle: u64, dt_s: f32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let dt = if std.f32.is_finite(dt_s) && dt_s > 0.0 {
+            if dt_s > 10.0 { 10.0 } else { dt_s }
+        } else {
+            0.0
+        }
+        let changed = model_scv_step(mut rt.model, dt)
+        if changed {
+            rt.scene.invalidate()
+        }
         1
     }) {
         .Some(v) => v
@@ -898,7 +942,7 @@ pub fn dash_set_datetime(
     }
 }
 
-/// String slots: 0 = bt_device, 1 = track_title, 2 = track_artist, 3 = status_toast, 4 = call_caller, 5..8 = paired_phones[0..3], 9 = wifi_ssid, 10..13 = wifi_scan_ssids[0..3], 14 = wifi_details, 15 = newline-delimited saved Wi-Fi SSIDs (max 24, 1024 bytes), 16..19 = paired MACs, 20 = discovered BT devices "name\tmac\n" (max 16, 1024 bytes), 21 = local BT name, 22 = local BT PIN, 23 = preferred phone MAC, 24 = timezone ID, 25 = clock sync label, 26 = trip history "id\tdate\tdist_tenths\tmins\tavg\tmax\n" (max 15, 2048 bytes), 27 = parked "lat_e5\tlon_e5\tepoch_sec\ttime_label".
+/// String slots: 0 = bt_device, 1 = track_title, 2 = track_artist, 3 = status_toast, 4 = call_caller, 5..8 = paired_phones[0..3], 9 = wifi_ssid, 10..13 = wifi_scan_ssids[0..3], 14 = wifi_details, 15 = newline-delimited saved Wi-Fi SSIDs (max 24, 1024 bytes), 16..19 = paired MACs, 20 = discovered BT devices "name\tmac\n" (max 16, 1024 bytes), 21 = local BT name, 22 = local BT PIN, 23 = preferred phone MAC, 24 = timezone ID, 25 = clock sync label, 26 = trip history "id\tdate\tdist_tenths\tmins\tavg\tmax\n" (max 15, 2048 bytes), 27 = parked "lat_e5\tlon_e5\tepoch_sec\ttime_label", 28 = dock/shade shortcut slots "0,1,2,3,4|0,1,2,3".
 @export("dash_set_string")
 pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
     if len < 0 || (len > 0 && ptr == 0u64) { return 0 }
@@ -1027,6 +1071,9 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
             } else if slot == 27 {
                 rt.model.host_parked_active = true
                 rt.model.parked = parse_parked_encoded(s)
+                rt.scene.invalidate()
+            } else if slot == 28 {
+                apply_shortcuts_serialized(mut rt.model, s)
                 rt.scene.invalidate()
             }
             1
@@ -1201,9 +1248,62 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
             } else {
                 rt.scroll_touch_active = false
             }
+            rt.player_swipe_active = false
+            rt.player_swipe_consumed = false
+            rt.player_swipe_start_x = x
+            rt.player_swipe_start_y = y
+            if rt.model.screen == Screen.Home
+                && rt.model.bt_state != 0
+                && !rt.model.screen_off
+                && !rt.model.quick_shade_open
+                && !rt.model.dock_open
+                && !modal_blocked
+            {
+                let player_id = ui.key("home_stack").child("root").child("main").child("player")
+                match rt.scene.rect_of(player_id) {
+                    .Some(pr) => {
+                        if pr.contains(x, y) {
+                            rt.player_swipe_active = true
+                        }
+                    }
+                    .None => {}
+                }
+            }
         } else if kind == 1 {
+            if rt.player_swipe_consumed {
+                return rt.model.pending_actions.len().to_i32()
+            }
             if rt.shade_drag_consumed {
                 return rt.model.pending_actions.len().to_i32()
+            }
+            if rt.player_swipe_active && rt.model.bt_state != 0 {
+                let dx = x - rt.player_swipe_start_x
+                let dy = y - rt.player_swipe_start_y
+                let adx = std.f32.abs(dx)
+                let ady = std.f32.abs(dy)
+                if dx <= -56.0 && adx > ady * 1.5 {
+                    rt.scene.input_with(mut rt.model, ui.Input.Up { x: -1000.0, y: -1000.0 }, draw, |mut m, move msg, move cmds| {
+                        on(mut m, move msg, mut cmds)
+                        move cmds
+                    })
+                    let cmds = ui.Cmds.new<DashMsg>()
+                    on(mut rt.model, DashMsg.MediaNext, mut cmds)
+                    rt.player_swipe_active = false
+                    rt.player_swipe_consumed = true
+                    rt.scene.invalidate()
+                    return rt.model.pending_actions.len().to_i32()
+                } else if dx >= 56.0 && adx > ady * 1.5 {
+                    rt.scene.input_with(mut rt.model, ui.Input.Up { x: -1000.0, y: -1000.0 }, draw, |mut m, move msg, move cmds| {
+                        on(mut m, move msg, mut cmds)
+                        move cmds
+                    })
+                    let cmds = ui.Cmds.new<DashMsg>()
+                    on(mut rt.model, DashMsg.MediaPrev, mut cmds)
+                    rt.player_swipe_active = false
+                    rt.player_swipe_consumed = true
+                    rt.scene.invalidate()
+                    return rt.model.pending_actions.len().to_i32()
+                }
             }
             if rt.shade_drag_active && (y - rt.shade_drag_start_y) >= 28.0 {
                 rt.model.quick_shade_open = true
@@ -1241,6 +1341,43 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
                 }
             }
         } else {
+            if rt.player_swipe_consumed {
+                rt.player_swipe_consumed = false
+                rt.player_swipe_active = false
+                rt.shade_drag_active = false
+                rt.scroll_touch_active = false
+                return rt.model.pending_actions.len().to_i32()
+            }
+            if rt.player_swipe_active {
+                let dx = x - rt.player_swipe_start_x
+                let dy = y - rt.player_swipe_start_y
+                let adx = std.f32.abs(dx)
+                let ady = std.f32.abs(dy)
+                rt.player_swipe_active = false
+                if rt.model.bt_state != 0 && dx <= -56.0 && adx > ady * 1.5 {
+                    rt.shade_drag_active = false
+                    rt.scroll_touch_active = false
+                    rt.scene.input_with(mut rt.model, ui.Input.Up { x: -1000.0, y: -1000.0 }, draw, |mut m, move msg, move cmds| {
+                        on(mut m, move msg, mut cmds)
+                        move cmds
+                    })
+                    let cmds = ui.Cmds.new<DashMsg>()
+                    on(mut rt.model, DashMsg.MediaNext, mut cmds)
+                    rt.scene.invalidate()
+                    return rt.model.pending_actions.len().to_i32()
+                } else if rt.model.bt_state != 0 && dx >= 56.0 && adx > ady * 1.5 {
+                    rt.shade_drag_active = false
+                    rt.scroll_touch_active = false
+                    rt.scene.input_with(mut rt.model, ui.Input.Up { x: -1000.0, y: -1000.0 }, draw, |mut m, move msg, move cmds| {
+                        on(mut m, move msg, mut cmds)
+                        move cmds
+                    })
+                    let cmds = ui.Cmds.new<DashMsg>()
+                    on(mut rt.model, DashMsg.MediaPrev, mut cmds)
+                    rt.scene.invalidate()
+                    return rt.model.pending_actions.len().to_i32()
+                }
+            }
             rt.shade_drag_active = false
             rt.scroll_touch_active = false
             if rt.shade_drag_consumed {
@@ -1399,8 +1536,10 @@ pub fn dash_frame(handle: u64, dt_ns: u64) -> i32 {
             }
         }
         if dt_ns > 0u64 {
-            let dt_s: f32 = dt_ns.to_f32() / 1000000000.0
-            let scv_changed = model_scv_step(mut rt.model, dt_s)
+            // Frame dt is clamped for animations and stalls when idle under
+            // RENDERMODE_WHEN_DIRTY. Re-evaluate SCV suppression/state with zero
+            // dt here; real-time filter steps arrive via dash_step_scv from GPS ticks.
+            let scv_changed = model_scv_step(mut rt.model, 0.0)
             if scv_changed {
                 rt.scene.invalidate()
             }
@@ -1607,19 +1746,15 @@ test "home renders graphite primitives and dispatches media play pause" {
     scene.invalidate()
     let _ = scene.step_with(m, mut sh, txt, draw)
 
-    // Verify pointer tap on the SpeedTrip card triggers DemoCycleSpeed and settles its overlay animation
+    // Verify pointer tap on the SpeedTrip card cycles Trip <-> Compass mode
     let _ = dash_touch(h, 0, 800.0, 420.0)
     let _ = dash_touch(h, 2, 800.0, 420.0)
+    let mode_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.speed_card_mode == 1 && rt.model.confirm_kind == ConfirmKind.None
+    }) { .Some(v) => v, .None => false }
+    assert mode_ok
     let f1 = dash_frame(h, 16_666_667u64)
     assert (f1 & 1) != 0
-    assert (f1 & 2) != 0
-    let step: i32 = 0
-    while step < 90i32 {
-        let _ = dash_frame(h, 16_666_667u64)
-        step += 1i32
-    }
-    let settled = dash_frame(h, 16_666_667u64)
-    assert (settled & 2) == 0
 }
 
 priv fn step_home(mut sc: ui.Scene<DashMsg>, m: DashModel, mut sh: ui.FakeShell, txt: DashText) {
@@ -1717,6 +1852,7 @@ test "confirm shutdown emits ACTION_SHUTDOWN while restart emits ACTION_REBOOT" 
     let sh = ui.FakeShell {}
     let txt = DashText.new()
     let m = DashModel.new()
+    m.speed_kmh = 0.0
 
     m.confirm_kind = ConfirmKind.Shutdown
     step_home(mut sc, m, mut sh, txt)
@@ -1795,9 +1931,9 @@ test "dock handle supports tap, swipe up to open, and outside tap to dismiss" {
     assert !m.dock_open
 }
 
-test "apply_persisted_settings populates and clamps all 38 slots" {
+test "apply_persisted_settings populates and clamps all 40 slots" {
     let m = DashModel.new()
-    let vals: [i32; 38] = [
+    let vals: [i32; 40] = [
         4, 0, -9, 2, 11, -5, 6,
         35, 60, 75, 20,
         90, 15, 0, 2, 70, 65,
@@ -1806,6 +1942,7 @@ test "apply_persisted_settings populates and clamps all 38 slots" {
         0, 1, 1, 0, 0, 1,
         1, 2, 0,
         2, 1,
+        80, 1,
     ]
     apply_persisted_settings(mut m, vals)
     assert m.eq_preset_idx == 4
@@ -1846,10 +1983,12 @@ test "apply_persisted_settings populates and clamps all 38 slots" {
     assert !m.night_tint_auto
     assert m.scv_level == 2
     assert m.bt_auto_resume
+    assert m.speed_alert_kmh == 80
+    assert m.motion_lock_enabled
     assert m.brightness == 15
 
     // Out-of-range clamping and night_dim=0 picking day_brightness
-    let clamped: [i32; 38] = [
+    let clamped: [i32; 40] = [
         99, 7, -40, 40, -13, -20, 20,
         -5, 140, 200, -1,
         150, -10, 5, 9, -20, 120,
@@ -1858,6 +1997,7 @@ test "apply_persisted_settings populates and clamps all 38 slots" {
         2, 0, 3, 1, 1, 0,
         99, -5, 7,
         9, 1,
+        200, 0,
     ]
     apply_persisted_settings(mut m, clamped)
     assert m.eq_preset_idx == 8
@@ -1895,9 +2035,11 @@ test "apply_persisted_settings populates and clamps all 38 slots" {
     assert !m.gps_rtc_sync
     assert m.scv_level == 3
     assert m.bt_auto_resume
+    assert m.speed_alert_kmh == 120
+    assert !m.motion_lock_enabled
     assert m.brightness == 100
 
-    let clamped_lo: [i32; 38] = [
+    let clamped_lo: [i32; 40] = [
         0, 1, 0, 0, 0, 0, 0,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -1906,6 +2048,7 @@ test "apply_persisted_settings populates and clamps all 38 slots" {
         0, 0, 0, 0, 0, 0,
         -1, 4, 0,
         -4, 0,
+        10, 1,
     ]
     apply_persisted_settings(mut m, clamped_lo)
     assert m.volume_hud_pos == 0
@@ -1920,6 +2063,8 @@ test "apply_persisted_settings populates and clamps all 38 slots" {
     assert !m.night_tint_auto
     assert m.scv_level == 0
     assert !m.bt_auto_resume
+    assert m.speed_alert_kmh == 0
+    assert m.motion_lock_enabled
 }
 
 test "dash_set_settings ABI rejects null pointer and non-positive count" {
@@ -2218,6 +2363,7 @@ test "connections wifi renders live networks and dispatches toggle, scan, and co
 
 test "files host-backed actions emit root, nav up, open, copy, and delete codes" {
     let m = DashModel.new()
+    m.speed_kmh = 0.0
     let cmds = ui.Cmds.new<DashMsg>()
 
     // Opening Files emits ACTION_FILES_OPEN_ROOT_BASE + current root id (Internal=0)
@@ -2761,6 +2907,7 @@ test "power dialog and confirm dialog render and dispatch on all four screens" {
     let sh = ui.FakeShell {}
     let txt = DashText.new()
     let m = DashModel.new()
+    m.speed_kmh = 0.0
     m.power_dialog_open = true
     m.confirm_kind = ConfirmKind.Shutdown
 
@@ -3183,7 +3330,7 @@ test "dash_set_gps accepts all five states and dash_set_gps_extra stores telemet
     }) { .Some(v) => v, .None => false }
 }
 
-test "host SpeedTrip requests location when GPS off and confirms reset trip" {
+test "host SpeedTrip requests location when GPS off and cycles Trip/Compass with reset pill" {
     let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
     defer sc.close()
     let sh = ui.FakeShell {}
@@ -3198,14 +3345,26 @@ test "host SpeedTrip requests location when GPS off and confirms reset trip" {
     dispatch_dash(mut sc, mut m, ui.Input.Activate { id: speed_id })
     assert m.pending_actions.len() == 1u64
     assert m.pending_actions[0u64] == ACTION_REQUEST_LOCATION_PERM
+    assert m.speed_card_mode == 0
     assert m.confirm_kind == ConfirmKind.None
 
     m.gps_state = graphite.GpsState.Driving
     m.pending_actions = []
     step_home(mut sc, m, mut sh, txt)
     dispatch_dash(mut sc, mut m, ui.Input.Activate { id: speed_id })
-    assert m.confirm_kind == ConfirmKind.ResetTrip
+    assert m.speed_card_mode == 1
+    assert m.confirm_kind == ConfirmKind.None
     assert m.pending_actions.len() == 0u64
+
+    step_home(mut sc, m, mut sh, txt)
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: speed_id })
+    assert m.speed_card_mode == 0
+
+    // Compact Reset pill stays one tap away and opens the reset confirmation.
+    step_home(mut sc, m, mut sh, txt)
+    let reset_id = speed_id.child("dial_wrap").child("dial_chrome").child("reset_btn")
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: reset_id })
+    assert m.confirm_kind == ConfirmKind.ResetTrip
 
     step_home(mut sc, m, mut sh, txt)
     let confirm_id = ui.key("home_stack").child("confirm_dlg").child("mid").child("card").child("footer").child("confirm")
@@ -3219,15 +3378,17 @@ test "host SpeedTrip requests location when GPS off and confirms reset trip" {
 
     m.gps_state = graphite.GpsState.Parked
     m.pending_actions = []
+    m.speed_card_mode = 0
     step_home(mut sc, m, mut sh, txt)
     dispatch_dash(mut sc, mut m, ui.Input.Activate { id: speed_id })
-    assert m.confirm_kind == ConfirmKind.ResetTrip
+    assert m.speed_card_mode == 1
 
     let pm = DashModel.new()
     pm.pending_actions = []
     let cmds = ui.Cmds.new<DashMsg>()
     on(mut pm, DashMsg.DemoCycleSpeed, mut cmds)
-    assert pm.speed_kmh == 112.0
+    assert pm.speed_kmh == 48.0
+    assert pm.speed_card_mode == 1
     assert pm.confirm_kind == ConfirmKind.None
 }
 
