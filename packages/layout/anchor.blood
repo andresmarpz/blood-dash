@@ -1,0 +1,837 @@
+namespace layout
+
+/// Maximum number of exclusion zones stored in a single `ExclusionSet`.
+pub const MAX_EXCLUSIONS: u32 = 64u32
+
+/// Nine canonical HUD anchor points inside a screen rectangle.
+@derive(Copy, Eq)
+pub enum Anchor {
+    /// Top-left corner of the screen rectangle.
+    TopLeft
+    /// Horizontal center along the top edge.
+    TopCenter
+    /// Top-right corner of the screen rectangle.
+    TopRight
+    /// Vertical center along the left edge.
+    MidLeft
+    /// Horizontal and vertical center of the screen rectangle.
+    Center
+    /// Vertical center along the right edge.
+    MidRight
+    /// Bottom-left corner of the screen rectangle.
+    BottomLeft
+    /// Horizontal center along the bottom edge.
+    BottomCenter
+    /// Bottom-right corner of the screen rectangle.
+    BottomRight
+}
+
+/// Fixed-capacity set of up to `64` screen-space exclusion rectangles (zero heap allocations).
+pub struct ExclusionSet {
+    /// Stored exclusion rectangles (`0..count` are active).
+    pub rects: [Rect; 64]
+    /// Number of active exclusion rectangles in `rects`.
+    pub count: u32
+}
+
+/// Creates an empty `ExclusionSet`.
+pub fn ExclusionSet.new() -> ExclusionSet {
+    ExclusionSet {
+        rects: [rect_zero(); 64]
+        count: 0u32
+    }
+}
+
+/// Removes all exclusion rectangles from `s`.
+pub fn ExclusionSet.clear(mut s: ExclusionSet) {
+    s.count = 0u32
+}
+
+/// Returns the number of active exclusion rectangles in `s`.
+pub fn ExclusionSet.len(s: ExclusionSet) -> u32 {
+    if s.count > MAX_EXCLUSIONS { MAX_EXCLUSIONS } else { s.count }
+}
+
+/// Appends a non-empty exclusion rectangle to `s`.
+/// Returns `false` when `r` is empty or `s` is already at capacity (`MAX_EXCLUSIONS`).
+pub fn ExclusionSet.push(mut s: ExclusionSet, r: Rect) -> bool {
+    if rect_is_empty(r) || s.count >= MAX_EXCLUSIONS {
+        return false
+    }
+    s.rects[s.count.to_u64()] = r
+    s.count += 1u32
+    true
+}
+
+/// Returns `true` when `r` overlaps any active rectangle in `s`.
+pub fn ExclusionSet.intersects_any(s: ExclusionSet, r: Rect) -> bool {
+    let n: u64 = ExclusionSet.len(s).to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        if intersects(s.rects[i], r) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Places a `(w, h)` box at one of the nine `Anchor` points inside `screen`.
+/// Margins inset edge-aligned axes and leave centered axes untouched.
+pub fn place_anchored(
+    screen: Rect,
+    anchor: Anchor,
+    w: f32,
+    h: f32,
+    margin_x: f32,
+    margin_y: f32,
+) -> Rect {
+    let cw: f32 = nonneg_f32(w)
+    let ch: f32 = nonneg_f32(h)
+    let x: f32 = match anchor {
+        Anchor.TopLeft => screen.x + margin_x
+        Anchor.MidLeft => screen.x + margin_x
+        Anchor.BottomLeft => screen.x + margin_x
+        Anchor.TopCenter => screen.x + (screen.w - cw) * 0.5f32
+        Anchor.Center => screen.x + (screen.w - cw) * 0.5f32
+        Anchor.BottomCenter => screen.x + (screen.w - cw) * 0.5f32
+        Anchor.TopRight => screen.x + screen.w - margin_x - cw
+        Anchor.MidRight => screen.x + screen.w - margin_x - cw
+        Anchor.BottomRight => screen.x + screen.w - margin_x - cw
+    }
+    let y: f32 = match anchor {
+        Anchor.TopLeft => screen.y + margin_y
+        Anchor.TopCenter => screen.y + margin_y
+        Anchor.TopRight => screen.y + margin_y
+        Anchor.MidLeft => screen.y + (screen.h - ch) * 0.5f32
+        Anchor.Center => screen.y + (screen.h - ch) * 0.5f32
+        Anchor.MidRight => screen.y + (screen.h - ch) * 0.5f32
+        Anchor.BottomLeft => screen.y + screen.h - margin_y - ch
+        Anchor.BottomCenter => screen.y + screen.h - margin_y - ch
+        Anchor.BottomRight => screen.y + screen.h - margin_y - ch
+    }
+    Rect { x: x, y: y, w: cw, h: ch }
+}
+
+/// Places a `(w, h)` tooltip offset by `pad` from `(anchor_x, anchor_y)`, flipping left or up
+/// when the right or bottom edge would clip, and finally clamping wholly inside `screen`.
+pub fn place_tooltip(
+    screen: Rect,
+    anchor_x: f32,
+    anchor_y: f32,
+    w: f32,
+    h: f32,
+    pad: f32,
+) -> Rect {
+    let cw: f32 = nonneg_f32(w)
+    let ch: f32 = nonneg_f32(h)
+    let p: f32 = nonneg_f32(pad)
+    let right_space: f32 = rect_right(screen) - (anchor_x + p)
+    let left_space: f32 = (anchor_x - p) - screen.x
+    let x: f32 = if cw <= right_space || (cw > left_space && right_space >= left_space) {
+        anchor_x + p
+    } else {
+        anchor_x - p - cw
+    }
+    let bottom_space: f32 = rect_bottom(screen) - (anchor_y + p)
+    let top_space: f32 = (anchor_y - p) - screen.y
+    let y: f32 = if ch <= bottom_space || (ch > top_space && bottom_space >= top_space) {
+        anchor_y + p
+    } else {
+        anchor_y - p - ch
+    }
+    clamp_inside(Rect { x: x, y: y, w: cw, h: ch }, screen)
+}
+
+priv fn trim_vertical_best(cand: Rect, ex_pad: Rect) -> Rect {
+    let top_h: f32 = max_f32(0.0f32, ex_pad.y - cand.y)
+    let bot_y: f32 = rect_bottom(ex_pad)
+    let bot_h: f32 = max_f32(0.0f32, rect_bottom(cand) - bot_y)
+    if top_h >= bot_h {
+        if !(top_h > 0.0f32) {
+            return rect_zero()
+        }
+        Rect { x: cand.x, y: cand.y, w: cand.w, h: top_h }
+    } else {
+        Rect { x: cand.x, y: bot_y, w: cand.w, h: bot_h }
+    }
+}
+
+priv fn is_valid_viewport(screen: Rect) -> bool {
+    std.f32.is_finite(screen.x)
+        && std.f32.is_finite(screen.y)
+        && std.f32.is_finite(screen.w)
+        && std.f32.is_finite(screen.h)
+        && screen.w > 0.0f32
+        && screen.h > 0.0f32
+        && std.f32.is_finite(screen.x + screen.w)
+        && std.f32.is_finite(screen.y + screen.h)
+}
+
+/// Carves a right-edge side panel up to `max_w` wide with outer and exclusion `margin`.
+/// Shrinks horizontally away from exclusions while width remains, otherwise trims vertically
+/// around edge-pinned obstructions (such as a top-right minimap). Returns `rect_zero()` if blocked.
+pub fn carve_right_panel(
+    screen: Rect,
+    max_w: f32,
+    margin: f32,
+    exclusions: ExclusionSet,
+) -> Rect {
+    if !is_valid_viewport(screen) {
+        return rect_zero()
+    }
+    let m: f32 = nonneg_f32(finite_or_f32(margin, 0.0f32))
+    let avail: Rect = inset(screen, edges_all(m))
+    if rect_is_empty(avail) {
+        return rect_zero()
+    }
+    let mw: f32 = min_f32(nonneg_f32(finite_or_f32(max_w, 0.0f32)), avail.w)
+    if !(mw > 0.0f32) {
+        return rect_zero()
+    }
+    let avail_right: f32 = avail.x + avail.w
+    let cand: Rect = Rect { x: avail_right - mw, y: avail.y, w: mw, h: avail.h }
+    let pad_e: Edges = edges_all(m)
+    let n: u64 = ExclusionSet.len(exclusions).to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        let raw_ex: Rect = exclusions.rects[i]
+        if rect_is_empty(raw_ex) {
+            i += 1u64
+            continue
+        }
+        let ex_pad: Rect = expand(raw_ex, pad_e)
+        if intersects(cand, ex_pad) {
+            let new_x: f32 = max_f32(cand.x, rect_right(ex_pad))
+            let new_w: f32 = avail_right - new_x
+            if new_w > 0.0f32 {
+                cand = Rect { x: new_x, y: cand.y, w: new_w, h: cand.h }
+            } else {
+                cand = trim_vertical_best(cand, ex_pad)
+                if rect_is_empty(cand) {
+                    return rect_zero()
+                }
+            }
+        }
+        i += 1u64
+    }
+    cand
+}
+
+/// Carves a left-edge side panel up to `max_w` wide with outer and exclusion `margin`.
+/// Mirror of `carve_right_panel`. Returns `rect_zero()` if completely blocked.
+pub fn carve_left_panel(
+    screen: Rect,
+    max_w: f32,
+    margin: f32,
+    exclusions: ExclusionSet,
+) -> Rect {
+    if !is_valid_viewport(screen) {
+        return rect_zero()
+    }
+    let m: f32 = nonneg_f32(finite_or_f32(margin, 0.0f32))
+    let avail: Rect = inset(screen, edges_all(m))
+    if rect_is_empty(avail) {
+        return rect_zero()
+    }
+    let mw: f32 = min_f32(nonneg_f32(finite_or_f32(max_w, 0.0f32)), avail.w)
+    if !(mw > 0.0f32) {
+        return rect_zero()
+    }
+    let cand: Rect = Rect { x: avail.x, y: avail.y, w: mw, h: avail.h }
+    let pad_e: Edges = edges_all(m)
+    let n: u64 = ExclusionSet.len(exclusions).to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        let raw_ex: Rect = exclusions.rects[i]
+        if rect_is_empty(raw_ex) {
+            i += 1u64
+            continue
+        }
+        let ex_pad: Rect = expand(raw_ex, pad_e)
+        if intersects(cand, ex_pad) {
+            let new_w: f32 = ex_pad.x - cand.x
+            if new_w > 0.0f32 {
+                cand = Rect { x: cand.x, y: cand.y, w: new_w, h: cand.h }
+            } else {
+                cand = trim_vertical_best(cand, ex_pad)
+                if rect_is_empty(cand) {
+                    return rect_zero()
+                }
+            }
+        }
+        i += 1u64
+    }
+    cand
+}
+
+@derive(Copy)
+priv struct AvoidSearch {
+    pub has_clear: bool
+    pub best_clear: Rect
+    pub best_dist2: f32
+    pub best_fallback: Rect
+    pub best_overlap: f32
+    pub fallback_dist2: f32
+}
+
+priv fn total_overlap_area(s: ExclusionSet, r: Rect) -> f32 {
+    let n: u64 = ExclusionSet.len(s).to_u64()
+    let sum: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < n {
+        let ov: Rect = intersect(s.rects[i], r)
+        sum += ov.w * ov.h
+        i += 1u64
+    }
+    sum
+}
+
+priv fn first_blocker(s: ExclusionSet, r: Rect) -> Option<Rect> {
+    let n: u64 = ExclusionSet.len(s).to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        if intersects(s.rects[i], r) {
+            return .Some(s.rects[i])
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn dist2_rect(a: Rect, b: Rect) -> f32 {
+    let dx: f32 = a.x - b.x
+    let dy: f32 = a.y - b.y
+    dx * dx + dy * dy
+}
+
+priv fn consider_candidate(
+    mut st: AvoidSearch,
+    screen: Rect,
+    base: Rect,
+    exclusions: ExclusionSet,
+    cx: f32,
+    cy: f32,
+) -> Rect {
+    let c: Rect = clamp_inside(Rect { x: cx, y: cy, w: base.w, h: base.h }, screen)
+    let d2: f32 = dist2_rect(c, base)
+    if st.has_clear && !(d2 < st.best_dist2) {
+        return c
+    }
+    if !ExclusionSet.intersects_any(exclusions, c) {
+        if !st.has_clear || d2 < st.best_dist2 {
+            st.has_clear = true
+            st.best_clear = c
+            st.best_dist2 = d2
+        }
+    } else if !st.has_clear {
+        let ov: f32 = total_overlap_area(exclusions, c)
+        if ov < st.best_overlap || (ov == st.best_overlap && d2 < st.fallback_dist2) {
+            st.best_overlap = ov
+            st.best_fallback = c
+            st.fallback_dist2 = d2
+        }
+    }
+    c
+}
+
+priv fn try_sides_of(
+    mut st: AvoidSearch,
+    screen: Rect,
+    base: Rect,
+    from: Rect,
+    ex: Rect,
+    exclusions: ExclusionSet,
+    escape_depth: u32,
+) {
+    let c0: Rect = consider_candidate(mut st, screen, base, exclusions, ex.x + ex.w, from.y)
+    let c1: Rect = consider_candidate(mut st, screen, base, exclusions, ex.x - base.w, from.y)
+    let c2: Rect = consider_candidate(mut st, screen, base, exclusions, from.x, ex.y + ex.h)
+    let c3: Rect = consider_candidate(mut st, screen, base, exclusions, from.x, ex.y - base.h)
+    if escape_depth > 0u32 {
+        match first_blocker(exclusions, c0) {
+            .Some(b) => try_sides_of(mut st, screen, base, c0, b, exclusions, escape_depth - 1u32)
+            .None => {}
+        }
+        match first_blocker(exclusions, c1) {
+            .Some(b) => try_sides_of(mut st, screen, base, c1, b, exclusions, escape_depth - 1u32)
+            .None => {}
+        }
+        match first_blocker(exclusions, c2) {
+            .Some(b) => try_sides_of(mut st, screen, base, c2, b, exclusions, escape_depth - 1u32)
+            .None => {}
+        }
+        match first_blocker(exclusions, c3) {
+            .Some(b) => try_sides_of(mut st, screen, base, c3, b, exclusions, escape_depth - 1u32)
+            .None => {}
+        }
+    }
+}
+
+/// Moves `preferred` as little as possible inside `screen` to avoid every rect in `exclusions`.
+/// When no overlap-free position exists, returns the minimum-overlap position clamped inside `screen`.
+pub fn place_avoiding(screen: Rect, preferred: Rect, exclusions: ExclusionSet) -> Rect {
+    let base: Rect = clamp_inside(preferred, screen)
+    if !ExclusionSet.intersects_any(exclusions, base) {
+        return base
+    }
+    let st: AvoidSearch = AvoidSearch {
+        has_clear: false
+        best_clear: base
+        best_dist2: 1.0e38f32
+        best_fallback: base
+        best_overlap: total_overlap_area(exclusions, base)
+        fallback_dist2: 0.0f32
+    }
+
+    let n: u64 = ExclusionSet.len(exclusions).to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        let ex: Rect = exclusions.rects[i]
+        let depth: u32 = if intersects(ex, base) { 1u32 } else { 0u32 }
+        try_sides_of(mut st, screen, base, base, ex, exclusions, depth)
+        i += 1u64
+    }
+
+    // Try the four screen corners as escape anchors.
+    let sr: f32 = rect_right(screen) - base.w
+    let sb: f32 = rect_bottom(screen) - base.h
+    let _k0: Rect = consider_candidate(mut st, screen, base, exclusions, screen.x, screen.y)
+    let _k1: Rect = consider_candidate(mut st, screen, base, exclusions, sr, screen.y)
+    let _k2: Rect = consider_candidate(mut st, screen, base, exclusions, screen.x, sb)
+    let _k3: Rect = consider_candidate(mut st, screen, base, exclusions, sr, sb)
+
+    if !st.has_clear {
+        i = 0u64
+        while i < n {
+            let ex: Rect = exclusions.rects[i]
+            let _e0: Rect = consider_candidate(mut st, screen, base, exclusions, ex.x + ex.w, ex.y + ex.h)
+            let _e1: Rect = consider_candidate(mut st, screen, base, exclusions, ex.x - base.w, ex.y + ex.h)
+            let _e2: Rect = consider_candidate(mut st, screen, base, exclusions, ex.x + ex.w, ex.y - base.h)
+            let _e3: Rect = consider_candidate(mut st, screen, base, exclusions, ex.x - base.w, ex.y - base.h)
+            i += 1u64
+        }
+    }
+
+    if st.has_clear { st.best_clear } else { st.best_fallback }
+}
+
+// ---------------------------------------------------------------------------
+// Nine-point Alignment, shrink-to-fit clamping, and per-slot exclusion bands
+// ---------------------------------------------------------------------------
+
+/// Nine-point alignment inside a container rectangle.
+@derive(Copy, Eq)
+pub enum Alignment {
+    /// Align to the top-left corner.
+    TopLeft
+    /// Center horizontally along the top edge.
+    TopCenter
+    /// Align to the top-right corner.
+    TopRight
+    /// Center vertically along the left edge.
+    MiddleLeft
+    /// Center both horizontally and vertically.
+    Center
+    /// Center vertically along the right edge.
+    MiddleRight
+    /// Align to the bottom-left corner.
+    BottomLeft
+    /// Center horizontally along the bottom edge.
+    BottomCenter
+    /// Align to the bottom-right corner.
+    BottomRight
+}
+
+/// Converts an `Alignment` value into its equivalent `Anchor` point.
+pub fn Alignment.to_anchor(a: Alignment) -> Anchor {
+    match a {
+        Alignment.TopLeft => Anchor.TopLeft
+        Alignment.TopCenter => Anchor.TopCenter
+        Alignment.TopRight => Anchor.TopRight
+        Alignment.MiddleLeft => Anchor.MidLeft
+        Alignment.Center => Anchor.Center
+        Alignment.MiddleRight => Anchor.MidRight
+        Alignment.BottomLeft => Anchor.BottomLeft
+        Alignment.BottomCenter => Anchor.BottomCenter
+        Alignment.BottomRight => Anchor.BottomRight
+    }
+}
+
+/// Converts an `Anchor` point into its equivalent `Alignment` value.
+pub fn Alignment.from_anchor(a: Anchor) -> Alignment {
+    match a {
+        Anchor.TopLeft => Alignment.TopLeft
+        Anchor.TopCenter => Alignment.TopCenter
+        Anchor.TopRight => Alignment.TopRight
+        Anchor.MidLeft => Alignment.MiddleLeft
+        Anchor.Center => Alignment.Center
+        Anchor.MidRight => Alignment.MiddleRight
+        Anchor.BottomLeft => Alignment.BottomLeft
+        Anchor.BottomCenter => Alignment.BottomCenter
+        Anchor.BottomRight => Alignment.BottomRight
+    }
+}
+
+/// Converts `align` into a row-major ordinal in `0..=8`.
+pub fn Alignment.to_u32(align: Alignment) -> u32 {
+    match align {
+        Alignment.TopLeft => 0u32
+        Alignment.TopCenter => 1u32
+        Alignment.TopRight => 2u32
+        Alignment.MiddleLeft => 3u32
+        Alignment.Center => 4u32
+        Alignment.MiddleRight => 5u32
+        Alignment.BottomLeft => 6u32
+        Alignment.BottomCenter => 7u32
+        Alignment.BottomRight => 8u32
+    }
+}
+
+/// Converts a row-major ordinal in `0..=8` into an `Alignment` (clamping `>= 8` to `BottomRight`).
+pub fn Alignment.from_u32(v: u32) -> Alignment {
+    match v {
+        0u32 => Alignment.TopLeft
+        1u32 => Alignment.TopCenter
+        2u32 => Alignment.TopRight
+        3u32 => Alignment.MiddleLeft
+        4u32 => Alignment.Center
+        5u32 => Alignment.MiddleRight
+        6u32 => Alignment.BottomLeft
+        7u32 => Alignment.BottomCenter
+        _ => Alignment.BottomRight
+    }
+}
+
+/// Places a `(w, h)` box at one of the nine `Alignment` points inside `screen`.
+/// Margins inset edge-aligned axes and leave centered axes untouched.
+pub fn place_aligned(
+    screen: Rect,
+    align: Alignment,
+    w: f32,
+    h: f32,
+    margin_x: f32,
+    margin_y: f32,
+) -> Rect {
+    place_anchored(screen, Alignment.to_anchor(align), w, h, margin_x, margin_y)
+}
+
+/// Clamps `(content_w, content_h)` so it fits within `bounds` without exceeding it,
+/// then positions the resulting rectangle inside `bounds` according to `align`.
+///
+/// Returns `rect_zero()` when `bounds` is empty or non-finite, or when either content
+/// dimension is zero, negative, or non-finite.
+pub fn shrink_to_fit(
+    bounds: Rect,
+    content_w: f32,
+    content_h: f32,
+    align: Alignment,
+) -> Rect {
+    if !is_valid_viewport(bounds) {
+        return rect_zero()
+    }
+    let cw: f32 = nonneg_f32(finite_or_f32(content_w, 0.0f32))
+    let ch: f32 = nonneg_f32(finite_or_f32(content_h, 0.0f32))
+    if !(cw > 0.0f32) || !(ch > 0.0f32) {
+        return rect_zero()
+    }
+    let fw: f32 = min_f32(cw, bounds.w)
+    let fh: f32 = min_f32(ch, bounds.h)
+    let placed: Rect = place_anchored(bounds, Alignment.to_anchor(align), fw, fh, 0.0f32, 0.0f32)
+    clamp_inside(placed, bounds)
+}
+
+/// Primary band axis used when decomposing a region around exclusion rectangles.
+@derive(Copy, Eq)
+pub enum BandAxis {
+    /// Row-major horizontal bands (Y sweep with vertical coalescing of matching X spans).
+    Horizontal
+    /// Column-major vertical bands (X sweep with horizontal coalescing of matching Y spans).
+    Vertical
+}
+
+priv struct BandFrontier {
+    pub idx: [u64; 65]
+    pub x0: [f32; 65]
+    pub x1: [f32; 65]
+    pub len: u64
+}
+
+priv fn band_frontier_empty() -> BandFrontier {
+    BandFrontier {
+        idx: [0u64; 65]
+        x0: [0.0f32; 65]
+        x1: [0.0f32; 65]
+        len: 0u64
+    }
+}
+
+priv fn transpose_rect(r: Rect) -> Rect {
+    Rect { x: r.y, y: r.x, w: r.h, h: r.w }
+}
+
+priv fn is_finite_nonempty_rect(r: Rect) -> bool {
+    std.f32.is_finite(r.x)
+        && std.f32.is_finite(r.y)
+        && std.f32.is_finite(r.w)
+        && std.f32.is_finite(r.h)
+        && r.w > 0.0f32
+        && r.h > 0.0f32
+}
+
+priv fn norm_zero_f32(v: f32) -> f32 {
+    if v == 0.0f32 { 0.0f32 } else { v }
+}
+
+priv fn sort_and_dedup_f32(mut vals: [f32; 130], len: u64) -> u64 {
+    if len <= 1u64 {
+        return len
+    }
+    let i: u64 = 1u64
+    while i < len {
+        let key: f32 = vals[i]
+        let j: u64 = i
+        while j > 0u64 && vals[j - 1u64] > key {
+            vals[j] = vals[j - 1u64]
+            j -= 1u64
+        }
+        vals[j] = key
+        i += 1u64
+    }
+    let w: u64 = 1u64
+    i = 1u64
+    while i < len {
+        if vals[i] > vals[w - 1u64] {
+            vals[w] = vals[i]
+            w += 1u64
+        }
+        i += 1u64
+    }
+    w
+}
+
+priv fn sort_intervals_f32(mut lo: [f32; 64], mut hi: [f32; 64], len: u64) {
+    if len <= 1u64 {
+        return
+    }
+    let i: u64 = 1u64
+    while i < len {
+        let klo: f32 = lo[i]
+        let khi: f32 = hi[i]
+        let j: u64 = i
+        while j > 0u64 && (lo[j - 1u64] > klo || (lo[j - 1u64] == klo && hi[j - 1u64] > khi)) {
+            lo[j] = lo[j - 1u64]
+            hi[j] = hi[j - 1u64]
+            j -= 1u64
+        }
+        lo[j] = klo
+        hi[j] = khi
+        i += 1u64
+    }
+}
+
+priv fn emit_strip_span(
+    mut out: Vec<Rect>,
+    fx0: f32,
+    fx1: f32,
+    y0: f32,
+    y1: f32,
+    prev: BandFrontier,
+    mut ai: u64,
+    mut next: BandFrontier,
+) {
+    let nx0: f32 = norm_zero_f32(fx0)
+    let nx1: f32 = norm_zero_f32(fx1)
+    let ny0: f32 = norm_zero_f32(y0)
+    let ny1: f32 = norm_zero_f32(y1)
+    let fw: f32 = nx1 - nx0
+    let fh: f32 = ny1 - ny0
+    if !(fw > 0.0f32) || !(fh > 0.0f32) {
+        return
+    }
+    while ai < prev.len && prev.x0[ai] < nx0 {
+        ai += 1u64
+    }
+    let oi: u64 = if ai < prev.len && prev.x0[ai] == nx0 && prev.x1[ai] == nx1 {
+        let existing: u64 = prev.idx[ai]
+        out[existing].h = ny1 - out[existing].y
+        ai += 1u64
+        existing
+    } else {
+        let idx: u64 = out.len()
+        out.push(Rect { x: nx0, y: ny0, w: fw, h: fh })
+        idx
+    }
+    if next.len < 65u64 {
+        let nl: u64 = next.len
+        next.idx[nl] = oi
+        next.x0[nl] = nx0
+        next.x1[nl] = nx1
+        next.len = nl + 1u64
+    }
+}
+
+/// Clears `out` and writes the exact disjoint available bands covering `bounds` minus every
+/// non-empty finite rectangle in `exclusions` (each expanded outward by `margin`), sliced
+/// along `axis` and coalesced across adjacent strips sharing identical perpendicular spans.
+///
+/// Leaves `out` empty when `bounds` is empty, non-finite, or completely covered. Performs zero
+/// heap allocations when `out` already has enough capacity for the emitted bands.
+pub fn carve_slot_exclusions_into(
+    bounds: Rect,
+    margin: f32,
+    exclusions: ExclusionSet,
+    axis: BandAxis,
+    mut out: Vec<Rect>,
+) {
+    out.clear()
+    if !is_valid_viewport(bounds) {
+        return
+    }
+    let m: f32 = nonneg_f32(finite_or_f32(margin, 0.0f32))
+    let vertical: bool = axis == BandAxis.Vertical
+    let work: Rect = if vertical { transpose_rect(bounds) } else { bounds }
+    let rx0: f32 = work.x
+    let ry0: f32 = work.y
+    let rx1: f32 = work.x + work.w
+    let ry1: f32 = work.y + work.h
+    let rx0_64: f64 = rx0.to_f64()
+    let ry0_64: f64 = ry0.to_f64()
+    let rx1_64: f64 = rx1.to_f64()
+    let ry1_64: f64 = ry1.to_f64()
+    let m64: f64 = m.to_f64()
+
+    let ex_x0: [f32; 64] = [0.0f32; 64]
+    let ex_y0: [f32; 64] = [0.0f32; 64]
+    let ex_x1: [f32; 64] = [0.0f32; 64]
+    let ex_y1: [f32; 64] = [0.0f32; 64]
+    let ex_len: u64 = 0u64
+
+    let ys: [f32; 130] = [0.0f32; 130]
+    ys[0u64] = ry0
+    ys[1u64] = ry1
+    let y_len: u64 = 2u64
+
+    let n: u64 = ExclusionSet.len(exclusions).to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        let raw_ex: Rect = exclusions.rects[i]
+        if is_finite_nonempty_rect(raw_ex) {
+            let ex: Rect = if vertical { transpose_rect(raw_ex) } else { raw_ex }
+            let ex_x64: f64 = ex.x.to_f64()
+            let ex_y64: f64 = ex.y.to_f64()
+            let cx0: f32 = math.clamp_f64(ex_x64 - m64, rx0_64, rx1_64).to_f32()
+            let cy0: f32 = math.clamp_f64(ex_y64 - m64, ry0_64, ry1_64).to_f32()
+            let cx1: f32 = math.clamp_f64(ex_x64 + ex.w.to_f64() + m64, rx0_64, rx1_64).to_f32()
+            let cy1: f32 = math.clamp_f64(ex_y64 + ex.h.to_f64() + m64, ry0_64, ry1_64).to_f32()
+            if cx1 > cx0 && cy1 > cy0 {
+                ex_x0[ex_len] = cx0
+                ex_y0[ex_len] = cy0
+                ex_x1[ex_len] = cx1
+                ex_y1[ex_len] = cy1
+                ex_len += 1u64
+                ys[y_len] = cy0
+                ys[y_len + 1u64] = cy1
+                y_len += 2u64
+            }
+        }
+        i += 1u64
+    }
+
+    if ex_len == 0u64 {
+        out.push(bounds)
+        return
+    }
+
+    let uniq_y: u64 = sort_and_dedup_f32(mut ys, y_len)
+    if uniq_y < 2u64 {
+        return
+    }
+
+    let iv_lo: [f32; 64] = [0.0f32; 64]
+    let iv_hi: [f32; 64] = [0.0f32; 64]
+    let prev: BandFrontier = band_frontier_empty()
+    let next: BandFrontier = band_frontier_empty()
+
+    let s: u64 = 0u64
+    while s + 1u64 < uniq_y {
+        let y0: f32 = ys[s]
+        let y1: f32 = ys[s + 1u64]
+        let iv_len: u64 = 0u64
+        let k: u64 = 0u64
+        while k < ex_len {
+            if ex_y0[k] <= y0 && ex_y1[k] >= y1 {
+                iv_lo[iv_len] = ex_x0[k]
+                iv_hi[iv_len] = ex_x1[k]
+                iv_len += 1u64
+            }
+            k += 1u64
+        }
+        sort_intervals_f32(mut iv_lo, mut iv_hi, iv_len)
+
+        next.len = 0u64
+        let ai: u64 = 0u64
+        let cursor: f32 = rx0
+        k = 0u64
+        while k < iv_len {
+            let blo: f32 = iv_lo[k]
+            let bhi: f32 = iv_hi[k]
+            if blo > cursor {
+                emit_strip_span(mut out, cursor, blo, y0, y1, prev, mut ai, mut next)
+            }
+            if bhi > cursor {
+                cursor = bhi
+            }
+            k += 1u64
+        }
+        if cursor < rx1 {
+            emit_strip_span(mut out, cursor, rx1, y0, y1, prev, mut ai, mut next)
+        }
+
+        prev.len = next.len
+        k = 0u64
+        while k < next.len {
+            prev.idx[k] = next.idx[k]
+            prev.x0[k] = next.x0[k]
+            prev.x1[k] = next.x1[k]
+            k += 1u64
+        }
+        s += 1u64
+    }
+
+    if vertical {
+        let oi: u64 = 0u64
+        while oi < out.len() {
+            out[oi] = transpose_rect(out[oi])
+            oi += 1u64
+        }
+    }
+}
+
+/// Returns the disjoint available bands covering `bounds` minus every rectangle in `exclusions`
+/// (expanded outward by `margin`), decomposed along `axis`.
+pub fn carve_slot_exclusions_along(
+    bounds: Rect,
+    margin: f32,
+    exclusions: ExclusionSet,
+    axis: BandAxis,
+) -> Vec<Rect> {
+    if !is_valid_viewport(bounds) {
+        return Vec.new<Rect>()
+    }
+    let init_cap: u64 = if ExclusionSet.len(exclusions) == 0u32 { 1u64 } else { 8u64 }
+    let out: Vec<Rect> = Vec.with_capacity<Rect>(init_cap)
+    carve_slot_exclusions_into(bounds, margin, exclusions, axis, mut out)
+    out
+}
+
+/// Returns the disjoint available horizontal bands covering `bounds` minus every rectangle in
+/// `exclusions` (expanded outward by `margin`), preserving usable slot rows around protruding
+/// UI such as vanilla potion effects, Recipe Book, toast notifications, and machine tabs.
+pub fn carve_slot_exclusions(
+    bounds: Rect,
+    margin: f32,
+    exclusions: ExclusionSet,
+) -> Vec<Rect> {
+    carve_slot_exclusions_along(bounds, margin, exclusions, BandAxis.Horizontal)
+}

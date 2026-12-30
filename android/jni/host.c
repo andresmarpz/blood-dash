@@ -16,8 +16,12 @@
  * Renderer conventions shared with the Blood core:
  * - Coordinates are surface pixels with the origin at the top-left.
  * - CMD_ROUND_RECT x,y,w,h are a bounding box; AA edge uses a 1px SDF.
- * - CMD_TEXT x anchors by flags (0 left, 1 center, 2 right); y is the top
- *   of a line box roughly size_px tall, with the baseline at 0.80 * size_px.
+ * - CMD_TEXT x anchors by flags & 3 (0 left, 1 center, 2 right). With
+ *   flags bit 4 clear, y is the top of an ascent box and the baseline sits
+ *   at ascentRatio * size_px below y. With bit 4 set, y is the vertical
+ *   center of the cap height.
+ * - CMD_ROUND_RECT is filled with a 1px SDF edge. CMD_BORDER_RECT is a
+ *   same SDF ring of border_px width. CMD_CIRCLE is a centered circle.
  * - CMD_ICON x,y is the top-left corner of a size_px square.
  * - dash_touch kind: 0 down, 1 move, 2 up/cancel.
  */
@@ -47,6 +51,7 @@ typedef struct {
     GLint u_color;
     GLint u_rect;
     GLint u_radius;
+    GLint u_border;
 } RoundRectShader;
 
 typedef struct {
@@ -82,6 +87,8 @@ static int g_font_w = 0;
 static int g_font_h = 0;
 static float* g_advances = NULL;
 static int g_advance_count = 0;
+static float g_ascent_ratio = 0.80f;
+static float g_cap_height_ratio = 0.714f;
 
 static uint8_t* g_icon_pixels = NULL;
 static int g_icon_w = 0;
@@ -178,13 +185,19 @@ static int setup_gl(void) {
         "varying vec2 v_pos;"
         "uniform vec4 u_rect;"
         "uniform float u_radius;"
+        "uniform float u_border;"
         "uniform vec4 u_color;"
         "void main() {"
         "  vec2 center = u_rect.xy + u_rect.zw * 0.5;"
         "  vec2 halfSize = u_rect.zw * 0.5;"
         "  vec2 q = abs(v_pos - center) - halfSize + vec2(u_radius);"
         "  float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - u_radius;"
-        "  float a = clamp(0.5 - d, 0.0, 1.0);"
+        "  float outer_a = clamp(0.5 - d, 0.0, 1.0);"
+        "  float a = outer_a;"
+        "  if (u_border > 0.0) {"
+        "    float inner_a = clamp(0.5 - (d + u_border), 0.0, 1.0);"
+        "    a = outer_a - inner_a;"
+        "  }"
         "  gl_FragColor = vec4(u_color.rgb, u_color.a * a);"
         "}";
 
@@ -220,6 +233,7 @@ static int setup_gl(void) {
     g_rr_shader.u_color = glGetUniformLocation(g_rr_shader.prog, "u_color");
     g_rr_shader.u_rect = glGetUniformLocation(g_rr_shader.prog, "u_rect");
     g_rr_shader.u_radius = glGetUniformLocation(g_rr_shader.prog, "u_radius");
+    g_rr_shader.u_border = glGetUniformLocation(g_rr_shader.prog, "u_border");
 
     g_tex_shader.u_view = glGetUniformLocation(g_tex_shader.prog, "u_view");
     g_tex_shader.u_color = glGetUniformLocation(g_tex_shader.prog, "u_color");
@@ -287,8 +301,8 @@ static void draw_tex_quads(const TexVertex* verts, size_t count, GLuint tex,
     glDisableVertexAttribArray(0);
 }
 
-static void draw_round_rect(int32_t x, int32_t y, int32_t w, int32_t h,
-                            int32_t radius, uint32_t rgba) {
+static void draw_round_rect_styled(int32_t x, int32_t y, int32_t w, int32_t h,
+                                  int32_t radius, float border_px, uint32_t rgba) {
     if (w <= 0 || h <= 0) return;
     float fx = (float)x;
     float fy = (float)y;
@@ -298,6 +312,7 @@ static void draw_round_rect(int32_t x, int32_t y, int32_t w, int32_t h,
     float max_r = (fw < fh ? fw : fh) * 0.5f;
     if (r < 0.0f) r = 0.0f;
     if (r > max_r) r = max_r;
+    if (border_px < 0.0f) border_px = 0.0f;
 
     float x0 = fx - 1.0f;
     float y0 = fy - 1.0f;
@@ -318,12 +333,30 @@ static void draw_round_rect(int32_t x, int32_t y, int32_t w, int32_t h,
                 (rgba & 255) / 255.0f);
     glUniform4f(g_rr_shader.u_rect, fx, fy, fw, fh);
     glUniform1f(g_rr_shader.u_radius, r);
+    glUniform1f(g_rr_shader.u_border, border_px);
 
     glEnableVertexAttribArray(0);
     glDisableVertexAttribArray(1);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), verts);
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glDisableVertexAttribArray(0);
+}
+
+static void draw_round_rect(int32_t x, int32_t y, int32_t w, int32_t h,
+                            int32_t radius, uint32_t rgba) {
+    draw_round_rect_styled(x, y, w, h, radius, 0.0f, rgba);
+}
+
+static void draw_border_rect(int32_t x, int32_t y, int32_t w, int32_t h,
+                             int32_t radius, int32_t border_px, uint32_t rgba) {
+    if (border_px <= 0) return;
+    draw_round_rect_styled(x, y, w, h, radius, (float)border_px, rgba);
+}
+
+static void draw_circle(int32_t cx, int32_t cy, int32_t radius, uint32_t rgba) {
+    if (radius <= 0) return;
+    draw_round_rect_styled(cx - radius, cy - radius, radius * 2, radius * 2,
+                           radius, 0.0f, rgba);
 }
 
 static int utf8_next(const uint8_t* s, int len, int* pos) {
@@ -410,17 +443,26 @@ static void draw_text(int32_t x, int32_t y, int32_t size_px, uint32_t rgba,
         }
     }
 
+    int hflags = flags & 3;
     float pen_x;
-    if (flags == 1) {
+    if (hflags == 1) {
         pen_x = (float)x - total * 0.5f;
-    } else if (flags == 2) {
+    } else if (hflags == 2) {
         pen_x = (float)x - total;
     } else {
         pen_x = (float)x;
     }
 
+    float fsize = (float)size_px;
+    float baseline;
+    if (flags & 4) {
+        baseline = (float)y + g_cap_height_ratio * fsize * 0.5f;
+    } else {
+        baseline = (float)y + g_ascent_ratio * fsize;
+    }
+
     float cell_px = FONT_CELL * scale;
-    float top = (float)y - (FONT_BASELINE / FONT_FONT_PX - 0.80f) * (float)size_px;
+    float top = baseline - FONT_BASELINE * scale;
     float glyph_pad = FONT_PAD_X * scale;
     float atlas_w = (float)g_font_w;
     float atlas_h = (float)g_font_h;
@@ -552,6 +594,25 @@ static void render_commands(const uint8_t* base, uint64_t len) {
             off += 20;
             if (!ok) break;
             draw_icon(icon_id, x, y, size_px, (uint32_t)rgba);
+        } else if (op == 5) {
+            int32_t x = read_i32(buf, off, len, &ok);
+            int32_t y = read_i32(buf, off + 4, len, &ok);
+            int32_t w = read_i32(buf, off + 8, len, &ok);
+            int32_t h = read_i32(buf, off + 12, len, &ok);
+            int32_t radius = read_i32(buf, off + 16, len, &ok);
+            int32_t border_px = read_i32(buf, off + 20, len, &ok);
+            int32_t rgba = read_i32(buf, off + 24, len, &ok);
+            off += 28;
+            if (!ok) break;
+            draw_border_rect(x, y, w, h, radius, border_px, (uint32_t)rgba);
+        } else if (op == 6) {
+            int32_t cx = read_i32(buf, off, len, &ok);
+            int32_t cy = read_i32(buf, off + 4, len, &ok);
+            int32_t radius = read_i32(buf, off + 8, len, &ok);
+            int32_t rgba = read_i32(buf, off + 12, len, &ok);
+            off += 16;
+            if (!ok) break;
+            draw_circle(cx, cy, radius, (uint32_t)rgba);
         } else {
             __android_log_print(ANDROID_LOG_ERROR, TAG, "unknown draw op %d", op);
             break;
@@ -593,6 +654,7 @@ Java_org_blooddash_car_DashActivity_nativeInit(
         JNIEnv* env, jobject thiz,
         jint width, jint height,
         jbyteArray fontPixels, jint fontW, jint fontH, jfloatArray advances,
+        jfloat ascentRatio, jfloat capHeightRatio,
         jbyteArray iconPixels, jint iconW, jint iconH) {
     (void)thiz;
     if (width <= 0 || height <= 0) return;
@@ -620,6 +682,9 @@ Java_org_blooddash_car_DashActivity_nativeInit(
             g_advance_count = (int)count;
         }
     }
+
+    g_ascent_ratio = ascentRatio > 0.0f ? (float)ascentRatio : 0.80f;
+    g_cap_height_ratio = capHeightRatio > 0.0f ? (float)capHeightRatio : 0.714f;
 
     g_width = (int)width;
     g_height = (int)height;

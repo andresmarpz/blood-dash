@@ -1,0 +1,8 @@
+Package {
+    name: "layout"
+    caps: []
+    deps: [
+        Dep { name: "math", caps: [] },
+        Dep { name: "prim", caps: [] }
+    ]
+}

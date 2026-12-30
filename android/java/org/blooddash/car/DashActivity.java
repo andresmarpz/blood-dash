@@ -10,11 +10,13 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.media.AudioManager;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -53,9 +55,11 @@ public class DashActivity extends Activity {
     private GLSurfaceView glView;
     private byte[] fontPixels;
     private float[] glyphAdvances;
+    private float ascentRatio = 0.80f;
+    private float capHeightRatio = 0.714f;
     private byte[] iconPixels;
     private final Calendar calendar = Calendar.getInstance();
-    private long lastFrameNs = 0;
+    private long lastFrameMs = 0;
 
     private BluetoothBridge bluetoothBridge;
     private CarPlayWatchdog carPlayWatchdog;
@@ -80,6 +84,7 @@ public class DashActivity extends Activity {
     private synchronized native void nativeInit(
             int width, int height,
             byte[] fontPixels, int fontW, int fontH, float[] glyphAdvances,
+            float ascentRatio, float capHeightRatio,
             byte[] iconPixels, int iconW, int iconH);
 
     private synchronized native void nativeGLContextCreated();
@@ -115,19 +120,19 @@ public class DashActivity extends Activity {
 
             @Override
             public void onSurfaceChanged(GL10 gl, int width, int height) {
-                lastFrameNs = 0;
+                lastFrameMs = 0;
                 nativeInit(width, height, fontPixels, FONT_W, FONT_H, glyphAdvances,
-                        iconPixels, ICON_W, ICON_H);
+                        ascentRatio, capHeightRatio, iconPixels, ICON_W, ICON_H);
                 pushState();
             }
 
             @Override
             public void onDrawFrame(GL10 gl) {
-                long now = System.nanoTime();
-                int dt = lastFrameNs == 0 ? 16 : (int) ((now - lastFrameNs) / 1000000L);
-                lastFrameNs = now;
-                if (dt < 0) dt = 0;
-                if (dt > 100) dt = 100;
+                long now = SystemClock.elapsedRealtime();
+                int dt = lastFrameMs == 0 ? 16 : (int) (now - lastFrameMs);
+                lastFrameMs = now;
+                if (dt < 1) dt = 1;
+                if (dt > 50) dt = 50;
 
                 calendar.setTimeInMillis(System.currentTimeMillis());
                 nativeFrame(
@@ -339,7 +344,7 @@ public class DashActivity extends Activity {
     protected void onResume() {
         super.onResume();
         hideSystemUI();
-        lastFrameNs = 0;
+        lastFrameMs = 0;
         glView.onResume();
     }
 
@@ -459,6 +464,16 @@ public class DashActivity extends Activity {
         paint.setColor(0xFFFFFFFF);
         paint.setTextSize(48f);
         paint.setTextAlign(Paint.Align.LEFT);
+
+        Paint.FontMetrics fm = paint.getFontMetrics();
+        if (fm.ascent < 0f) {
+            ascentRatio = -fm.ascent / 48f;
+        }
+        Rect capBounds = new Rect();
+        paint.getTextBounds("H", 0, 1, capBounds);
+        if (capBounds.height() > 0) {
+            capHeightRatio = capBounds.height() / 48f;
+        }
 
         glyphAdvances = new float[128];
         for (int i = 0; i < 128; i++) {

@@ -1,5 +1,8 @@
 Workspace {
     members: [
+        "packages/math",
+        "packages/prim",
+        "packages/layout",
         "packages/core"
     ]
 }
