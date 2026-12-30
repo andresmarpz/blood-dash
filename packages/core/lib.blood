@@ -398,7 +398,6 @@ pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
                 || rt.model.timezone_picker_open
                 || rt.model.timezone_query.len() > 0u64
                 || rt.model.night_panel_open
-                || rt.model.trips_modal_open
                 || rt.model.apps.details_open
             {
                 rt.model.night_panel_open = false
@@ -408,7 +407,6 @@ pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
                 rt.model.volume_hud_remaining_ns = 0u64
                 clear_toasts(mut rt.model)
                 rt.model.quick_shade_open = false
-                rt.model.trips_modal_open = false
                 rt.model.call_dtmf_open = false
                 rt.model.call_dtmf_sent = ""
                 rt.model.timezone_picker_open = false
@@ -1611,11 +1609,8 @@ priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
     if m.screen_off || m.night_panel_open || m.quick_shade_open || m.power_dialog_open || m.eq_presets_open || !(m.confirm_kind is .None) || m.keyboard.open || m.call_dtmf_open {
         return false
     }
-    if m.trips_modal_open {
-        return x >= 72.0 && x <= 952.0 && y >= 300.0 && y <= 560.0
-    }
     if m.timezone_picker_open {
-        return x >= 132.0 && x <= 892.0 && y >= 150.0 && y <= 550.0
+        return x >= 194.0 && x <= 830.0 && y >= 255.0 && y <= 535.0
     }
     if y < 92.0 {
         return false
@@ -1628,18 +1623,7 @@ priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
     }
     match m.screen {
         Screen.Files => m.files.modal is .None
-        Screen.Settings => m.settings_section == graphite.SettingsSection.Display
-            || (m.settings_section == graphite.SettingsSection.Driving)
-            || (m.settings_section == graphite.SettingsSection.SoundEq
-                && m.sound_tab == graphite.SoundTab.Volume)
-            || (m.settings_section == graphite.SettingsSection.System
-                && (m.system_tab == SystemTab.General
-                    || m.system_tab == SystemTab.DateTime
-                    || m.system_tab == SystemTab.Health))
-            || (m.settings_section == graphite.SettingsSection.Connections
-                && (m.connections_sub == ConnectionsSubView.Wifi
-                    || m.connections_sub == ConnectionsSubView.Overview
-                    || m.connections_sub is .PhoneDetails))
+        Screen.Settings => m.settings_section != graphite.SettingsSection.About
         _ => false
     }
 }
@@ -1701,7 +1685,6 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
                 || rt.model.confirm_kind != ConfirmKind.None
                 || rt.model.eq_presets_open
                 || rt.model.timezone_picker_open
-                || rt.model.trips_modal_open
                 || rt.model.keyboard.open
                 || rt.model.call_dtmf_open
                 || rt.model.night_panel_open
@@ -2813,14 +2796,15 @@ test "connections wifi renders live networks and dispatches toggle, scan, and co
 
     step_home(mut sc, m, mut sh, txt)
     let wifi_root = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("connections")
-    let top_card = wifi_root.child("wifi_grp").child("card")
-    let net_card = wifi_root.child("networks_grp").child("card")
-    assert sc.rect_of(net_card.child("net_0")) is .Some
+    let wifi_content = wifi_root.child("content")
+    let top_card = wifi_content.child("wifi_grp").child("card")
+    let net_card = wifi_content.child("networks_grp").child("card")
+    assert sc.rect_of(net_card.child("net_0")) is .None
     assert sc.rect_of(net_card.child("net_1")) is .Some
     assert sc.rect_of(net_card.child("net_2")) is .Some
     assert sc.rect_of(net_card.child("net_3")) is .None
 
-    let scan_id = top_card.child("current").child("row").child("end").child("choose_btn")
+    let scan_id = net_card.child("find_networks").child("row").child("end").child("scan_btn")
     dispatch_dash(mut sc, mut m, ui.Input.Activate { id: scan_id })
     assert m.pending_actions[0u64] == ACTION_WIFI_SCAN
 
@@ -2828,14 +2812,14 @@ test "connections wifi renders live networks and dispatches toggle, scan, and co
     dispatch_dash(mut sc, mut m, ui.Input.Activate { id: net2_id })
     assert m.pending_actions[1u64] == ACTION_WIFI_CONNECT_BASE + 2
 
-    let sw_id = top_card.child("current").child("row").child("end").child("wifi_sw")
+    let sw_id = top_card.child("wireless").child("row").child("end").child("sw")
     dispatch_dash(mut sc, mut m, ui.Input.Activate { id: sw_id })
     assert !m.wifi_enabled
     assert m.pending_actions[2u64] == ACTION_WIFI_OFF
 
-    // Turning Wi-Fi off hides the scanned network list card
+    // Turning Wi-Fi off hides the available networks card
     step_home(mut sc, m, mut sh, txt)
-    assert sc.rect_of(wifi_root.child("networks_grp")) is .None
+    assert sc.rect_of(wifi_content.child("networks_grp")) is .None
 }
 
 test "files host-backed actions emit root, nav up, open, copy, and delete codes" {

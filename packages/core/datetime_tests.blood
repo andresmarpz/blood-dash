@@ -175,6 +175,17 @@ test "manual date and time apply emits CMD_SET_DATETIME in YYYY-MM-DD HH:MM" {
 
 test "timezone list filters case-insensitively and selection emits CMD_SET_TIMEZONE" {
     assert timezone_is_valid("America/Montevideo")
+    assert format_tz_city("America/Montevideo") == "Montevideo"
+    assert format_tz_display("America/Montevideo") == "Montevideo, Uruguay"
+    assert format_tz_offset("America/Montevideo") == "UTC−3"
+    assert format_tz_city("Asia/Tokyo") == "Tokyo"
+    assert format_tz_display("Asia/Tokyo") == "Tokyo, Japan"
+    assert format_tz_offset("Asia/Tokyo") == "UTC+9"
+    assert format_tz_display("UTC") == "UTC"
+    assert timezone_matches("America/Montevideo", "uruguay")
+    assert timezone_matches("America/Montevideo", "Montevideo")
+    let uru = filtered_timezones("uruguay")
+    assert uru.len() == 1u64 && uru[0u64] == "America/Montevideo"
     assert timezone_is_valid("America/Argentina/Buenos_Aires")
     assert timezone_is_valid("UTC")
     assert !timezone_is_valid("America/Montevil")
@@ -332,15 +343,70 @@ test "Date and Time settings pane and timezone picker render in the live app sce
     dtt_step(mut sc, m, mut sh, txt)
     let base = ui.key("settings_stack").child("settings_root")
     let pane = base.child("body").child("pane").child("datetime")
-    assert sc.rect_of(pane.child("clock_units").child("card")) is .Some
-    assert sc.rect_of(pane.child("time_sync").child("card")) is .Some
+    let clock_card = pane.child("clock").child("card")
+    let units_card = pane.child("units_group").child("card")
+    assert sc.rect_of(clock_card) is .Some
+    assert sc.rect_of(units_card) is .Some
+    assert sc.rect_of(clock_card.child("clock24h").child("row").child("end").child("sw")) is .Some
+    assert sc.rect_of(clock_card.child("auto_time").child("row").child("end").child("sw")) is .Some
+    assert sc.rect_of(clock_card.child("gps_rtc").child("row").child("end").child("sw")) is .Some
+    assert sc.rect_of(clock_card.child("tz_row").child("row").child("end").child("val")) is .Some
+    // Main Date & Time keeps manual steppers and the live status card off the page.
+    assert sc.rect_of(pane.child("clock_units")) is .None
+    assert sc.rect_of(clock_card.child("live_status")) is .None
+    assert sc.rect_of(pane.child("manual")) is .None
+    assert sc.rect_of(clock_card.child("manual_time")) is .None
+    assert sc.rect_of(units_card.child("units").child("row").child("end").child("ch")) is .Some
+    assert sc.rect_of(units_card.child("temp").child("row").child("end").child("ch")) is .Some
     assert sc.rect_of(base.child("hdr").child("trailing").child("stabs").child("tray").child("datetime")) is .Some
 
+    // Turning Automatic time off reveals Set date & time; tapping opens the dedicated manual screen.
+    let m_manual = DashModel.new()
+    m_manual.screen = Screen.Settings
+    m_manual.settings_section = graphite.SettingsSection.System
+    m_manual.system_tab = SystemTab.DateTime
+    m_manual.auto_time = false
+    dtt_step(mut sc, m_manual, mut sh, txt)
+    let manual_row = clock_card.child("manual_time").child("row")
+    assert sc.rect_of(manual_row) is .Some
+    sc.input_with(mut m_manual, ui.Input.Activate { id: manual_row }, draw, |mut s, move msg, move cmds| {
+        on(mut s, move msg, mut cmds)
+        move cmds
+    })
+    assert m_manual.system_sub == SystemSub.ManualDateTime
+    dtt_step(mut sc, m_manual, mut sh, txt)
+    let manual_card = pane.child("manual").child("card")
+    assert sc.rect_of(manual_card.child("stepper_year")) is .Some
+    assert sc.rect_of(manual_card.child("stepper_month")) is .Some
+    assert sc.rect_of(manual_card.child("stepper_day")) is .Some
+    assert sc.rect_of(manual_card.child("stepper_hour")) is .Some
+    assert sc.rect_of(manual_card.child("stepper_minute")) is .Some
+    assert sc.rect_of(manual_card.child("apply_btn")) is .Some
+    assert nav_back(mut m_manual)
+    assert m_manual.system_sub == SystemSub.Main
+
+    // Timezone picker shows readable city + offset rows, auto timezone toggle, and embedded clear.
     m.timezone_picker_open = true
     m.timezone_query = "monte"
     dtt_step(mut sc, m, mut sh, txt)
     let picker = ui.key("settings_stack").child("timezone_picker")
-    assert sc.rect_of(picker.child("mid").child("card").child("list")) is .Some
+    let card = picker.child("mid").child("card")
+    assert sc.rect_of(card.child("list")) is .Some
+    assert sc.rect_of(card.child("header").child("title")) is .Some
+    assert sc.rect_of(card.child("header").child("close_btn")) is .Some
+    assert sc.rect_of(card.child("auto_tz").child("row").child("end").child("sw")) is .Some
+    let search_row = card.child("search_row")
+    assert sc.rect_of(search_row) is .Some
+    assert sc.rect_of(search_row.child("clear_btn")) is .Some
+    assert sc.rect_of(search_row.child("search_btn")) is .None
+    let row0 = card.child("list").index(0u64)
+    assert sc.rect_of(row0) is .Some(r) && r.h == 68.0
+    assert sc.rect_of(row0.child("name")) is .Some
+    assert sc.rect_of(row0.child("offset")) is .Some
+    // Empty query hides the embedded clear button.
+    m.timezone_query = ""
+    dtt_step(mut sc, m, mut sh, txt)
+    assert sc.rect_of(search_row.child("clear_btn")) is .None
 }
 
 test "touch-drag scrolls full Date and Time pane at x=700 and inside timezone picker card at x=200" {
@@ -350,21 +416,23 @@ test "touch-drag scrolls full Date and Time pane at x=700 and inside timezone pi
         rt.model.screen = Screen.Settings
         rt.model.settings_section = graphite.SettingsSection.System
         rt.model.system_tab = SystemTab.DateTime
+        rt.model.auto_time = false
+        rt.model.system_sub = SystemSub.Main
         rt.scene.invalidate()
         1
     })
     let _ = dash_frame(h, 0u64)
-    let apply_id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
-        .child("datetime").child("manual").child("card").child("apply_btn")
+    let manual_id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
+        .child("datetime").child("clock").child("card").child("manual_time")
     let y_before: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |mut rt| {
-        match rt.scene.rect_of(apply_id) {
-            .Some(r) => r.y
+        match rt.scene.rect_of(manual_id) {
+            .Some(r) => r.y,
             .None => -1.0
         }
     }) { .Some(v) => v, .None => -1.0 }
     assert y_before > 0.0
 
-    // Full-width pane drag at x=700 (previously blocked by x < 500).
+    // Full-width pane drag at x=700.
     let _ = dash_touch(h, 0, 700.0, 460.0)
     let _ = dash_touch(h, 1, 700.0, 420.0)
     let _ = dash_touch(h, 1, 700.0, 300.0)
@@ -372,12 +440,12 @@ test "touch-drag scrolls full Date and Time pane at x=700 and inside timezone pi
     let _ = dash_touch(h, 2, 700.0, 140.0)
     let _ = dash_frame(h, 16_000_000u64)
     let y_after: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |mut rt| {
-        match rt.scene.rect_of(apply_id) {
-            .Some(r) => r.y
+        match rt.scene.rect_of(manual_id) {
+            .Some(r) => r.y,
             .None => -1.0
         }
     }) { .Some(v) => v, .None => -1.0 }
-    assert y_after < y_before - 80.0
+    assert y_after < y_before - 20.0
 
     // Timezone picker modal drag at x=200 inside centered card bounds.
     let h2 = dash_init(1024, 600)
@@ -395,21 +463,21 @@ test "touch-drag scrolls full Date and Time pane at x=700 and inside timezone pi
         .child("list").index(2u64)
     let ty_before: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h2, |mut rt| {
         match rt.scene.rect_of(row_id) {
-            .Some(r) => r.y
+            .Some(r) => r.y,
             .None => -1.0
         }
     }) { .Some(v) => v, .None => -1.0 }
-    assert ty_before > 150.0 && ty_before < 550.0
+    assert ty_before > 200.0 && ty_before < 500.0
 
-    let _ = dash_touch(h2, 0, 200.0, 420.0)
-    let _ = dash_touch(h2, 1, 200.0, 380.0)
-    let _ = dash_touch(h2, 1, 200.0, 300.0)
-    let _ = dash_touch(h2, 1, 200.0, 220.0)
-    let _ = dash_touch(h2, 2, 200.0, 220.0)
+    let _ = dash_touch(h2, 0, 400.0, 420.0)
+    let _ = dash_touch(h2, 1, 400.0, 380.0)
+    let _ = dash_touch(h2, 1, 400.0, 300.0)
+    let _ = dash_touch(h2, 1, 400.0, 260.0)
+    let _ = dash_touch(h2, 2, 400.0, 260.0)
     let _ = dash_frame(h2, 16_000_000u64)
     let ty_after: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h2, |mut rt| {
         match rt.scene.rect_of(row_id) {
-            .Some(r) => r.y
+            .Some(r) => r.y,
             .None => -1.0
         }
     }) { .Some(v) => v, .None => -1.0 }

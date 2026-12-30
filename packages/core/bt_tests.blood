@@ -35,16 +35,12 @@ priv fn btt_conn_content() -> ui.Id {
     ui.key("settings_stack").child("settings_root").child("body").child("pane").child("connections").child("content")
 }
 
-priv fn btt_bt_card() -> ui.Id {
-    btt_conn_content().child("bt_grp").child("card")
+priv fn btt_bt_settings_card() -> ui.Id {
+    btt_conn_content().child("bt_settings_grp").child("card")
 }
 
-priv fn btt_nearby_card() -> ui.Id {
-    btt_conn_content().child("nearby_grp").child("card")
-}
-
-priv fn btt_actions_card() -> ui.Id {
-    btt_conn_content().child("bt_actions_grp").child("card")
+priv fn btt_pair_card() -> ui.Id {
+    btt_conn_content().child("pair_grp").child("card")
 }
 
 priv fn btt_model() -> DashModel {
@@ -90,9 +86,10 @@ test "bluetooth name row opens qwerty editor and submit emits 5202 and updates n
     let sh = ui.FakeShell {}
     let txt = DashText.new()
     let m = btt_model()
+    m.connections_sub = ConnectionsSubView.BtSettings
     btt_step(mut sc, mut m, mut sh, txt)
 
-    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_card().child("bt_name").child("row") })
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_settings_card().child("bt_name").child("row") })
     assert m.keyboard.open
     assert m.keyboard.title == "Bluetooth name"
     assert m.keyboard.purpose_id == KEY_PURPOSE_BT_NAME
@@ -117,7 +114,7 @@ test "bluetooth name row opens qwerty editor and submit emits 5202 and updates n
 
     // Updated name is rendered in the editor entry row.
     btt_step(mut sc, mut m, mut sh, txt)
-    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_card().child("bt_name").child("row") })
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_settings_card().child("bt_name").child("row") })
     assert m.keyboard.value == "Lifan 320 Car"
     on(mut m, DashMsg.KeyCancel, mut cmds)
 }
@@ -128,9 +125,10 @@ test "bluetooth PIN row opens secret numeric pin pad and submit emits 5203 witho
     let sh = ui.FakeShell {}
     let txt = DashText.new()
     let m = btt_model()
+    m.connections_sub = ConnectionsSubView.BtSettings
     btt_step(mut sc, mut m, mut sh, txt)
 
-    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_card().child("bt_pin").child("row") })
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_settings_card().child("bt_pin").child("row") })
     assert m.keyboard.open
     assert m.keyboard.mode == graphite.KeyboardMode.NumericPin
     assert m.keyboard.secret
@@ -158,7 +156,7 @@ test "bluetooth PIN row opens secret numeric pin pad and submit emits 5203 witho
     assert !std.text.contains(m.status_toast, "2468")
 
     // Cancel wipes a typed PIN without emitting a command.
-    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_card().child("bt_pin").child("row") })
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_settings_card().child("bt_pin").child("row") })
     btt_type(mut m, "9999")
     assert m.keyboard.value == "9999"
     on(mut m, DashMsg.KeyCancel, mut cmds)
@@ -181,6 +179,22 @@ test "preferred phone selection follows stable MAC across paired list reorder" {
     assert CMD_BT_SET_PREFERRED == 5204
     assert m.pending_commands[0u64].payload == "001122334455"
 
+    // Toggling the preferred phone off clears preferred_mac and emits an empty payload.
+    on(mut m, DashMsg.TogglePreferredPhone { idx: 1 }, mut cmds)
+    assert m.bt_preferred_mac == ""
+    assert m.preferred_phone_idx == -1
+    assert !bt_phone_preferred(m, 1)
+    assert m.pending_commands.len() == 2u64
+    assert m.pending_commands[1u64].cmd_id == CMD_BT_SET_PREFERRED
+    assert m.pending_commands[1u64].payload == ""
+
+    // Selecting it again restores the stable MAC preference.
+    on(mut m, DashMsg.TogglePreferredPhone { idx: 1 }, mut cmds)
+    assert m.bt_preferred_mac == "001122334455"
+    assert m.preferred_phone_idx == 1
+    assert m.pending_commands.len() == 3u64
+    assert m.pending_commands[2u64].payload == "001122334455"
+
     // Reorder paired phones; preferred flag follows the same MAC, not list index.
     m.paired_phones = ["Pixel 8", "Andrés’ iPhone", "", ""]
     m.paired_macs = ["001122334455", "A4C361112233", "", ""]
@@ -197,24 +211,29 @@ test "preferred phone selection follows stable MAC across paired list reorder" {
     assert bt_phone_preferred(m, 1)
 }
 
-test "discovery scan toggle lists devices and pairing emits 5201 with MAC" {
+test "nearby phones scan opens discovery sub-view and pairing emits 5201 with MAC" {
     let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 1400.0)
     defer sc.close()
     let sh = ui.FakeShell {}
     let txt = DashText.new()
     let m = btt_model()
     btt_step(mut sc, mut m, mut sh, txt)
+    let bt_settings_row = btt_conn_content().child("net_grp").child("card").child("bt_settings").child("row")
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: bt_settings_row })
+    assert m.connections_sub == ConnectionsSubView.BtSettings
+    btt_step(mut sc, mut m, mut sh, txt)
 
-    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_nearby_card().child("scan").child("row").child("end").child("scan_btn") })
+    let nearby_scan = btt_conn_content().child("discovery_grp").child("card").child("nearby").child("row").child("end").child("scan_btn")
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: nearby_scan })
+    assert m.connections_sub == ConnectionsSubView.Pairing
     assert m.bt_scanning
-    assert m.pending_actions.len() == 1u64
-    assert m.pending_actions[0u64] == ACTION_BT_SCAN_START
-    assert ACTION_BT_SCAN_START == 7026
     assert m.bt_discovered.len() == 3u64
     assert m.bt_discovered[0u64].mac == "3C5A37001122"
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_BT_PAIR
 
     btt_step(mut sc, mut m, mut sh, txt)
-    let first_pair = btt_nearby_card().child("dev_0").child("row").child("end").child("pair_btn")
+    let first_pair = btt_pair_card().child("dev_0").child("row").child("end").child("pair_btn")
     assert sc.rect_of(first_pair) is .Some
     btt_dispatch(mut sc, mut m, ui.Input.Activate { id: first_pair })
     assert m.pending_commands.len() == 1u64
@@ -224,28 +243,52 @@ test "discovery scan toggle lists devices and pairing emits 5201 with MAC" {
     assert m.status_toast == "Pairing with Pixel 8…"
     assert m.paired_count == 3
 
-    // Tapping scan again stops discovery.
+    // A discovered device without a name falls back to a label instead of its MAC.
+    m.bt_discovered[0u64].name = ""
     btt_step(mut sc, mut m, mut sh, txt)
-    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_nearby_card().child("scan").child("row").child("end").child("scan_btn") })
+    assert sc.rect_of(btt_pair_card().child("dev_0").child("row")) is .Some
+    assert sc.rect_of(btt_pair_card().child("dev_0").child("row").child("end").child("pair_btn")) is .Some
+
+    // Scan message still toggles start/stop with exact hardware action codes.
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.ScanBtDevices, mut cmds)
     assert !m.bt_scanning
     assert m.pending_actions.len() == 2u64
     assert m.pending_actions[1u64] == ACTION_BT_SCAN_STOP
     assert ACTION_BT_SCAN_STOP == 7027
+    on(mut m, DashMsg.ScanBtDevices, mut cmds)
+    assert m.bt_scanning
+    assert m.pending_actions.len() == 3u64
+    assert m.pending_actions[2u64] == ACTION_BT_SCAN_START
+    assert ACTION_BT_SCAN_START == 7026
 }
 
-test "reset BT module routes through confirm dialog before emitting 7023" {
+test "reset BT module routes through System Recovery confirm dialog before emitting 7023" {
     assert confirm_title(ConfirmKind.ResetBtModule, "") == "Reset Bluetooth module?"
     assert confirm_button_label(ConfirmKind.ResetBtModule) == "Reset"
     assert confirm_button_tone(ConfirmKind.ResetBtModule) == graphite.CompactTone.Danger
 
-    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 1400.0)
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
     defer sc.close()
     let sh = ui.FakeShell {}
     let txt = DashText.new()
     let m = btt_model()
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.System
+    m.system_tab = SystemTab.General
     btt_step(mut sc, mut m, mut sh, txt)
 
-    let reset_btn = btt_actions_card().child("actions").child("reset_bt_btn")
+    let reset_btn = ui.key("settings_stack")
+        .child("settings_root")
+        .child("body")
+        .child("pane")
+        .child("system")
+        .child("recovery")
+        .child("card")
+        .child("reset_bt")
+        .child("row")
+        .child("end")
+        .child("reset_btn")
     assert sc.rect_of(reset_btn) is .Some
     btt_dispatch(mut sc, mut m, ui.Input.Activate { id: reset_btn })
     assert m.confirm_kind == ConfirmKind.ResetBtModule

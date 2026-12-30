@@ -14,6 +14,11 @@ pub const EQ_PLOT_W: f32 = 580.0
 pub const EQ_PLOT_H: f32 = 200.0
 /// Vertical inset keeping the `r=22` handle halos completely inside the plot bounds.
 pub const EQ_PLOT_PAD_Y: f32 = 22.0
+pub const EQ_COMPACT_PLOT_W: f32 = 610.0
+pub const EQ_COMPACT_PLOT_H: f32 = 96.0
+pub const EQ_COMPACT_PAD_Y: f32 = 8.0
+pub const EQ_COMPACT_HANDLE_HALO_R: f32 = 16.0
+pub const EQ_COMPACT_HANDLE_CORE_R: f32 = 7.5
 pub const EQ_AXIS_W: f32 = 48.0
 pub const EQ_AXIS_GAP: f32 = 24.0
 
@@ -161,6 +166,34 @@ pub fn coord_to_stage(pos: f32, size: f32) -> i32 {
     clamp_stage(std.f32.round(raw).to_i32())
 }
 
+/// Compact EQ dB mapping matching the 96px Settings plot inset (8px top/bottom).
+pub fn eq_compact_db_to_y(db: f32, plot_h: f32) -> f32 {
+    let d = std.num.clamp<f32>(db, EQ_MIN_DB.to_f32(), EQ_MAX_DB.to_f32())
+    let pad = if plot_h > EQ_COMPACT_PAD_Y * 2.0 { EQ_COMPACT_PAD_Y } else { 0.0 }
+    let span = plot_h - pad * 2.0
+    let norm = (EQ_MAX_DB.to_f32() - d) / (EQ_MAX_DB - EQ_MIN_DB).to_f32()
+    pad + norm * span
+}
+
+pub fn eq_compact_y_to_db(y: f32, plot_h: f32) -> i32 {
+    let pad = if plot_h > EQ_COMPACT_PAD_Y * 2.0 { EQ_COMPACT_PAD_Y } else { 0.0 }
+    let span = plot_h - pad * 2.0
+    if !(span > 0.0) || !std.f32.is_finite(y) { return 0 }
+    let norm = ui.clamp01((y - pad) / span)
+    let raw = EQ_MAX_DB.to_f32() - norm * (EQ_MAX_DB - EQ_MIN_DB).to_f32()
+    clamp_db(std.f32.round(raw).to_i32())
+}
+
+pub fn eq_compact_band_x(band: i32) -> f32 {
+    if band <= 0 {
+        64.0
+    } else if band == 1 {
+        305.0
+    } else {
+        546.0
+    }
+}
+
 /// Converts a local `(x, y)` point inside the sound stage pad to `(balance, fader)`.
 /// Top maps to positive `fader` (Front); left maps to negative `balance` (Left).
 pub fn stage_point_to_values(local_x: f32, local_y: f32, w: f32, h: f32) -> (i32, i32) {
@@ -169,11 +202,7 @@ pub fn stage_point_to_values(local_x: f32, local_y: f32, w: f32, h: f32) -> (i32
     (bal, fad)
 }
 
-/// Exact `y(x)` on the 6-segment C1 quadratic spline passing horizontally through the three bands.
-pub fn eq_curve_y_at(x: f32, plot_w: f32, y0: f32, y1: f32, y2: f32) -> f32 {
-    let x0 = eq_band_x(EQ_BAND_BASS, plot_w)
-    let x1 = eq_band_x(EQ_BAND_MID, plot_w)
-    let x2 = eq_band_x(EQ_BAND_TREBLE, plot_w)
+priv fn eq_curve_y_at_points(x: f32, x0: f32, x1: f32, x2: f32, y0: f32, y1: f32, y2: f32) -> f32 {
     let m01_x = (x0 + x1) * 0.5
     let m01_y = (y0 + y1) * 0.5
     let m12_x = (x1 + x2) * 0.5
@@ -195,6 +224,19 @@ pub fn eq_curve_y_at(x: f32, plot_w: f32, y0: f32, y1: f32, y2: f32) -> f32 {
     } else {
         y2
     }
+}
+
+/// Exact y(x) on the 6-segment C1 quadratic spline passing horizontally through the three bands.
+pub fn eq_curve_y_at(x: f32, plot_w: f32, y0: f32, y1: f32, y2: f32) -> f32 {
+    eq_curve_y_at_points(
+        x,
+        eq_band_x(EQ_BAND_BASS, plot_w),
+        eq_band_x(EQ_BAND_MID, plot_w),
+        eq_band_x(EQ_BAND_TREBLE, plot_w),
+        y0,
+        y1,
+        y2,
+    )
 }
 
 priv fn draw_disc(mut c: ui.canvas.Ctx, cx: f32, cy: f32, radius: f32, segs: i32, ink: ui.Color) {
@@ -220,16 +262,18 @@ priv fn band_db_value(band: i32, bass_c: i32, mid_c: i32, treble_c: i32) -> i32 
     }
 }
 
-priv fn eq_handle<Msg>(
+priv fn eq_handle_sized<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     cx: f32,
     cy: f32,
+    halo_r: f32,
+    core_r: f32,
     halo_st: ui.StyleId,
     core_st: ui.StyleId,
 ) {
-    let halo_left = std.num.max<f32>(0.0, cx - EQ_HANDLE_HALO_R)
-    let halo_top = std.num.max<f32>(0.0, cy - EQ_HANDLE_HALO_R)
+    let halo_left = std.num.max<f32>(0.0, cx - halo_r)
+    let halo_top = std.num.max<f32>(0.0, cy - halo_r)
     let halo_pad = v.style(ui.Style {
         pad: ui.Insets { left: halo_left, top: halo_top, right: 0.0, bottom: 0.0 }
     })
@@ -238,8 +282,8 @@ priv fn eq_handle<Msg>(
         v.row(
             "halo",
             ui.Box {
-                w: .Fixed { pt: EQ_HANDLE_HALO_R * 2.0 }
-                h: .Fixed { pt: EQ_HANDLE_HALO_R * 2.0 }
+                w: .Fixed { pt: halo_r * 2.0 }
+                h: .Fixed { pt: halo_r * 2.0 }
                 align: .Center
                 justify: .Center
                 style: halo_st
@@ -248,13 +292,24 @@ priv fn eq_handle<Msg>(
             v.col(
                 "core",
                 ui.Box {
-                    w: .Fixed { pt: EQ_HANDLE_CORE_R * 2.0 }
-                    h: .Fixed { pt: EQ_HANDLE_CORE_R * 2.0 }
+                    w: .Fixed { pt: core_r * 2.0 }
+                    h: .Fixed { pt: core_r * 2.0 }
                     style: core_st
                 },
             ) { mut _v => }
         }
     }
+}
+
+priv fn eq_handle<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    cx: f32,
+    cy: f32,
+    halo_st: ui.StyleId,
+    core_st: ui.StyleId,
+) {
+    eq_handle_sized(mut v, key, cx, cy, EQ_HANDLE_HALO_R, EQ_HANDLE_CORE_R, halo_st, core_st)
 }
 
 priv fn eq_readout_col<Msg>(
@@ -493,6 +548,210 @@ pub fn eq_curve_pad<Msg: std.Clone>(
                 eq_readout_col(mut v, "treble", "Treble", treble_c, lbl_st, val_st)
             }
         }
+    }
+}
+
+/// Compact interactive 3-band EQ plot embedded inside the 06F Equalizer group card.
+/// Dispatches on_change(band, db) with band in 0..=2 and db in -12..=+12.
+pub fn eq_curve_compact<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    bass_db: i32,
+    mid_db: i32,
+    treble_db: i32,
+    on_change: |i32, i32| -> Msg,
+) {
+    let bass_c = clamp_db(bass_db)
+    let mid_c = clamp_db(mid_db)
+    let treble_c = clamp_db(treble_db)
+
+    let axis_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: ui.Font {
+            scale: 1.0
+            size_pt: 13.0
+            face: ui.FACE_MEDIUM
+            explicit_face: true
+            tabular_digits: true
+        }
+        text_trim: ui.TextTrim.Cap
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: ui.Font {
+            scale: 18.0 / 13.0
+            size_pt: 18.0
+            face: ui.FACE_SEMIBOLD
+            explicit_face: true
+            tabular_digits: true
+        }
+        text_trim: ui.TextTrim.Cap
+    })
+    let halo_st = v.style(ui.Style {
+        bg: .Some(c_active().with_alpha(0.22))
+        corners: ui.CornerShape.Circle
+    })
+    let core_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0xFAu8, 0xFAu8, 0xFAu8, 1.0))
+        corners: ui.CornerShape.Circle
+    })
+
+    let root = v.open_col(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            gap: 5.0
+            pad: ui.Insets.all(8.0)
+        },
+    )
+    defer v.end(move root)
+
+    let bass_anim = v.spring("bass_db", bass_c.to_f32(), motion.SETTLE)
+    let mid_anim = v.spring("mid_db", mid_c.to_f32(), motion.SETTLE)
+    let treble_anim = v.spring("treble_db", treble_c.to_f32(), motion.SETTLE)
+
+    let x0 = eq_compact_band_x(EQ_BAND_BASS)
+    let x1 = eq_compact_band_x(EQ_BAND_MID)
+    let x2 = eq_compact_band_x(EQ_BAND_TREBLE)
+    let y0 = eq_compact_db_to_y(bass_anim, EQ_COMPACT_PLOT_H)
+    let y1 = eq_compact_db_to_y(mid_anim, EQ_COMPACT_PLOT_H)
+    let y2 = eq_compact_db_to_y(treble_anim, EQ_COMPACT_PLOT_H)
+
+    let plot_row = v.open_row(
+        "plot_row",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: EQ_COMPACT_PLOT_H }
+            gap: 14.0
+            align: .Center
+        },
+    )
+
+    let axis = v.open_col(
+        "axis",
+        ui.Box {
+            w: .Fixed { pt: 36.0 }
+            h: .Fixed { pt: EQ_COMPACT_PLOT_H }
+            align: .End
+            justify: .SpaceBetween
+        },
+    )
+    v.text("p12", "+12", axis_st)
+    v.text("p6", "+6", axis_st)
+    v.text("z0", "0", axis_st)
+    v.text("m6", "−6", axis_st)
+    v.text("m12", "−12", axis_st)
+    v.end(move axis)
+
+    v.stack(
+        "plot",
+        ui.Box {
+            w: .Fixed { pt: EQ_COMPACT_PLOT_W }
+            h: .Fixed { pt: EQ_COMPACT_PLOT_H }
+        },
+    ) { mut v =>
+    v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+        if ev.kind is .Cancel { return .None }
+        let band = eq_x_to_band(ev.start_x - ev.rect.x, ev.rect.w)
+        let next_db = eq_compact_y_to_db(ev.y - ev.rect.y, ev.rect.h)
+        let cur_db = band_db_value(band, bass_c, mid_c, treble_c)
+        if next_db == cur_db {
+            .None
+        } else {
+            .Some(on_change(band, next_db))
+        }
+    })
+
+    v.canvas("eq_canvas", ui.Size.new(EQ_COMPACT_PLOT_W, EQ_COMPACT_PLOT_H)) { mut c, _ =>
+        let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: c_grid_line() }
+        let zero_st = ui.canvas.StrokeStyle {
+            width: 1.0
+            ink: c_grid_zero()
+            caps: ui.CAP_DASH
+            dash_period: 8.0
+            dash_duty: 0.5
+        }
+        let band_st = ui.canvas.StrokeStyle { width: 1.0, ink: c_grid_band() }
+        let curve_st = ui.canvas.StrokeStyle {
+            width: 2.5
+            ink: ui.Color.srgb(0x83u8, 0xB9u8, 0xFFu8, 1.0)
+            caps: ui.CAP_ROUND
+        }
+
+        let gi: i32 = 0
+        while gi < 5 {
+            let db_level = (12 - gi * 6).to_f32()
+            let gy = eq_compact_db_to_y(db_level, EQ_COMPACT_PLOT_H)
+            let st = if gi == 2 { zero_st } else { grid_st }
+            c.line(ui.canvas.Pt.new(0.0, gy), ui.canvas.Pt.new(EQ_COMPACT_PLOT_W, gy), st)
+            gi += 1
+        }
+
+        c.line(ui.canvas.Pt.new(x0, 0.0), ui.canvas.Pt.new(x0, EQ_COMPACT_PLOT_H), band_st)
+        c.line(ui.canvas.Pt.new(x1, 0.0), ui.canvas.Pt.new(x1, EQ_COMPACT_PLOT_H), band_st)
+        c.line(ui.canvas.Pt.new(x2, 0.0), ui.canvas.Pt.new(x2, EQ_COMPACT_PLOT_H), band_st)
+
+        let top_ink = c_eq_fill_top()
+        let bot_ink = c_eq_fill_bottom()
+        let si: i32 = 0
+        while si < EQ_FILL_STRIPS {
+            let xa = (si.to_f32() / EQ_FILL_STRIPS.to_f32()) * EQ_COMPACT_PLOT_W
+            let xb = ((si + 1).to_f32() / EQ_FILL_STRIPS.to_f32()) * EQ_COMPACT_PLOT_W
+            let ya = eq_curve_y_at_points(xa, x0, x1, x2, y0, y1, y2)
+            let yb = eq_curve_y_at_points(xb, x0, x1, x2, y0, y1, y2)
+            let ta = ui.canvas.Pt.new(xa, ya)
+            let tb = ui.canvas.Pt.new(xb, yb)
+            let ba = ui.canvas.Pt.new(xa, EQ_COMPACT_PLOT_H)
+            let bb = ui.canvas.Pt.new(xb, EQ_COMPACT_PLOT_H)
+            c.tri(ta, tb, bb, top_ink, top_ink, bot_ink, 0u32)
+            c.tri(ta, bb, ba, top_ink, bot_ink, bot_ink, 0u32)
+            si += 1
+        }
+
+        let m01_x = (x0 + x1) * 0.5
+        let m01_y = (y0 + y1) * 0.5
+        let m12_x = (x1 + x2) * 0.5
+        let m12_y = (y1 + y2) * 0.5
+        c.quad_bezier(ui.canvas.Pt.new(0.0, y0), ui.canvas.Pt.new(x0 * 0.5, y0), ui.canvas.Pt.new(x0, y0), curve_st)
+        c.quad_bezier(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new((x0 + m01_x) * 0.5, y0), ui.canvas.Pt.new(m01_x, m01_y), curve_st)
+        c.quad_bezier(ui.canvas.Pt.new(m01_x, m01_y), ui.canvas.Pt.new((m01_x + x1) * 0.5, y1), ui.canvas.Pt.new(x1, y1), curve_st)
+        c.quad_bezier(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new((x1 + m12_x) * 0.5, y1), ui.canvas.Pt.new(m12_x, m12_y), curve_st)
+        c.quad_bezier(ui.canvas.Pt.new(m12_x, m12_y), ui.canvas.Pt.new((m12_x + x2) * 0.5, y2), ui.canvas.Pt.new(x2, y2), curve_st)
+        c.quad_bezier(ui.canvas.Pt.new(x2, y2), ui.canvas.Pt.new((x2 + EQ_COMPACT_PLOT_W) * 0.5, y2), ui.canvas.Pt.new(EQ_COMPACT_PLOT_W, y2), curve_st)
+    }
+
+    eq_handle_sized(mut v, "h_bass", x0, y0, EQ_COMPACT_HANDLE_HALO_R, EQ_COMPACT_HANDLE_CORE_R, halo_st, core_st)
+    eq_handle_sized(mut v, "h_mid", x1, y1, EQ_COMPACT_HANDLE_HALO_R, EQ_COMPACT_HANDLE_CORE_R, halo_st, core_st)
+    eq_handle_sized(mut v, "h_treble", x2, y2, EQ_COMPACT_HANDLE_HALO_R, EQ_COMPACT_HANDLE_CORE_R, halo_st, core_st)
+    }
+    v.end(move plot_row)
+
+    let readouts = v.open_row("readouts", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 50.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+    let cols = v.open_row("cols", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween })
+    eq_compact_readout(mut v, "bass", "Bass", bass_c, lbl_st, val_st)
+    eq_compact_readout(mut v, "mid", "Mid", mid_c, lbl_st, val_st)
+    eq_compact_readout(mut v, "treble", "Treble", treble_c, lbl_st, val_st)
+    v.end(move cols)
+    v.end(move readouts)
+}
+
+priv fn eq_compact_readout<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    db: i32,
+    lbl_st: ui.StyleId,
+    val_st: ui.StyleId,
+) {
+    v.col(key, ui.Box { w: .Fixed { pt: 128.0 }, h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+        v.text("lbl", label, lbl_st)
+        v.text("val", format_db(db), val_st)
     }
 }
 

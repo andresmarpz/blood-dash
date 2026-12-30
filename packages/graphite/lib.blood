@@ -5,8 +5,6 @@ namespace graphite
 pub fn panel_style(pad: ui.Insets) -> ui.Style {
     ui.Style {
         bg: .Some(c_panel())
-        border_w: 1.0
-        border: .Some(c_line_subtle())
         radius: RADIUS_PANEL
         pad
     }
@@ -59,8 +57,6 @@ pub fn tool_button<Msg: std.Clone>(
     let st = v.style(ui.Style {
         bg: .Some(bg)
         pressed_bg: .Some(pressed)
-        border_w: 1.0
-        border: .Some(c_line_subtle())
         radius: RADIUS_CONTROL
     })
     v.row(

@@ -9,7 +9,7 @@ const FILES_TRI_SHARP: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | u
 pub const FILES_RAIL_W: f32 = 244.0
 pub const FILES_RAIL_ITEM_H: f32 = 56.0
 pub const FILES_HEADER_H: f32 = 56.0
-pub const FILES_ICON_BTN_SZ: f32 = 52.0
+pub const FILES_ICON_BTN_SZ: f32 = 56.0
 pub const FILES_ROW_H: f32 = 62.0
 pub const FILES_PAGE_SIZE: i32 = 80
 
@@ -841,15 +841,18 @@ priv fn draw_check_mark<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color) {
 priv fn header_icon_btn<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
+    active: bool,
     msg: Msg,
     draw_icon: (mut ui.View<Msg>) -> (),
 ) {
     let st = v.style(ui.Style {
-        bg: .Some(graphite.c_panel())
-        pressed_bg: .Some(graphite.c_raised())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
-        radius: 14.0
+        bg: .Some(if active {
+            graphite.c_active_tint()
+        } else {
+            ui.Color.srgb(0x26u8, 0x26u8, 0x26u8, 1.0)
+        })
+        pressed_bg: .Some(if active { graphite.c_active_tint_pressed() } else { graphite.c_raised() })
+        radius: 15.0
     })
     v.row(
         key,
@@ -901,12 +904,8 @@ priv fn draw_files_header<Msg: std.Clone + std.Storable>(
             v.text("title", title, title_st)
         }
         v.row("right", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            if carplay_connected {
-                match on_carplay.clone() {
-                    .Some(cp_msg) => graphite.carplay_return_pill(mut v, "carplay_return", true, cp_msg)
-                    .None => {}
-                }
-            }
+            let _ = carplay_connected
+            let _ = on_carplay.clone()
             if clock.len() > 0u64 {
                 v.text("clock", clock, clk_st)
             }
@@ -955,18 +954,14 @@ priv fn draw_files_header<Msg: std.Clone + std.Storable>(
                     actions.on_done_select.clone(),
                 )
             } else {
-                header_icon_btn(mut v, "search", actions.on_search.clone()) { mut v =>
-                    let filter_color = if model.kind_filter == FilesKindFilter.All {
-                        graphite.c_ink()
-                    } else {
-                        graphite.c_active()
-                    }
-                    draw_files_search_icon(mut v, "ic", filter_color)
+                let filter_active = !(model.kind_filter is FilesKindFilter.All)
+                header_icon_btn(mut v, "search", filter_active, actions.on_search.clone()) { mut v =>
+                    draw_files_search_icon(mut v, "ic", graphite.c_ink())
                 }
-                header_icon_btn(mut v, "sort", actions.on_toggle_sort.clone()) { mut v =>
+                header_icon_btn(mut v, "sort", false, actions.on_toggle_sort.clone()) { mut v =>
                     draw_sort_icon(mut v, "ic", model.sort_asc, graphite.c_ink())
                 }
-                header_icon_btn(mut v, "select", actions.on_toggle_select.clone()) { mut v =>
+                header_icon_btn(mut v, "select", false, actions.on_toggle_select.clone()) { mut v =>
                     draw_select_icon(mut v, "ic", graphite.c_ink())
                 }
             }
@@ -1090,16 +1085,12 @@ priv fn draw_files_modals<Msg: std.Clone + std.Storable>(
                     let dest_active_st = v.style(ui.Style {
                         bg: .Some(files_c_selected_bg())
                         pressed_bg: .Some(graphite.c_active_tint_pressed())
-                        border_w: 1.0
-                        border: .Some(graphite.c_active())
                         radius: 14.0
                         pad: ui.Insets.xy(16.0, 0.0)
                     })
                     let dest_idle_st = v.style(ui.Style {
                         bg: .Some(graphite.c_raised())
                         pressed_bg: .Some(graphite.c_raised_pressed())
-                        border_w: 1.0
-                        border: .Some(graphite.c_line_subtle())
                         radius: 14.0
                         pad: ui.Insets.xy(16.0, 0.0)
                     })
@@ -1194,15 +1185,13 @@ priv fn files_toolbar_pill<Msg: std.Clone>(
     msg: Option<Msg>,
 ) {
     let st = v.style(ui.Style {
-        bg: .Some(if active { graphite.c_active_tint() } else { graphite.c_panel() })
-        pressed_bg: .Some(if active { graphite.c_active_tint_pressed() } else { graphite.c_raised() })
-        border_w: 1.0
-        border: .Some(if active { graphite.c_active() } else { graphite.c_line_subtle() })
+        bg: .Some(if active { graphite.c_active_tint() } else { graphite.c_raised() })
+        pressed_bg: .Some(if active { graphite.c_active_tint_pressed() } else { graphite.c_line() })
         radius: 12.0
         pad: ui.Insets.xy(12.0, 0.0)
     })
     let txt = v.style(ui.Style {
-        color: .Some(if active { graphite.c_ink() } else { graphite.c_quiet() })
+        color: .Some(graphite.c_ink())
         font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
         text_trim: ui.TextTrim.Cap
     })
@@ -1235,7 +1224,7 @@ priv fn draw_files_toolbar<Msg: std.Clone + std.Storable>(
         text_trim: ui.TextTrim.Cap
     })
     let td_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
+        color: .Some(graphite.c_ink())
         font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
     })
@@ -1272,8 +1261,6 @@ priv fn draw_files_toolbar<Msg: std.Clone + std.Storable>(
                 justify: .Center
                 style: v.style(ui.Style {
                     bg: .Some(graphite.c_active_tint())
-                    border_w: 1.0
-                    border: .Some(graphite.c_active())
                     radius: 12.0
                     pad: ui.Insets.xy(12.0, 0.0)
                 })
@@ -1346,16 +1333,12 @@ pub fn draw_files_view_clock_carplay<Msg: std.Clone + std.Storable>(
     let row_normal_st = v.style(ui.Style {
         bg: .Some(graphite.c_panel())
         pressed_bg: .Some(graphite.c_raised())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         radius: 14.0
         pad: ui.Insets.xy(18.0, 0.0)
     })
     let row_selected_st = v.style(ui.Style {
         bg: .Some(files_c_selected_bg())
         pressed_bg: .Some(graphite.c_active_tint_pressed())
-        border_w: 1.0
-        border: .Some(graphite.c_active())
         radius: 14.0
         pad: ui.Insets.xy(18.0, 0.0)
     })

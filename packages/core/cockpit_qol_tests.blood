@@ -272,7 +272,7 @@ test "HomePlayer swipes left/right for media transport and title tap toggles pla
     assert cq_action_count(h) == 0u64
 }
 
-test "CarPlay return pill shows only when connected, dispatches LaunchCarPlay, and clears 1024x600 headers" {
+test "Settings, Files, and App Library headers omit the CarPlay return pill and clear 1024x600" {
     let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
     defer sc.close()
     let sh = ui.FakeShell {}
@@ -283,96 +283,74 @@ test "CarPlay return pill shows only when connected, dispatches LaunchCarPlay, a
     m.settings_section = graphite.SettingsSection.SoundEq
 
     cq_step(mut sc, m, mut sh, txt)
-    let settings_hdr = ui.key("settings_stack").child("settings_root").child("hdr")
-    let pill_id = settings_hdr.child("trailing").child("stabs").child("carplay_return")
-    let pill_r = cq_rect(sc, pill_id)
+    let settings_root = ui.key("settings_stack").child("settings_root")
+    let settings_hdr = settings_root.child("hdr")
+    assert cq_rect_opt(sc, settings_hdr.child("trailing").child("stabs").child("carplay_return")) is .None
+    let header_r = cq_rect(sc, settings_hdr)
     let left_r = cq_rect(sc, settings_hdr.child("left"))
     let tray_r = cq_rect(sc, settings_hdr.child("trailing").child("stabs").child("tray"))
     let clock_r = cq_rect(sc, settings_hdr.child("trailing").child("stabs").child("clock"))
-    let hdr_r = cq_rect(sc, settings_hdr)
-    assert pill_r.w > 0.0 && pill_r.h == 40.0
-    assert hdr_r.x >= 0.0 && hdr_r.x + hdr_r.w <= 1024.0
-    assert !cq_overlap(left_r, pill_r)
-    assert !cq_overlap(tray_r, pill_r)
-    assert !cq_overlap(pill_r, clock_r)
-    assert tray_r.x + tray_r.w <= pill_r.x
-    assert pill_r.x + pill_r.w <= clock_r.x
-    assert left_r.x + left_r.w <= tray_r.x
+    assert std.f32.abs(header_r.y - 20.0) < 0.5
+    assert header_r.h == 56.0
+    assert header_r.x >= 0.0 && header_r.x + header_r.w <= 1024.0
+    assert !cq_overlap(left_r, tray_r)
+    assert !cq_overlap(tray_r, clock_r)
+    assert left_r.x + left_r.w <= tray_r.x + 0.5
+    assert tray_r.x + tray_r.w <= clock_r.x + 0.5
 
-    m.pending_actions = []
-    cq_dispatch(mut sc, mut m, ui.Input.Activate { id: pill_id })
-    assert m.pending_actions.len() == 1u64
-    assert m.pending_actions[0u64] == ACTION_CARPLAY
+    // Shell geometry: 24px margins, 244px rail, 32px rail gap, 700px card pane.
+    let body_r = settings_root.child("body")
+    let rail_r = cq_rect(sc, body_r.child("rail"))
+    let pane_r = cq_rect(sc, body_r.child("pane"))
+    assert std.f32.abs(rail_r.x - 24.0) < 0.5
+    assert rail_r.w == 244.0
+    assert std.f32.abs(pane_r.x - 300.0) < 0.5
+    assert pane_r.w == 700.0
 
-    // System tabbed header keeps clear spacing too
-    m.screen = Screen.Settings
+    // System tab tray keeps generous pill padding and no return pill.
     m.settings_section = graphite.SettingsSection.System
     cq_step(mut sc, m, mut sh, txt)
-    let sys_pill = settings_hdr.child("trailing").child("stabs").child("carplay_return")
-    let sys_pill_r = cq_rect(sc, sys_pill)
+    assert cq_rect_opt(sc, settings_hdr.child("trailing").child("stabs").child("carplay_return")) is .None
+    let sys_tray = settings_hdr.child("trailing").child("stabs").child("tray")
     let sys_clock_r = cq_rect(sc, settings_hdr.child("trailing").child("stabs").child("clock"))
-    let sys_tray_r = cq_rect(sc, settings_hdr.child("trailing").child("stabs").child("tray"))
-    assert sys_pill_r.w > 0.0
-    assert !cq_overlap(sys_tray_r, sys_pill_r)
-    assert !cq_overlap(sys_pill_r, sys_clock_r)
+    let sys_tray_r = cq_rect(sc, sys_tray)
+    let datetime_r = cq_rect(sc, sys_tray.child("datetime"))
+    let health_r = cq_rect(sc, sys_tray.child("health"))
+    assert datetime_r.w >= 104.0
+    assert !cq_overlap(sys_tray_r, sys_clock_r)
+    assert health_r.x >= datetime_r.x + datetime_r.w - 0.5
 
-    // Non-tabbed Settings header
+    // Non-tabbed Settings header shows only the clock.
     m.settings_section = graphite.SettingsSection.Driving
     cq_step(mut sc, m, mut sh, txt)
-    let drv_pill = settings_hdr.child("trailing").child("trailing_row").child("carplay_return")
-    let drv_pill_r = cq_rect(sc, drv_pill)
+    assert cq_rect_opt(sc, settings_hdr.child("trailing").child("trailing_row").child("carplay_return")) is .None
     let drv_clock_r = cq_rect(sc, settings_hdr.child("trailing").child("trailing_row").child("clk"))
     let drv_left_r = cq_rect(sc, settings_hdr.child("left"))
-    assert drv_pill_r.w > 0.0 && drv_pill_r.h == 40.0
-    assert !cq_overlap(drv_left_r, drv_pill_r)
-    assert !cq_overlap(drv_pill_r, drv_clock_r)
+    assert !cq_overlap(drv_left_r, drv_clock_r)
 
-    // Files header
+    // Files header omits the pill.
     m.screen = Screen.Files
     cq_step(mut sc, m, mut sh, txt)
     let files_hdr = ui.key("files_stack").child("files").child("root").child("hdr")
-    let files_pill = files_hdr.child("right").child("carplay_return")
-    let files_pill_r = cq_rect(sc, files_pill)
+    assert cq_rect_opt(sc, files_hdr.child("right").child("carplay_return")) is .None
     let files_left_r = cq_rect(sc, files_hdr.child("left"))
     let files_clock_r = cq_rect(sc, files_hdr.child("right").child("clock"))
     let files_search_r = cq_rect(sc, files_hdr.child("right").child("search"))
-    assert files_pill_r.w > 0.0
-    assert !cq_overlap(files_left_r, files_pill_r)
-    assert !cq_overlap(files_pill_r, files_clock_r)
-    assert files_left_r.x + files_left_r.w <= files_pill_r.x
-    assert files_pill_r.x + files_pill_r.w <= files_clock_r.x
-    assert files_clock_r.x + files_clock_r.w <= files_search_r.x
+    assert !cq_overlap(files_left_r, files_clock_r)
+    assert files_clock_r.x + files_clock_r.w <= files_search_r.x + 0.5
     assert files_search_r.x + files_search_r.w <= 1024.0
 
-    // App Library header
+    // App Library header omits the pill.
     m.screen = Screen.AppLibrary
     cq_step(mut sc, m, mut sh, txt)
     let lib_hdr = ui.key("app_lib_stack").child("app_lib").child("hdr")
-    let lib_pill = lib_hdr.child("status").child("carplay_return")
-    let lib_pill_r = cq_rect(sc, lib_pill)
+    assert cq_rect_opt(sc, lib_hdr.child("status").child("carplay_return")) is .None
     let lib_left_r = cq_rect(sc, lib_hdr.child("left"))
     let lib_clock_r = cq_rect(sc, lib_hdr.child("status").child("clock"))
     let lib_filter_r = cq_rect(sc, lib_hdr.child("filter"))
-    assert lib_pill_r.w > 0.0
-    assert !cq_overlap(lib_left_r, lib_pill_r)
-    assert !cq_overlap(lib_pill_r, lib_clock_r)
-    assert lib_left_r.x + lib_left_r.w <= lib_pill_r.x
-    assert lib_pill_r.x + lib_pill_r.w <= lib_clock_r.x
-    assert lib_clock_r.x + lib_clock_r.w <= lib_filter_r.x
+    assert lib_left_r.x + lib_left_r.w <= lib_clock_r.x + 0.5
+    assert lib_clock_r.x + lib_clock_r.w <= lib_filter_r.x + 0.5
     assert lib_filter_r.x + lib_filter_r.w <= 1024.0
-
-    // Hidden when CarPlay Offline / Connecting / Stalled
-    m.carplay_state = 0
-    m.screen = Screen.Settings
-    m.settings_section = graphite.SettingsSection.SoundEq
-    cq_step(mut sc, m, mut sh, txt)
-    assert cq_rect_opt(sc, settings_hdr.child("trailing").child("stabs").child("carplay_return")) is .None
-    m.screen = Screen.Files
-    cq_step(mut sc, m, mut sh, txt)
-    assert cq_rect_opt(sc, files_hdr.child("right").child("carplay_return")) is .None
-    m.screen = Screen.AppLibrary
-    cq_step(mut sc, m, mut sh, txt)
-    assert cq_rect_opt(sc, lib_hdr.child("status").child("carplay_return")) is .None
 }
 
 test "customizable Dock and Quick Shade slots cycle, dispatch custom actions, reset, and persist slot 28" {
@@ -413,8 +391,9 @@ test "customizable Dock and Quick Shade slots cycle, dispatch custom actions, re
     assert !m.dock_open
     m.night_panel_open = false
     on(mut m, DashMsg.LaunchDockShortcut { idx: 1 }, mut cmds)
-    assert m.trips_modal_open
-    m.trips_modal_open = false
+    assert m.screen == Screen.Settings
+    assert m.settings_section == graphite.SettingsSection.Driving
+    assert m.driving_sub == DrivingSub.Trips
     on(mut m, DashMsg.LaunchDockShortcut { idx: 2 }, mut cmds)
     assert m.screen_off
     m.screen_off = false
@@ -629,8 +608,8 @@ test "Motion Lock blocks high-distraction actions above 15 km/h and passenger ov
     assert parked_cleared
 }
 
-test "Driving and Display settings expose speed alert, motion lock, and shortcut cycle controls" {
-    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 1000.0)
+test "Driving and Display settings drill into speed alert, motion lock, and shortcut controls" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 1200.0)
     defer sc.close()
     let sh = ui.FakeShell {}
     let txt = DashText.new()
@@ -644,43 +623,66 @@ test "Driving and Display settings expose speed alert, motion lock, and shortcut
     m.passenger_override = false
 
     cq_step(mut sc, m, mut sh, txt)
-    let alerts_card = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("driving").child("driver_alerts").child("card")
+    let driving = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("driving")
+    let alerts_card = driving.child("driver_alerts").child("card")
     let speed_row = alerts_card.child("speed_alert").child("row")
     assert sc.rect_of(speed_row) is .Some
-    // Imperial labels display mph equivalents; index 2 maps to 80 km/h (50 mph)
+    assert sc.rect_of(speed_row.child("end").child("val")) is .Some
+
+    // Tapping Speed alert opens the vertical picker.
     m.pending_actions = []
-    cq_dispatch(mut sc, mut m, ui.Input.Activate { id: speed_row.child("end").child("ch").index(1) })
+    cq_dispatch(mut sc, mut m, ui.Input.Activate { id: speed_row })
+    assert m.driving_sub == DrivingSub.SpeedAlert
+    cq_step(mut sc, m, mut sh, txt)
+    let picker_card = driving.child("speed_alert_grp").child("card")
+    let speed_60 = picker_card.child("speed_1").child("row")
+    assert sc.rect_of(speed_60) is .Some
+    cq_dispatch(mut sc, mut m, ui.Input.Activate { id: speed_60 })
     assert m.speed_alert_kmh == 60
     assert m.pending_actions[0u64] == ACTION_SPEED_ALERT_BASE + 1
+    assert m.driving_sub == DrivingSub.Overview
 
-    m.speed_kmh = 25.0
-    m.pending_actions = []
     cq_step(mut sc, m, mut sh, txt)
     let motion_row = alerts_card.child("motion_lock").child("row")
     cq_dispatch(mut sc, mut m, ui.Input.Activate { id: motion_row.child("end").child("sw") })
     assert !m.motion_lock_enabled
-    assert m.pending_actions[0u64] == ACTION_MOTION_LOCK_BASE
+    assert m.pending_actions[1u64] == ACTION_MOTION_LOCK_BASE
 
-    // Display shortcuts section in tall scroll scene
-    let sc2 = ui.Scene.open<DashMsg>(256u64, 1024.0, 2200.0)
+    // Display shortcuts drill into separate Dock and Quick Shade screens.
+    let sc2 = ui.Scene.open<DashMsg>(256u64, 1024.0, 1200.0)
     defer sc2.close()
     let dm = DashModel.new()
     dm.screen = Screen.Settings
     dm.settings_section = graphite.SettingsSection.Display
     cq_step(mut sc2, dm, mut sh, txt)
-    let shortcuts_card = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("display").child("shortcuts").child("card")
-    let dock0_btn = shortcuts_card.child("dock_0").child("row").child("end").child("cycle_btn")
-    assert sc2.rect_of(dock0_btn) is .Some
+    let disp = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("display")
+    let shortcuts_card = disp.child("shortcuts").child("card")
+    let dock_row = shortcuts_card.child("dock").child("row")
+    assert sc2.rect_of(dock_row) is .Some
     dm.pending_commands = []
-    cq_dispatch(mut sc2, mut dm, ui.Input.Activate { id: dock0_btn })
+    cq_dispatch(mut sc2, mut dm, ui.Input.Activate { id: dock_row })
+    assert dm.display_sub == DisplaySub.DockShortcuts
+    cq_step(mut sc2, dm, mut sh, txt)
+    let dock0_row = disp.child("dock_shortcuts").child("card").child("dock_0").child("row")
+    assert sc2.rect_of(dock0_row) is .Some
+    cq_dispatch(mut sc2, mut dm, ui.Input.Activate { id: dock0_row })
     assert dm.dock_slots[0u64] == 1
     assert dm.pending_commands[0u64].cmd_id == CMD_SET_SHORTCUTS
+
+    assert nav_back(mut dm)
+    assert dm.display_sub == DisplaySub.Overview
     cq_step(mut sc2, dm, mut sh, txt)
-    let shade0_btn = shortcuts_card.child("shade_0").child("row").child("end").child("cycle_btn")
-    cq_dispatch(mut sc2, mut dm, ui.Input.Activate { id: shade0_btn })
+    let shade_row = shortcuts_card.child("shade").child("row")
+    cq_dispatch(mut sc2, mut dm, ui.Input.Activate { id: shade_row })
+    assert dm.display_sub == DisplaySub.ShadeShortcuts
+    cq_step(mut sc2, dm, mut sh, txt)
+    let shade0_row = disp.child("shade_shortcuts").child("card").child("shade_0").child("row")
+    cq_dispatch(mut sc2, mut dm, ui.Input.Activate { id: shade0_row })
     assert dm.shade_slots[0u64] == 1
-    let reset_btn = shortcuts_card.child("reset_shortcuts").child("row").child("end").child("reset_btn")
+
     cq_step(mut sc2, dm, mut sh, txt)
+    let reset_btn = disp.child("reset_grp").child("card").child("reset_shortcuts").child("row").child("end").child("reset_btn")
+    assert sc2.rect_of(reset_btn) is .Some
     cq_dispatch(mut sc2, mut dm, ui.Input.Activate { id: reset_btn })
     assert dm.dock_slots == [0, 1, 2, 3, 4]
     assert dm.shade_slots == [0, 1, 2, 3]

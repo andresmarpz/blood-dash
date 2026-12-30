@@ -33,7 +33,7 @@ priv fn wft_model() -> DashModel {
     m.wifi_connected = true
     m.wifi_signal = 4
     m.wifi_ssid = "Cafe-Open"
-    m.wifi_details = "192.168.1.42 · GW 192.168.1.1 · DNS 8.8.8.8 · -52 dBm"
+    m.wifi_details = "192.168.1.42 · GW 192.168.1.1 · DNS 8.8.8.8 · 433 Mbps · -52 dBm"
     m.wifi_scan_count = 3
     m.wifi_scan_ssids = ["Cafe-Open", "Home-5G", "Neighbor", ""]
     m.wifi_saved_mask = 0
@@ -58,7 +58,7 @@ test "wifi wpa network opens secret keyboard and submit emits 5101 and wipes sec
     let m = wft_model()
     wft_step(mut sc, m, mut sh, txt)
 
-    let net1 = wft_wifi_root().child("networks_grp").child("card").child("net_1").child("row")
+    let net1 = wft_wifi_root().child("content").child("networks_grp").child("card").child("net_1").child("row")
     wft_dispatch(mut sc, mut m, ui.Input.Activate { id: net1 })
     assert m.keyboard.open
     assert m.keyboard.title == "Wi-Fi Password"
@@ -99,7 +99,7 @@ test "wifi open network connects immediately and saved nearby connects via saved
     m.wifi_secured_mask = 2
     wft_step(mut sc, m, mut sh, txt)
 
-    let net2 = wft_wifi_root().child("networks_grp").child("card").child("net_2").child("row")
+    let net2 = wft_wifi_root().child("content").child("networks_grp").child("card").child("net_2").child("row")
     wft_dispatch(mut sc, mut m, ui.Input.Activate { id: net2 })
     assert !m.keyboard.open
     assert m.pending_commands.len() == 0u64
@@ -110,7 +110,7 @@ test "wifi open network connects immediately and saved nearby connects via saved
     let m2 = wft_model()
     m2.wifi_saved_mask = 2
     wft_step(mut sc, m2, mut sh, txt)
-    let net1 = wft_wifi_root().child("networks_grp").child("card").child("net_1").child("row")
+    let net1 = wft_wifi_root().child("content").child("networks_grp").child("card").child("net_1").child("row")
     wft_dispatch(mut sc, mut m2, ui.Input.Activate { id: net1 })
     assert !m2.keyboard.open
     assert m2.pending_commands.len() == 1u64
@@ -125,9 +125,10 @@ test "wifi hidden network two-step flow emits 5102 and wipes secrets on submit a
     let sh = ui.FakeShell {}
     let txt = DashText.new()
     let m = wft_model()
+    m.connections_sub = ConnectionsSubView.WifiSaved
     wft_step(mut sc, m, mut sh, txt)
 
-    let add_hidden = wft_wifi_root().child("wifi_grp").child("card").child("saved").child("row").child("end").child("add_hidden_btn")
+    let add_hidden = wft_wifi_root().child("content").child("saved_grp").child("card").child("add_hidden").child("row")
     wft_dispatch(mut sc, mut m, ui.Input.Activate { id: add_hidden })
     assert m.keyboard.open
     assert m.keyboard.title == "Hidden Network SSID"
@@ -186,94 +187,95 @@ test "wifi hidden network two-step flow emits 5102 and wipes secrets on submit a
     assert m.pending_commands[1u64].payload == "OpenLab\n"
 }
 
-test "wifi saved networks panel renders rows and connect/forget emit 5104 and 5103" {
+test "wifi saved networks sub-view opens saved detail and connect/forget emit 5104 and 5103" {
     let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
     defer sc.close()
     let sh = ui.FakeShell {}
     let txt = DashText.new()
     let m = wft_model()
     m.wifi_saved = ["Home-5G", "Lifan-Garage", "Cafe-Open"]
-    m.wifi_saved_open = true
+    wft_step(mut sc, m, mut sh, txt)
+    let saved_row = wft_wifi_root().child("content").child("wifi_grp").child("card").child("saved").child("row")
+    wft_dispatch(mut sc, mut m, ui.Input.Activate { id: saved_row })
+    assert m.connections_sub == ConnectionsSubView.WifiSaved
     wft_step(mut sc, m, mut sh, txt)
 
-    let saved_grp = wft_wifi_root().child("saved_grp")
-    let card = saved_grp.child("card")
-    assert sc.rect_of(card.child("saved_0").child("row").child("end").child("connect_btn")) is .Some
-    assert sc.rect_of(card.child("saved_0").child("row").child("end").child("forget_btn")) is .Some
-    assert sc.rect_of(card.child("saved_1").child("row").child("end").child("connect_btn")) is .Some
-    assert sc.rect_of(card.child("saved_2").child("row").child("end").child("forget_btn")) is .Some
+    let saved_card = wft_wifi_root().child("content").child("saved_grp").child("card")
+    assert sc.rect_of(saved_card.child("saved_0").child("row")) is .Some
+    assert sc.rect_of(saved_card.child("saved_1").child("row")) is .Some
+    assert sc.rect_of(saved_card.child("saved_2").child("row")) is .Some
+    assert sc.rect_of(saved_card.child("add_hidden").child("row")) is .Some
 
-    let connect0 = card.child("saved_0").child("row").child("end").child("connect_btn")
+    wft_dispatch(mut sc, mut m, ui.Input.Activate { id: saved_card.child("saved_0").child("row") })
+    assert m.connections_sub == ConnectionsSubView.WifiSavedDetail { idx: 0 }
+    wft_step(mut sc, m, mut sh, txt)
+    let detail_card = wft_wifi_root().child("content").child("saved_detail_grp").child("card")
+    let connect0 = detail_card.child("connect").child("row").child("end").child("connect_btn")
+    assert sc.rect_of(connect0) is .Some
     wft_dispatch(mut sc, mut m, ui.Input.Activate { id: connect0 })
     assert m.pending_commands.len() == 1u64
     assert m.pending_commands[0u64].cmd_id == CMD_WIFI_CONNECT_SAVED
     assert m.pending_commands[0u64].payload == "Home-5G"
 
-    let forget1 = card.child("saved_1").child("row").child("end").child("forget_btn")
-    wft_dispatch(mut sc, mut m, ui.Input.Activate { id: forget1 })
-    assert m.pending_commands.len() == 2u64
-    assert m.pending_commands[1u64].cmd_id == CMD_WIFI_FORGET_SAVED
-    assert CMD_WIFI_FORGET_SAVED == 5103
-    assert m.pending_commands[1u64].payload == "Lifan-Garage"
-    assert m.wifi_saved.len() == 2u64
-    assert m.wifi_saved[0u64] == "Home-5G"
-    assert m.wifi_saved[1u64] == "Cafe-Open"
-    assert m.status_toast == "Forgot Lifan-Garage"
-
-    // Saved networks row toggles the in-Blood panel.
     let m2 = wft_model()
-    m2.wifi_saved_open = false
+    m2.wifi_saved = ["Home-5G", "Lifan-Garage", "Cafe-Open"]
+    m2.connections_sub = ConnectionsSubView.WifiSavedDetail { idx: 1 }
     wft_step(mut sc, m2, mut sh, txt)
-    assert sc.rect_of(wft_wifi_root().child("saved_grp")) is .None
-    let saved_row = wft_wifi_root().child("wifi_grp").child("card").child("saved").child("row")
-    wft_dispatch(mut sc, mut m2, ui.Input.Activate { id: saved_row })
-    assert m2.wifi_saved_open
+    let forget1 = detail_card.child("forget").child("row").child("end").child("forget_btn")
+    assert sc.rect_of(forget1) is .Some
+    wft_dispatch(mut sc, mut m2, ui.Input.Activate { id: forget1 })
+    assert m2.pending_commands.len() == 1u64
+    assert m2.pending_commands[0u64].cmd_id == CMD_WIFI_FORGET_SAVED
+    assert CMD_WIFI_FORGET_SAVED == 5103
+    assert m2.pending_commands[0u64].payload == "Lifan-Garage"
+    assert m2.wifi_saved.len() == 2u64
+    assert m2.wifi_saved[0u64] == "Home-5G"
+    assert m2.wifi_saved[1u64] == "Cafe-Open"
+    assert m2.status_toast == "Forgot Lifan-Garage"
+    assert m2.connections_sub == ConnectionsSubView.WifiSaved
 }
 
-test "wifi connected details card renders IP/GW/DNS summary and quick actions" {
+test "wifi connected row drills into details and technical sheet with parsed fields and actions" {
     let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
     defer sc.close()
     let sh = ui.FakeShell {}
     let txt = DashText.new()
     let m = wft_model()
-    m.wifi_saved = ["Cafe-Open", "Home-5G"]
     wft_step(mut sc, m, mut sh, txt)
 
-    let connected = wft_wifi_root().child("connected_grp").child("card")
-    assert sc.rect_of(connected.child("row").child("info").child("ssid")) is .Some
-    assert sc.rect_of(connected.child("detail_row").child("detail")) is .Some
-    let disc_btn = connected.child("row").child("actions").child("disconnect_btn")
-    let forget_btn = connected.child("row").child("actions").child("forget_btn")
-    assert sc.rect_of(disc_btn) is .Some
-    assert sc.rect_of(forget_btn) is .Some
+    let content = wft_wifi_root().child("content")
+    let connected_row = content.child("wifi_grp").child("card").child("connected").child("row")
+    assert sc.rect_of(connected_row) is .Some
+    wft_dispatch(mut sc, mut m, ui.Input.Activate { id: connected_row })
+    assert m.connections_sub == ConnectionsSubView.WifiDetails
+    wft_step(mut sc, m, mut sh, txt)
 
-    // Detail line sits on its own full-width row beneath the SSID/actions row.
-    let detail_r = match sc.rect_of(connected.child("detail_row").child("detail")) {
-        .Some(r) => r
-        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    }
-    let disc_r = match sc.rect_of(disc_btn) {
-        .Some(r) => r
-        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    }
-    let row_r = match sc.rect_of(connected.child("row")) {
-        .Some(r) => r
-        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    }
-    assert detail_r.y >= row_r.y + row_r.h - 0.5
-    assert detail_r.x + detail_r.w <= 1024.0
-    assert detail_r.w > disc_r.w * 2.0
-
+    let detail_card = content.child("detail_grp").child("card")
+    assert sc.rect_of(detail_card.child("signal").child("row").child("end").child("val")) is .Some
+    assert sc.rect_of(detail_card.child("security").child("row").child("end").child("val")) is .Some
+    let disc_btn = detail_card.child("connection").child("row").child("end").child("disconnect_btn")
     wft_dispatch(mut sc, mut m, ui.Input.Activate { id: disc_btn })
     assert m.pending_commands.len() == 1u64
     assert m.pending_commands[0u64].cmd_id == CMD_WIFI_DISCONNECT
     assert CMD_WIFI_DISCONNECT == 5105
     assert !m.wifi_connected
 
+    let tech_row = detail_card.child("technical").child("row")
+    wft_dispatch(mut sc, mut m, ui.Input.Activate { id: tech_row })
+    assert m.connections_sub == ConnectionsSubView.WifiTechnical
+    wft_step(mut sc, m, mut sh, txt)
+    let tech_card = content.child("technical_grp").child("card")
+    assert sc.rect_of(tech_card.child("ip").child("row").child("end").child("val")) is .Some
+    assert sc.rect_of(tech_card.child("gateway").child("row").child("end").child("val")) is .Some
+    assert sc.rect_of(tech_card.child("dns").child("row").child("end").child("val")) is .Some
+    assert sc.rect_of(tech_card.child("link_speed").child("row").child("end").child("val")) is .Some
+    assert sc.rect_of(tech_card.child("rssi").child("row").child("end").child("val")) is .Some
+
     let m2 = wft_model()
     m2.wifi_saved = ["Cafe-Open", "Home-5G"]
+    m2.connections_sub = ConnectionsSubView.WifiDetails
     wft_step(mut sc, m2, mut sh, txt)
-    let forget2 = wft_wifi_root().child("connected_grp").child("card").child("row").child("actions").child("forget_btn")
+    let forget2 = detail_card.child("remove").child("row").child("end").child("forget_btn")
     wft_dispatch(mut sc, mut m2, ui.Input.Activate { id: forget2 })
     assert m2.pending_commands.len() == 1u64
     assert m2.pending_commands[0u64].cmd_id == CMD_WIFI_FORGET_SAVED
@@ -283,14 +285,10 @@ test "wifi connected details card renders IP/GW/DNS summary and quick actions" {
     assert !m2.wifi_connected
     assert m2.wifi_ssid == ""
     assert m2.wifi_details == ""
-
-    // Disconnected state hides the connected detail card.
-    m2.wifi_connected = false
-    wft_step(mut sc, m2, mut sh, txt)
-    assert sc.rect_of(wft_wifi_root().child("connected_grp")) is .None
+    assert m2.connections_sub == ConnectionsSubView.Wifi
 }
 
-test "wifi rows show WPA/Open security badges and signal bars plus XR829 hint" {
+test "wifi overview rows stay clean without security badges or signal bars plus XR829 hint" {
     assert wifi_security_badge(true) == "WPA"
     assert wifi_security_badge(false) == "Open"
 
@@ -303,25 +301,26 @@ test "wifi rows show WPA/Open security badges and signal bars plus XR829 hint" {
     m.carplay_state = 2
     wft_step(mut sc, m, mut sh, txt)
 
-    let net0_end = wft_wifi_root().child("networks_grp").child("card").child("net_0").child("row").child("end")
-    let net1_end = wft_wifi_root().child("networks_grp").child("card").child("net_1").child("row").child("end")
-    assert sc.rect_of(net0_end.child("badge").child("lbl")) is .Some
-    assert sc.rect_of(net0_end.child("bars").child("b_0")) is .Some
-    assert sc.rect_of(net0_end.child("bars").child("b_3")) is .Some
-    assert sc.rect_of(net1_end.child("badge").child("lbl")) is .Some
-    assert sc.rect_of(net1_end.child("bars").child("b_0")) is .Some
+    let content = wft_wifi_root().child("content")
+    let net_card = content.child("networks_grp").child("card")
+    assert sc.rect_of(net_card.child("net_0")) is .None
+    assert sc.rect_of(net_card.child("net_1").child("row")) is .Some
+    assert sc.rect_of(net_card.child("net_1").child("row").child("end").child("badge")) is .None
+    assert sc.rect_of(net_card.child("net_1").child("row").child("end").child("bars")) is .None
+    assert sc.rect_of(net_card.child("net_2").child("row")) is .Some
+    assert sc.rect_of(net_card.child("find_networks").child("row").child("end").child("scan_btn")) is .Some
 
-    let note = wft_wifi_root().child("radio_note_wrap").child("radio_note")
+    let note = content.child("radio_note_wrap").child("radio_note")
     assert sc.rect_of(note) is .Some
 
     m.carplay_state = 1
     wft_step(mut sc, m, mut sh, txt)
-    assert sc.rect_of(wft_wifi_root().child("radio_note_wrap")) is .None
+    assert sc.rect_of(content.child("radio_note_wrap")) is .None
 
     m.carplay_state = 2
     m.carplay_wireless = false
     wft_step(mut sc, m, mut sh, txt)
-    assert sc.rect_of(wft_wifi_root().child("radio_note_wrap")) is .None
+    assert sc.rect_of(content.child("radio_note_wrap")) is .None
 }
 
 test "dash_set_wifi_extra clamps metadata and preview defaults include realistic mocks" {

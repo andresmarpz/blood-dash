@@ -348,6 +348,81 @@ pub fn format_parked_summary(
     "Saved at ${lat_txt}°, ${lon_txt}° · ${time}"
 }
 
+priv fn parked_relative_label(
+    parked_lat_e5: i32,
+    parked_lon_e5: i32,
+    cur_lat_e5: i32,
+    cur_lon_e5: i32,
+    imperial: bool,
+) -> str {
+    let cur_has = cur_lat_e5 != 0 || cur_lon_e5 != 0
+    if !cur_has {
+        return ""
+    }
+    let plat = parked_lat_e5.to_f32() / 100000.0
+    let plon = parked_lon_e5.to_f32() / 100000.0
+    let clat = cur_lat_e5.to_f32() / 100000.0
+    let clon = cur_lon_e5.to_f32() / 100000.0
+    let d_m = haversine_distance_m(clat, clon, plat, plon)
+    if d_m < 1.0 {
+        return ""
+    }
+    let brg = bearing_deg(clat, clon, plat, plon)
+    let dir = bearing_cardinal(brg)
+    let dist_txt = if imperial {
+        if d_m < 1609.344 {
+            let feet = std.f32.round(d_m * 3.28084).to_i32()
+            "${feet} ft"
+        } else {
+            "${format_distance_value(d_m / 1000.0, true)} mi"
+        }
+    } else if d_m < 1000.0 {
+        let m = std.f32.round(d_m).to_i32()
+        "${m} m"
+    } else {
+        "${format_distance_value(d_m / 1000.0, false)} km"
+    }
+    "${dist_txt} ${dir}"
+}
+
+/// Compact parked value for Settings overview rows: "42 m NE", "Saved", or "Not saved".
+pub fn format_parked_value(
+    has_parked: bool,
+    parked_lat_e5: i32,
+    parked_lon_e5: i32,
+    cur_lat_e5: i32,
+    cur_lon_e5: i32,
+    imperial: bool,
+) -> str {
+    if !has_parked {
+        return "Not saved"
+    }
+    let rel = parked_relative_label(parked_lat_e5, parked_lon_e5, cur_lat_e5, cur_lon_e5, imperial)
+    if rel.len() > 0u64 { rel } else { "Saved" }
+}
+
+/// Detail parked value for Trips rows: "42 m NE · 14:51", "Saved · 14:51", or "Not saved".
+pub fn format_parked_detail(
+    has_parked: bool,
+    parked_lat_e5: i32,
+    parked_lon_e5: i32,
+    time_label: str,
+    cur_lat_e5: i32,
+    cur_lon_e5: i32,
+    imperial: bool,
+) -> str {
+    if !has_parked {
+        return "Not saved"
+    }
+    let rel = parked_relative_label(parked_lat_e5, parked_lon_e5, cur_lat_e5, cur_lon_e5, imperial)
+    let time = if time_label.len() > 0u64 { time_label.clone() } else { "--:--" }
+    if rel.len() > 0u64 {
+        "${rel} · ${time}"
+    } else {
+        "Saved · ${time}"
+    }
+}
+
 pub fn parked_summary(
     has_parked: bool,
     parked_lat_e5: i32,

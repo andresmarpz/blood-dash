@@ -248,7 +248,8 @@ test "files select mode highlights selected rows and drives Copy modal" {
 
     let row1_st = fnode_style(w, list.index(1u64))
     assert row1_st.bg == .Some(ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0))
-    assert row1_st.border == .Some(graphite.c_active())
+    assert row1_st.border_w == 0.0
+    assert row1_st.border == .None
     assert w.slab.v.decl.find(list.index(1u64).child("chk")) is .Some(_)
 
     // Open Copy destination modal, pick Downloads, and confirm.

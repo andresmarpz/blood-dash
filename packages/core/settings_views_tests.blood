@@ -18,9 +18,27 @@ priv enum SVTestMsg {
     OpenWifi
     ToggleAutoReconnect
     EditBtName
+    EditBtPin
     CancelPairing
     ChooseWifi
     OpenSavedNetworks
+    OpenBtSettings
+    OpenWifiDetails
+    OpenWifiTechnical
+    OpenWifiSaved
+    OpenSavedWifi { idx: i32 }
+    ConnectSaved { idx: i32 }
+    ForgetSaved { idx: i32 }
+    ToggleBtPower
+    ToggleBtAutoAnswer
+    ScanBt
+    PairBt { idx: i32 }
+    ToggleWifi
+    ScanWifi
+    ConnectWifi { idx: i32 }
+    DisconnectWifi
+    ForgetWifi
+    AddHidden
     OpenPresets
     ToggleLoudness
     EqBand { band: i32, db: i32 }
@@ -47,6 +65,41 @@ priv enum SVTestMsg {
     SetNightTint { mode: i32 }
     ToggleNightTintAuto
     OpenNightPanel
+    OpenSpeedAlert
+    SpeedAlert { idx: i32 }
+    ToggleMotionLock
+    OpenTrips
+    OpenParked
+    OpenTripHistory
+    OpenTripDetail { idx: i32 }
+    DeleteTrip { idx: i32 }
+    ArchiveTrip
+    ClearTrips
+    MarkParked
+    ClearParked
+    CameraPeek
+    OpenKeyMap
+    CycleKey { idx: i32 }
+    ResetKeymap
+    OpenObd
+    OpenObdLive
+    OpenObdDtcs
+    ObdConnect
+    ObdDisconnect
+    ObdReadDtcs
+    ObdClearDtcs
+    AudioSource { idx: i32 }
+    ScvLevel { level: i32 }
+    ToggleBtAutoResume
+    OpenAudioSource
+    OpenScvPicker
+    ToggleReturnPill
+    OpenDockShortcuts
+    OpenShadeShortcuts
+    CycleDock { idx: i32 }
+    CycleShade { idx: i32 }
+    ResetShortcuts
+    OpenManualDateTime
 }
 
 priv struct SVTestState {
@@ -54,6 +107,10 @@ priv struct SVTestState {
     hits: i32 = 0
     conn_sub: ConnectionsSubView = ConnectionsSubView.Overview
     sound_tab: graphite.SoundTab = graphite.SoundTab.Eq
+    drv_sub: DrivingSub = DrivingSub.Overview
+    disp_sub: DisplaySub = DisplaySub.Overview
+    sound_sub: SoundSub = SoundSub.Main
+    auto_night_mode: i32 = 1
     empty_phones: bool = false
 }
 
@@ -104,19 +161,91 @@ priv fn sv_drag_id(
 
 // ---------- Scene Builders (708 × 486 Settings Pane) ----------
 
-priv fn draw_test_driving(_s: SVTestState, mut v: ui.View<SVTestMsg>) {
+priv fn draw_test_driving(s: SVTestState, mut v: ui.View<SVTestMsg>) {
+    let trip_detail: [Option<SVTestMsg>; 15] = [
+        .Some(SVTestMsg.OpenTripDetail { idx: 0 }),
+        .Some(SVTestMsg.OpenTripDetail { idx: 1 }),
+        .Some(SVTestMsg.OpenTripDetail { idx: 2 }),
+        .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None,
+    ]
+    let trip_delete: [Option<SVTestMsg>; 15] = [
+        .Some(SVTestMsg.DeleteTrip { idx: 0 }),
+        .Some(SVTestMsg.DeleteTrip { idx: 1 }),
+        .Some(SVTestMsg.DeleteTrip { idx: 2 }),
+        .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None,
+    ]
     let props = DrivingSettingsProps {
+        sub_view: s.drv_sub
         auto_launch_carplay: true
         allow_video_driving: false
         reverse_audio: 1
         switch_camera_reverse: true
         mirror_camera: false
+        parked_summary: "Parked 42 m NE · 14:15"
+        parked_value: "42 m NE"
+        parked_detail: "42 m NE · 14:15"
+        speed_alert_kmh: 80
+        unit_imperial: false
+        motion_lock_enabled: true
+        keymap_slots: [9, 8, 7, 3, 6, 2, 1, 9, 9]
+        keymap_detected: "Mode · Short"
+        obd_connected: true
+        obd_state_label: "Connected"
+        obd_battery_text: "12.6 V"
+        obd_coolant_text: "90°C"
+        obd_rpm_text: "1850 rpm"
+        obd_ecu_speed_text: "0 km/h"
+        obd_dtcs: ["P0171", "P0420"]
+        trip_km: 18.4
+        trip_min: 32
+        avg_kmh: 34
+        trip_max_kmh: 52
+        trips: demo_trips()
     }
     let cb = DrivingSettingsCallbacks<SVTestMsg> {
         on_toggle_auto_carplay: SVTestMsg.ToggleAutoCarPlay
         on_toggle_video_driving: SVTestMsg.ToggleVideoDriving
         on_toggle_camera_reverse: SVTestMsg.ToggleCamReverse
         on_toggle_mirror_camera: SVTestMsg.ToggleMirrorCam
+        on_open_trips: .Some(SVTestMsg.OpenTrips)
+        on_speed_alert: [
+            .Some(SVTestMsg.SpeedAlert { idx: 0 }),
+            .Some(SVTestMsg.SpeedAlert { idx: 1 }),
+            .Some(SVTestMsg.SpeedAlert { idx: 2 }),
+            .Some(SVTestMsg.SpeedAlert { idx: 3 }),
+            .Some(SVTestMsg.SpeedAlert { idx: 4 }),
+        ]
+        on_toggle_motion_lock: .Some(SVTestMsg.ToggleMotionLock)
+        on_camera_peek: .Some(SVTestMsg.CameraPeek)
+        on_cycle_key_binding: [
+            .Some(SVTestMsg.CycleKey { idx: 0 }),
+            .Some(SVTestMsg.CycleKey { idx: 1 }),
+            .Some(SVTestMsg.CycleKey { idx: 2 }),
+            .Some(SVTestMsg.CycleKey { idx: 3 }),
+            .Some(SVTestMsg.CycleKey { idx: 4 }),
+            .Some(SVTestMsg.CycleKey { idx: 5 }),
+            .Some(SVTestMsg.CycleKey { idx: 6 }),
+            .Some(SVTestMsg.CycleKey { idx: 7 }),
+            .Some(SVTestMsg.CycleKey { idx: 8 }),
+        ]
+        on_reset_keymap: .Some(SVTestMsg.ResetKeymap)
+        on_obd_connect: .Some(SVTestMsg.ObdConnect)
+        on_obd_disconnect: .Some(SVTestMsg.ObdDisconnect)
+        on_obd_read_dtcs: .Some(SVTestMsg.ObdReadDtcs)
+        on_obd_clear_dtcs: .Some(SVTestMsg.ObdClearDtcs)
+        on_open_speed_alert: .Some(SVTestMsg.OpenSpeedAlert)
+        on_open_parked: .Some(SVTestMsg.OpenParked)
+        on_open_keymap: .Some(SVTestMsg.OpenKeyMap)
+        on_open_obd: .Some(SVTestMsg.OpenObd)
+        on_open_obd_live: .Some(SVTestMsg.OpenObdLive)
+        on_open_obd_dtcs: .Some(SVTestMsg.OpenObdDtcs)
+        on_open_trip_history: .Some(SVTestMsg.OpenTripHistory)
+        on_archive_trip: .Some(SVTestMsg.ArchiveTrip)
+        on_clear_trips: .Some(SVTestMsg.ClearTrips)
+        on_mark_parked: .Some(SVTestMsg.MarkParked)
+        on_clear_parked: .Some(SVTestMsg.ClearParked)
+        on_open_trip_detail: trip_detail
+        on_delete_trip: trip_delete
     }
     draw_driving_settings(mut v, "drv", props, cb, |idx| SVTestMsg.ReverseAudio { idx })
 }
@@ -126,18 +255,36 @@ priv fn draw_test_connections(s: SVTestState, mut v: ui.View<SVTestMsg>) {
         []
     } else {
         [
-            PairedPhone { name: "Andrés’ iPhone", connected: true, preferred: true },
-            PairedPhone { name: "Sofía’s iPhone", connected: false, preferred: false },
+            PairedPhone { name: "Andrés’ iPhone", mac: "A4C361112233", connected: true, preferred: true },
+            PairedPhone { name: "Sofía’s iPhone", mac: "001122334455", connected: false, preferred: false },
         ]
     }
+    let wifi_nets: Vec<WifiNetwork> = [
+        WifiNetwork { ssid: "Lifan-Hotspot", connected: true, saved: true, secured: false, signal: 4, dbm: -52 },
+        WifiNetwork { ssid: "Home-5G", connected: false, saved: true, secured: true, signal: 3, dbm: -61 },
+        WifiNetwork { ssid: "Cafe-Open", connected: false, saved: false, secured: false, signal: 2, dbm: -74 },
+    ]
+    let saved: Vec<str> = ["Lifan-Hotspot", "Home-5G"]
+    let discovered: Vec<BtDiscoveredDevice> = [
+        BtDiscoveredDevice { name: "Pixel 8", mac: "3C5A37001122" },
+        BtDiscoveredDevice { name: "", mac: "A4C361998877" },
+    ]
     let props = ConnectionsSettingsProps {
         sub_view: s.conn_sub
         phones: move phones
         wifi_connected: true
+        wifi_signal: 4
         wifi_network: "Lifan-Hotspot"
+        wifi_networks: move wifi_nets
+        wifi_details: "192.168.1.42 · GW 192.168.1.1 · DNS 8.8.8.8 · 433 Mbps · -52 dBm"
+        wifi_saved: move saved
+        wifi_current_secured: false
         auto_reconnect: true
+        bt_enabled: true
+        bt_auto_answer: false
         bt_name: "Lifan 320"
         bt_pin: "1234"
+        bt_discovered: move discovered
     }
     let cb = ConnectionsSettingsCallbacks<SVTestMsg> {
         on_open_pairing: SVTestMsg.OpenPairing
@@ -147,6 +294,43 @@ priv fn draw_test_connections(s: SVTestState, mut v: ui.View<SVTestMsg>) {
         on_cancel_pairing: SVTestMsg.CancelPairing
         on_choose_wifi: SVTestMsg.ChooseWifi
         on_open_saved_networks: SVTestMsg.OpenSavedNetworks
+        on_open_bt_settings: .Some(SVTestMsg.OpenBtSettings)
+        on_open_wifi_details: .Some(SVTestMsg.OpenWifiDetails)
+        on_open_wifi_technical: .Some(SVTestMsg.OpenWifiTechnical)
+        on_open_wifi_saved: .Some(SVTestMsg.OpenWifiSaved)
+        on_toggle_wifi: .Some(SVTestMsg.ToggleWifi)
+        on_scan_wifi: .Some(SVTestMsg.ScanWifi)
+        on_connect_wifi: [
+            .Some(SVTestMsg.ConnectWifi { idx: 0 }),
+            .Some(SVTestMsg.ConnectWifi { idx: 1 }),
+            .Some(SVTestMsg.ConnectWifi { idx: 2 }),
+            .Some(SVTestMsg.ConnectWifi { idx: 3 }),
+        ]
+        on_disconnect_wifi: .Some(SVTestMsg.DisconnectWifi)
+        on_forget_wifi: .Some(SVTestMsg.ForgetWifi)
+        on_add_hidden_wifi: .Some(SVTestMsg.AddHidden)
+        on_toggle_bt_power: .Some(SVTestMsg.ToggleBtPower)
+        on_toggle_bt_auto_answer: .Some(SVTestMsg.ToggleBtAutoAnswer)
+        on_edit_bt_pin: .Some(SVTestMsg.EditBtPin)
+        on_scan_bt: .Some(SVTestMsg.ScanBt)
+        on_pair_bt: [
+            .Some(SVTestMsg.PairBt { idx: 0 }),
+            .Some(SVTestMsg.PairBt { idx: 1 }),
+            .Some(SVTestMsg.PairBt { idx: 2 }),
+            .Some(SVTestMsg.PairBt { idx: 3 }),
+            .Some(SVTestMsg.PairBt { idx: 4 }),
+            .Some(SVTestMsg.PairBt { idx: 5 }),
+            .Some(SVTestMsg.PairBt { idx: 6 }),
+            .Some(SVTestMsg.PairBt { idx: 7 }),
+            .Some(SVTestMsg.PairBt { idx: 8 }),
+            .Some(SVTestMsg.PairBt { idx: 9 }),
+            .Some(SVTestMsg.PairBt { idx: 10 }),
+            .Some(SVTestMsg.PairBt { idx: 11 }),
+            .Some(SVTestMsg.PairBt { idx: 12 }),
+            .Some(SVTestMsg.PairBt { idx: 13 }),
+            .Some(SVTestMsg.PairBt { idx: 14 }),
+            .Some(SVTestMsg.PairBt { idx: 15 }),
+        ]
     }
     draw_connections_settings(
         mut v,
@@ -158,16 +342,19 @@ priv fn draw_test_connections(s: SVTestState, mut v: ui.View<SVTestMsg>) {
         |idx| SVTestMsg.DisconnectPhone { idx },
         |idx| SVTestMsg.TogglePreferred { idx },
         |idx| SVTestMsg.ForgetPhone { idx },
-        |idx| SVTestMsg.ChooseWifi,
-        |idx| SVTestMsg.ChooseWifi,
+        |idx| SVTestMsg.ConnectSaved { idx },
+        |idx| SVTestMsg.ForgetSaved { idx },
+        |idx| SVTestMsg.OpenSavedWifi { idx },
     )
 }
 
 priv fn draw_test_sound(s: SVTestState, mut v: ui.View<SVTestMsg>) {
     let props = SoundSettingsProps {
+        sub_view: s.sound_sub
         tab: s.sound_tab
         preset_name: "Rock"
         loudness: true
+        bt_auto_resume: true
         eq_bass: 4
         eq_mid: -3
         eq_treble: 4
@@ -178,12 +365,30 @@ priv fn draw_test_sound(s: SVTestState, mut v: ui.View<SVTestMsg>) {
         reverse_audio: 1
         balance: -2
         fader: 3
+        scv_level: 2
+        audio_source: 0
     }
     let cb = SoundSettingsCallbacks<SVTestMsg> {
         on_open_presets: SVTestMsg.OpenPresets
         on_toggle_loudness: SVTestMsg.ToggleLoudness
         on_reset_eq: SVTestMsg.ResetEq
         on_center_stage: SVTestMsg.CenterStage
+        on_scv_level: [
+            .Some(SVTestMsg.ScvLevel { level: 0 }),
+            .Some(SVTestMsg.ScvLevel { level: 1 }),
+            .Some(SVTestMsg.ScvLevel { level: 2 }),
+            .Some(SVTestMsg.ScvLevel { level: 3 }),
+        ]
+        on_audio_source: [
+            .Some(SVTestMsg.AudioSource { idx: 0 }),
+            .Some(SVTestMsg.AudioSource { idx: 1 }),
+            .Some(SVTestMsg.AudioSource { idx: 2 }),
+            .Some(SVTestMsg.AudioSource { idx: 3 }),
+            .Some(SVTestMsg.AudioSource { idx: 4 }),
+        ]
+        on_toggle_bt_auto_resume: .Some(SVTestMsg.ToggleBtAutoResume)
+        on_open_audio_source: .Some(SVTestMsg.OpenAudioSource)
+        on_open_scv_picker: .Some(SVTestMsg.OpenScvPicker)
     }
     draw_sound_settings(
         mut v,
@@ -200,21 +405,23 @@ priv fn draw_test_sound(s: SVTestState, mut v: ui.View<SVTestMsg>) {
     )
 }
 
-priv fn draw_test_display(_s: SVTestState, mut v: ui.View<SVTestMsg>) {
+priv fn draw_test_display(s: SVTestState, mut v: ui.View<SVTestMsg>) {
     let props = DisplaySettingsProps {
+        sub_view: s.disp_sub
         day_brightness: 85
         night_brightness: 35
         dim_with_headlights: true
         preset: 0
         contrast: 52
         saturation: 58
-        auto_night_mode: 1
+        auto_night_mode: s.auto_night_mode
         night_tint_mode: 1
         night_tint_auto: true
         solar_subtitle: "Sunrise 06:18 · Sunset 19:42"
     }
     let cb = DisplaySettingsCallbacks<SVTestMsg> {
         on_toggle_dim_headlights: SVTestMsg.ToggleDimHeadlights
+        on_toggle_return_pill: .Some(SVTestMsg.ToggleReturnPill)
         on_auto_night: [
             .Some(SVTestMsg.SetAutoNight { mode: 0 }),
             .Some(SVTestMsg.SetAutoNight { mode: 1 }),
@@ -227,6 +434,22 @@ priv fn draw_test_display(_s: SVTestState, mut v: ui.View<SVTestMsg>) {
         ]
         on_toggle_night_tint_auto: [.Some(SVTestMsg.ToggleNightTintAuto)]
         on_open_night_panel: [.Some(SVTestMsg.OpenNightPanel)]
+        on_cycle_dock_slot: [
+            .Some(SVTestMsg.CycleDock { idx: 0 }),
+            .Some(SVTestMsg.CycleDock { idx: 1 }),
+            .Some(SVTestMsg.CycleDock { idx: 2 }),
+            .Some(SVTestMsg.CycleDock { idx: 3 }),
+            .Some(SVTestMsg.CycleDock { idx: 4 }),
+        ]
+        on_cycle_shade_slot: [
+            .Some(SVTestMsg.CycleShade { idx: 0 }),
+            .Some(SVTestMsg.CycleShade { idx: 1 }),
+            .Some(SVTestMsg.CycleShade { idx: 2 }),
+            .Some(SVTestMsg.CycleShade { idx: 3 }),
+        ]
+        on_reset_shortcuts: .Some(SVTestMsg.ResetShortcuts)
+        on_open_dock_shortcuts: .Some(SVTestMsg.OpenDockShortcuts)
+        on_open_shade_shortcuts: .Some(SVTestMsg.OpenShadeShortcuts)
     }
     draw_display_settings(
         mut v,
@@ -263,36 +486,65 @@ priv fn draw_test_about(_s: SVTestState, mut v: ui.View<SVTestMsg>) {
 
 // ---------- Tests ----------
 
-test "driving settings renders both groups and dispatches toggles and choice" {
+test "driving overview renders clean groups and dispatches navigation and toggles" {
     let s = SVTestState {}
-    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 486.0)
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 1200.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_driving)
 
     let root = ui.key("drv")
-    let cp_card = root.child("carplay_video").child("card")
-    let rev_card = root.child("reverse_camera").child("card")
-    assert scene.rect_of(root.child("carplay_video").child("hdr")) is .Some
-    assert scene.rect_of(root.child("reverse_camera").child("hdr")) is .Some
+    let alerts_card = root.child("driver_alerts").child("card")
+    let trips_card = root.child("trips_grp").child("card")
+    let controls_card = root.child("vehicle_controls").child("card")
+    let diag_card = root.child("vehicle_diagnostics").child("card")
+    let carplay_card = root.child("carplay_camera").child("card")
+    assert scene.rect_of(root.child("driver_alerts").child("hdr")) is .Some
+    assert scene.rect_of(root.child("trips_grp").child("hdr")) is .Some
+    assert scene.rect_of(root.child("vehicle_controls").child("hdr")) is .Some
+    assert scene.rect_of(root.child("vehicle_diagnostics").child("hdr")) is .Some
+    assert scene.rect_of(root.child("carplay_camera").child("hdr")) is .Some
+    // Legacy groups removed from the overview.
+    assert scene.rect_of(root.child("reverse_camera")) is .None
+    assert scene.rect_of(root.child("camera_grp")) is .None
+    assert scene.rect_of(root.child("keymap_grp")) is .None
+    assert scene.rect_of(root.child("obd_grp")) is .None
 
-    let auto_sw = cp_card.child("auto_carplay").child("row").child("end").child("sw")
-    sv_click_id(mut scene, mut s, auto_sw, draw_test_driving)
+    let card_r = scene.rect_of(alerts_card)
+    assert card_r is .Some(rc) && rc.w == 700.0
+    let speed_row_id = alerts_card.child("speed_alert").child("row")
+    assert scene.rect_of(speed_row_id) is .Some(r) && r.w == 676.0 && r.h == 68.0
+    let motion_row = alerts_card.child("motion_lock").child("row")
+    assert scene.rect_of(motion_row) is .Some(r) && r.h == 74.0
+
+    sv_click_id(mut scene, mut s, speed_row_id, draw_test_driving)
+    assert s.last == SVTestMsg.OpenSpeedAlert
+    sv_click_id(mut scene, mut s, motion_row.child("end").child("sw"), draw_test_driving)
+    assert s.last == SVTestMsg.ToggleMotionLock
+
+    let th_row = trips_card.child("trip_history").child("row")
+    let pl_row = trips_card.child("parked_location").child("row")
+    assert scene.rect_of(th_row) is .Some(r) && r.h == 68.0
+    assert scene.rect_of(pl_row) is .Some(r) && r.h == 68.0
+    sv_click_id(mut scene, mut s, th_row, draw_test_driving)
+    assert s.last == SVTestMsg.OpenTrips
+    sv_click_id(mut scene, mut s, pl_row, draw_test_driving)
+    assert s.last == SVTestMsg.OpenParked
+
+    sv_click_id(mut scene, mut s, controls_card.child("rear_camera").child("row").child("end").child("peek_btn"), draw_test_driving)
+    assert s.last == SVTestMsg.CameraPeek
+    sv_click_id(mut scene, mut s, controls_card.child("keymap").child("row"), draw_test_driving)
+    assert s.last == SVTestMsg.OpenKeyMap
+
+    sv_click_id(mut scene, mut s, diag_card.child("obd_adapter").child("row"), draw_test_driving)
+    assert s.last == SVTestMsg.OpenObd
+
+    sv_click_id(mut scene, mut s, carplay_card.child("auto_carplay").child("row").child("end").child("sw"), draw_test_driving)
     assert s.last == SVTestMsg.ToggleAutoCarPlay
-
-    let vid_sw = cp_card.child("video_driving").child("row").child("end").child("sw")
-    sv_click_id(mut scene, mut s, vid_sw, draw_test_driving)
+    sv_click_id(mut scene, mut s, carplay_card.child("video_driving").child("row").child("end").child("sw"), draw_test_driving)
     assert s.last == SVTestMsg.ToggleVideoDriving
-
-    let keep_item = rev_card.child("rev_audio").child("row").child("end").child("ch").index(2)
-    sv_click_id(mut scene, mut s, keep_item, draw_test_driving)
-    assert s.last == SVTestMsg.ReverseAudio { idx: 2 }
-
-    let cam_sw = rev_card.child("cam_reverse").child("row").child("end").child("sw")
-    sv_click_id(mut scene, mut s, cam_sw, draw_test_driving)
+    sv_click_id(mut scene, mut s, carplay_card.child("cam_reverse").child("row").child("end").child("sw"), draw_test_driving)
     assert s.last == SVTestMsg.ToggleCamReverse
-
-    let mir_sw = rev_card.child("mirror_cam").child("row").child("end").child("sw")
-    sv_click_id(mut scene, mut s, mir_sw, draw_test_driving)
+    sv_click_id(mut scene, mut s, carplay_card.child("mirror_cam").child("row").child("end").child("sw"), draw_test_driving)
     assert s.last == SVTestMsg.ToggleMirrorCam
 }
 
@@ -305,15 +557,26 @@ priv fn sv_activate(
     scene.input_with(mut s, ui.Input.Activate { id }, draw_fn, sv_on)
 }
 
-test "connections overview dispatches phone nav, pair mode, wifi, reconnect, and bt name" {
+test "connections overview renders two calm groups without dev clutter and dispatches actions" {
     let s = SVTestState { conn_sub: ConnectionsSubView.Overview }
-    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 1400.0)
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 1400.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_connections)
 
     let content = ui.key("conn").child("content")
     let bt_card = content.child("bt_grp").child("card")
     let net_card = content.child("net_grp").child("card")
+
+    // Overview has no inline discovery, quick actions, MACs, badges, or mixed trailing buttons.
+    assert scene.rect_of(content.child("nearby_grp")) is .None
+    assert scene.rect_of(content.child("bt_actions_grp")) is .None
+    assert scene.rect_of(bt_card.child("bt_name")) is .None
+    assert scene.rect_of(bt_card.child("bt_pin")) is .None
+    let phone_end = bt_card.child("phone_0").child("row").child("end")
+    assert scene.rect_of(phone_end.child("badge")) is .None
+    assert scene.rect_of(phone_end.child("pref_btn")) is .None
+    assert scene.rect_of(phone_end.child("conn_btn")) is .None
+    assert scene.rect_of(phone_end.child("forget_btn")) is .None
 
     sv_activate(mut scene, mut s, bt_card.child("phone_0").child("row"), draw_test_connections)
     assert s.last == SVTestMsg.OpenPhone { idx: 0 }
@@ -330,16 +593,13 @@ test "connections overview dispatches phone nav, pair mode, wifi, reconnect, and
     sv_activate(mut scene, mut s, net_card.child("auto_reconn").child("row").child("end").child("sw"), draw_test_connections)
     assert s.last == SVTestMsg.ToggleAutoReconnect
 
-    sv_activate(mut scene, mut s, bt_card.child("bt_name").child("row"), draw_test_connections)
-    assert s.last == SVTestMsg.EditBtName
-
-    sv_activate(mut scene, mut s, bt_card.child("bt_pin").child("row"), draw_test_connections)
-    assert s.last == SVTestMsg.EditBtName
+    sv_activate(mut scene, mut s, net_card.child("bt_settings").child("row"), draw_test_connections)
+    assert s.last == SVTestMsg.OpenBtSettings
 }
 
 test "connections phone details handles connected phone, other devices, and empty fallback" {
     let s = SVTestState { conn_sub: ConnectionsSubView.PhoneDetails { idx: 0 } }
-    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 486.0)
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 486.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_connections)
 
@@ -366,135 +626,459 @@ test "connections phone details handles connected phone, other devices, and empt
     assert scene.rect_of(content.child("other_grp")) is .None
 }
 
-test "connections pairing and wifi sub-views render and dispatch actions" {
-    let s = SVTestState { conn_sub: ConnectionsSubView.Pairing }
-    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 486.0)
+test "bluetooth settings sub-view renders toggles, identity rows, and discovery scan" {
+    let s = SVTestState { conn_sub: ConnectionsSubView.BtSettings }
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 600.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_connections)
 
-    let pair_card = ui.key("conn").child("pair_grp").child("card")
-    assert scene.rect_of(pair_card.child("pin").child("row").child("end").child("pin_val")) is .Some
-    assert scene.rect_of(ui.key("conn").child("helper_wrap").child("helper")) is .Some
+    let content = ui.key("conn").child("content")
+    let card = content.child("bt_settings_grp").child("card")
+    let disc_card = content.child("discovery_grp").child("card")
 
-    sv_click_id(mut scene, mut s, pair_card.child("bt_name").child("row").child("end").child("name_end").child("edit_btn"), draw_test_connections)
+    sv_activate(mut scene, mut s, card.child("bt_power").child("row").child("end").child("sw"), draw_test_connections)
+    assert s.last == SVTestMsg.ToggleBtPower
+
+    sv_activate(mut scene, mut s, card.child("bt_auto_answer").child("row").child("end").child("sw"), draw_test_connections)
+    assert s.last == SVTestMsg.ToggleBtAutoAnswer
+
+    sv_activate(mut scene, mut s, card.child("bt_name").child("row"), draw_test_connections)
     assert s.last == SVTestMsg.EditBtName
 
-    sv_click_id(mut scene, mut s, pair_card.child("waiting").child("row").child("end").child("cancel_btn"), draw_test_connections)
-    assert s.last == SVTestMsg.CancelPairing
+    sv_activate(mut scene, mut s, card.child("bt_pin").child("row"), draw_test_connections)
+    assert s.last == SVTestMsg.EditBtPin
 
-    // Switch to Wi-Fi sub-view
-    s.conn_sub = ConnectionsSubView.Wifi
-    scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_connections)
-
-    let wifi_card = ui.key("conn").child("wifi_grp").child("card")
-    sv_click_id(mut scene, mut s, wifi_card.child("current").child("row").child("end").child("choose_btn"), draw_test_connections)
-    assert s.last == SVTestMsg.ChooseWifi
-
-    sv_click_id(mut scene, mut s, wifi_card.child("saved").child("row"), draw_test_connections)
-    assert s.last == SVTestMsg.OpenSavedNetworks
+    sv_activate(mut scene, mut s, disc_card.child("nearby").child("row").child("end").child("scan_btn"), draw_test_connections)
+    assert s.last == SVTestMsg.OpenPairing
 }
 
-test "sound eq tab dispatches presets, loudness, eq drag, and reset" {
+test "pairing discovery sub-view lists devices with safe names and single cancel button" {
+    let s = SVTestState { conn_sub: ConnectionsSubView.Pairing }
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_connections)
+
+    let content = ui.key("conn").child("content")
+    let card = content.child("pair_grp").child("card")
+    assert scene.rect_of(card.child("waiting").child("row")) is .Some
+    assert scene.rect_of(card.child("bt_name")) is .None
+    assert scene.rect_of(card.child("pin")) is .None
+    assert scene.rect_of(card.child("dev_0").child("row").child("end").child("pair_btn")) is .Some
+    assert scene.rect_of(card.child("dev_1").child("row").child("end").child("pair_btn")) is .Some
+
+    sv_activate(mut scene, mut s, card.child("dev_0").child("row").child("end").child("pair_btn"), draw_test_connections)
+    assert s.last == SVTestMsg.PairBt { idx: 0 }
+    sv_activate(mut scene, mut s, card.child("dev_1").child("row").child("end").child("pair_btn"), draw_test_connections)
+    assert s.last == SVTestMsg.PairBt { idx: 1 }
+
+    sv_activate(mut scene, mut s, content.child("pair_footer").child("cancel_btn"), draw_test_connections)
+    assert s.last == SVTestMsg.CancelPairing
+}
+
+test "wifi overview excludes connected ssid and drills into details and saved networks" {
+    let s = SVTestState { conn_sub: ConnectionsSubView.Wifi }
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_connections)
+
+    let content = ui.key("conn").child("content")
+    let wifi_card = content.child("wifi_grp").child("card")
+    let net_card = content.child("networks_grp").child("card")
+
+    sv_activate(mut scene, mut s, wifi_card.child("wireless").child("row").child("end").child("sw"), draw_test_connections)
+    assert s.last == SVTestMsg.ToggleWifi
+
+    sv_activate(mut scene, mut s, wifi_card.child("connected").child("row"), draw_test_connections)
+    assert s.last == SVTestMsg.OpenWifiDetails
+
+    sv_activate(mut scene, mut s, wifi_card.child("saved").child("row"), draw_test_connections)
+    assert s.last == SVTestMsg.OpenWifiSaved
+
+    // Connected SSID is excluded from Available networks; rows stay single-control nav rows.
+    assert scene.rect_of(net_card.child("net_0")) is .None
+    assert scene.rect_of(net_card.child("net_1").child("row")) is .Some
+    assert scene.rect_of(net_card.child("net_2").child("row")) is .Some
+    assert scene.rect_of(net_card.child("net_1").child("row").child("end").child("badge")) is .None
+    assert scene.rect_of(net_card.child("net_1").child("row").child("end").child("bars")) is .None
+
+    sv_activate(mut scene, mut s, net_card.child("net_2").child("row"), draw_test_connections)
+    assert s.last == SVTestMsg.ConnectWifi { idx: 2 }
+
+    sv_activate(mut scene, mut s, net_card.child("find_networks").child("row").child("end").child("scan_btn"), draw_test_connections)
+    assert s.last == SVTestMsg.ScanWifi
+}
+
+test "wifi details and technical sub-views render readable labels and parsed connection data" {
+    let s = SVTestState { conn_sub: ConnectionsSubView.WifiDetails }
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_connections)
+
+    let content = ui.key("conn").child("content")
+    let card = content.child("detail_grp").child("card")
+    assert scene.rect_of(card.child("signal").child("row").child("end").child("val")) is .Some
+    assert scene.rect_of(card.child("security").child("row").child("end").child("val")) is .Some
+
+    sv_activate(mut scene, mut s, card.child("connection").child("row").child("end").child("disconnect_btn"), draw_test_connections)
+    assert s.last == SVTestMsg.DisconnectWifi
+    sv_activate(mut scene, mut s, card.child("technical").child("row"), draw_test_connections)
+    assert s.last == SVTestMsg.OpenWifiTechnical
+    sv_activate(mut scene, mut s, card.child("remove").child("row").child("end").child("forget_btn"), draw_test_connections)
+    assert s.last == SVTestMsg.ForgetWifi
+
+    s.conn_sub = ConnectionsSubView.WifiTechnical
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_connections)
+    let tech_card = content.child("technical_grp").child("card")
+    assert scene.rect_of(tech_card.child("ip").child("row").child("end").child("val")) is .Some
+    assert scene.rect_of(tech_card.child("gateway").child("row").child("end").child("val")) is .Some
+    assert scene.rect_of(tech_card.child("dns").child("row").child("end").child("val")) is .Some
+    assert scene.rect_of(tech_card.child("link_speed").child("row").child("end").child("val")) is .Some
+    assert scene.rect_of(tech_card.child("rssi").child("row").child("end").child("val")) is .Some
+}
+
+test "saved networks sub-view opens saved details and hidden network flow" {
+    let s = SVTestState { conn_sub: ConnectionsSubView.WifiSaved }
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_connections)
+
+    let content = ui.key("conn").child("content")
+    let saved_card = content.child("saved_grp").child("card")
+    sv_activate(mut scene, mut s, saved_card.child("saved_0").child("row"), draw_test_connections)
+    assert s.last == SVTestMsg.OpenSavedWifi { idx: 0 }
+    sv_activate(mut scene, mut s, saved_card.child("saved_1").child("row"), draw_test_connections)
+    assert s.last == SVTestMsg.OpenSavedWifi { idx: 1 }
+    sv_activate(mut scene, mut s, saved_card.child("add_hidden").child("row"), draw_test_connections)
+    assert s.last == SVTestMsg.AddHidden
+
+    s.conn_sub = ConnectionsSubView.WifiSavedDetail { idx: 0 }
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_connections)
+    let detail_card = content.child("saved_detail_grp").child("card")
+    sv_activate(mut scene, mut s, detail_card.child("connect").child("row").child("end").child("connect_btn"), draw_test_connections)
+    assert s.last == SVTestMsg.ConnectSaved { idx: 0 }
+    sv_activate(mut scene, mut s, detail_card.child("forget").child("row").child("end").child("forget_btn"), draw_test_connections)
+    assert s.last == SVTestMsg.ForgetSaved { idx: 0 }
+}
+
+test "sound eq tab dispatches playback, presets, compact plot drag, and reset" {
     let s = SVTestState { sound_tab: graphite.SoundTab.Eq }
-    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 486.0)
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 900.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_sound)
 
     let root = ui.key("snd")
-    sv_click_id(mut scene, mut s, root.child("eq_top").child("preset_grp").child("presets_btn"), draw_test_sound)
+    let playback_card = root.child("playback").child("card")
+    let audio_row = playback_card.child("audio_source").child("row")
+    assert scene.rect_of(audio_row) is .Some(r) && r.h == 68.0
+    sv_click_id(mut scene, mut s, audio_row, draw_test_sound)
+    assert s.last == SVTestMsg.OpenAudioSource
+    sv_click_id(mut scene, mut s, playback_card.child("loudness").child("row").child("end").child("sw"), draw_test_sound)
+    assert s.last == SVTestMsg.ToggleLoudness
+    sv_click_id(mut scene, mut s, playback_card.child("bt_auto_resume").child("row").child("end").child("sw"), draw_test_sound)
+    assert s.last == SVTestMsg.ToggleBtAutoResume
+
+    let eq_section = root.child("equalizer_section")
+    let eq_card = eq_section.child("equalizer").child("card")
+    let preset_row = eq_card.child("preset").child("row")
+    assert scene.rect_of(preset_row) is .Some(r) && r.h == 68.0
+    sv_click_id(mut scene, mut s, preset_row, draw_test_sound)
     assert s.last == SVTestMsg.OpenPresets
 
-    sv_click_id(mut scene, mut s, root.child("eq_top").child("loud_grp").child("loudness"), draw_test_sound)
-    assert s.last == SVTestMsg.ToggleLoudness
-
-    sv_click_id(mut scene, mut s, root.child("eq_foot").child("reset_eq"), draw_test_sound)
-    assert s.last == SVTestMsg.ResetEq
-
-    let plot = root.child("eq_pad").child("plot_row").child("plot")
+    let plot = eq_card.child("eq_pad").child("plot_row").child("plot")
+    assert scene.rect_of(plot) is .Some(r) && r.w == 610.0 && r.h == 96.0
     sv_drag_id(mut scene, mut s, plot, 0.5, 0.5, 0.5, 0.2, draw_test_sound)
     assert s.last is SVTestMsg.EqBand { band: 1, db: _ }
+
+    let reset_btn = eq_section.child("eq_footer").child("reset_eq")
+    assert scene.rect_of(reset_btn) is .Some
+    sv_click_id(mut scene, mut s, reset_btn, draw_test_sound)
+    assert s.last == SVTestMsg.ResetEq
+    assert scene.rect_of(eq_section.child("eq_footer").child("hint")) is .None
+}
+
+test "sound audio source and SCV pickers render vertical 68px rows and dispatch selection" {
+    let s = SVTestState { sound_sub: SoundSub.AudioSource }
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_sound)
+    let card = ui.key("snd").child("audio_source_grp").child("card")
+    let i: i32 = 0
+    while i < 5 {
+        let row = card.child("source_${i}").child("row")
+        assert scene.rect_of(row) is .Some(r) && r.h == 68.0
+        i = i + 1
+    }
+    sv_click_id(mut scene, mut s, card.child("source_2").child("row"), draw_test_sound)
+    assert s.last == SVTestMsg.AudioSource { idx: 2 }
+
+    s.sound_sub = SoundSub.ScvPicker
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_sound)
+    let scv_card = ui.key("snd").child("scv_grp").child("card")
+    let j: i32 = 0
+    while j < 4 {
+        assert scene.rect_of(scv_card.child("scv_${j}").child("row")) is .Some(r) && r.h == 68.0
+        j = j + 1
+    }
+    sv_click_id(mut scene, mut s, scv_card.child("scv_2").child("row"), draw_test_sound)
+    assert s.last == SVTestMsg.ScvLevel { level: 2 }
+    assert scene.rect_of(ui.key("snd").child("scv_desc")) is .Some
 }
 
 test "sound volume and balance tabs render and dispatch sliders, choice, and stage" {
     let s = SVTestState { sound_tab: graphite.SoundTab.Volume }
-    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 486.0)
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 800.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_sound)
 
-    let vol_card = ui.key("snd").child("vol_grp").child("card")
+    let root = ui.key("snd")
+    let vol_card = root.child("vol_grp").child("card")
     assert scene.rect_of(vol_card.child("media")) is .Some
     assert scene.rect_of(vol_card.child("nav")) is .Some
     assert scene.rect_of(vol_card.child("calls")) is .Some
     assert scene.rect_of(vol_card.child("wake")) is .Some
-
     let media_slider = vol_card.child("media").child("row").child("slider")
     sv_drag_id(mut scene, mut s, media_slider, 0.5, 0.5, 0.9, 0.5, draw_test_sound)
     assert s.last is SVTestMsg.VolMedia { pct: _ }
 
-    let rev_mute = ui.key("snd").child("rev_grp").child("card").child("rev_audio").child("row").child("end").child("ch").index(0)
+    let driving_card = root.child("driving_audio_grp").child("card")
+    assert scene.rect_of(root.child("audio_source")) is .None
+    assert scene.rect_of(root.child("scv_grp")) is .None
+    let rev_mute = driving_card.child("rev_audio").child("row").child("end").child("ch").index(0)
     sv_click_id(mut scene, mut s, rev_mute, draw_test_sound)
     assert s.last == SVTestMsg.ReverseAudio { idx: 0 }
+    let scv_row = driving_card.child("speed_comp").child("row")
+    assert scene.rect_of(scv_row) is .Some(r) && r.h == 68.0
+    sv_click_id(mut scene, mut s, scv_row, draw_test_sound)
+    assert s.last == SVTestMsg.OpenScvPicker
 
     // Balance tab
     s.sound_tab = graphite.SoundTab.Balance
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_sound)
-
     let stage_pad = ui.key("snd").child("stage").child("mid_row").child("pad")
     sv_drag_id(mut scene, mut s, stage_pad, 0.5, 0.5, 0.8, 0.2, draw_test_sound)
     assert s.last is SVTestMsg.Stage { bal: _, fad: _ }
-
     let center_btn = ui.key("snd").child("readouts").child("center_btn")
     sv_click_id(mut scene, mut s, center_btn, draw_test_sound)
     assert s.last == SVTestMsg.CenterStage
 }
 
-test "display settings renders backlight and picture groups and dispatches actions" {
+test "display settings renders clean groups and dispatches actions" {
     let s = SVTestState {}
-    // Tall enough to lay out the full Display pane with night groups visible.
-    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 1200.0)
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 1400.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_display)
 
-    let bl_card = ui.key("disp").child("backlight").child("card")
-    let pic_card = ui.key("disp").child("picture").child("card")
+    let root = ui.key("disp")
+    let bl_card = root.child("backlight").child("card")
+    let night_card = root.child("night_mode").child("card")
+    let shortcuts_card = root.child("shortcuts").child("card")
+    let pic_card = root.child("picture").child("card")
+    assert scene.rect_of(bl_card) is .Some(r) && r.w == 700.0
+    assert scene.rect_of(night_card) is .Some
 
     sv_drag_id(mut scene, mut s, bl_card.child("day_bright").child("row").child("slider"), 0.5, 0.5, 0.2, 0.5, draw_test_display)
     assert s.last is SVTestMsg.DayBright { pct: _ }
-
     sv_drag_id(mut scene, mut s, bl_card.child("night_bright").child("row").child("slider"), 0.5, 0.5, 0.8, 0.5, draw_test_display)
     assert s.last is SVTestMsg.NightBright { pct: _ }
-
     sv_click_id(mut scene, mut s, bl_card.child("dim_headlights").child("row").child("end").child("sw"), draw_test_display)
     assert s.last == SVTestMsg.ToggleDimHeadlights
 
-    // New Display controls: auto night segmented, tint segmented, tint auto toggle, Night Panel entry.
-    let auto_night_row = ui.key("disp").child("auto_night").child("card").child("mode").child("row")
-    assert scene.rect_of(auto_night_row) is .Some
-    sv_click_id(mut scene, mut s, auto_night_row.child("end").child("ch").index(2), draw_test_display)
+    let auto_row = night_card.child("auto_night").child("row")
+    assert scene.rect_of(auto_row) is .Some(r) && r.h == 74.0
+    sv_click_id(mut scene, mut s, auto_row.child("end").child("ch").index(2), draw_test_display)
     assert s.last == SVTestMsg.SetAutoNight { mode: 2 }
-    let tint_row = ui.key("disp").child("night_tint").child("card").child("mode").child("row")
+    let tint_row = night_card.child("night_tint").child("row")
+    assert scene.rect_of(tint_row) is .Some(r) && r.h == 68.0
     sv_click_id(mut scene, mut s, tint_row.child("end").child("ch").index(2), draw_test_display)
     assert s.last == SVTestMsg.SetNightTint { mode: 2 }
-    let tint_auto_sw = ui.key("disp").child("night_tint").child("card").child("tint_auto").child("row").child("end").child("sw")
-    scene.input_with(mut s, ui.Input.Activate { id: tint_auto_sw }, draw_test_display, sv_on)
-    assert s.last == SVTestMsg.ToggleNightTintAuto
-
-    let np_row = ui.key("disp").child("night_panel").child("card").child("row_wrap").child("row")
-    assert scene.rect_of(np_row) is .Some
+    let np_row = night_card.child("night_panel").child("row")
+    assert scene.rect_of(np_row) is .Some(r) && r.h == 68.0
     sv_click_id(mut scene, mut s, np_row.child("end").child("enter_btn"), draw_test_display)
     assert s.last == SVTestMsg.OpenNightPanel
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_display)
+    sv_click_id(mut scene, mut s, night_card.child("return_pill").child("row").child("end").child("sw"), draw_test_display)
+    assert s.last == SVTestMsg.ToggleReturnPill
+
+    let dock_row = shortcuts_card.child("dock").child("row")
+    let shade_row = shortcuts_card.child("shade").child("row")
+    assert scene.rect_of(dock_row) is .Some(r) && r.h == 68.0
+    sv_click_id(mut scene, mut s, dock_row, draw_test_display)
+    assert s.last == SVTestMsg.OpenDockShortcuts
+    sv_click_id(mut scene, mut s, shade_row, draw_test_display)
+    assert s.last == SVTestMsg.OpenShadeShortcuts
+    // Inline miniature shortcut grid is gone from the overview.
+    assert scene.rect_of(shortcuts_card.child("dock_0")) is .None
+    assert scene.rect_of(shortcuts_card.child("shade_0")) is .None
 
     sv_click_id(mut scene, mut s, pic_card.child("preset").child("row").child("end").child("ch").index(2), draw_test_display)
     assert s.last == SVTestMsg.PicturePreset { idx: 2 }
-
     sv_drag_id(mut scene, mut s, pic_card.child("contrast").child("row").child("slider"), 0.5, 0.5, 0.9, 0.5, draw_test_display)
     assert s.last is SVTestMsg.Contrast { pct: _ }
-
     sv_drag_id(mut scene, mut s, pic_card.child("saturation").child("row").child("slider"), 0.5, 0.5, 0.1, 0.5, draw_test_display)
     assert s.last is SVTestMsg.Saturation { pct: _ }
+
+    // Dark/mode Fixed hides the solar detail text on Automatic dimming (68px row).
+    let s2 = SVTestState { auto_night_mode: 2 }
+    let scene2 = ui.Scene.open<SVTestMsg>(256u64, 700.0, 1400.0)
+    let _ = scene2.step_with(s2, mut sh, ui.OutlineText {}, draw_test_display)
+    assert scene2.rect_of(ui.key("disp").child("night_mode").child("card").child("auto_night").child("row")) is .Some(r) && r.h == 68.0
+}
+
+test "display shortcut sub-screens render numbered 68px rows and separate restore defaults" {
+    let s = SVTestState { disp_sub: DisplaySub.DockShortcuts }
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_display)
+    let root = ui.key("disp")
+    let dock_card = root.child("dock_shortcuts").child("card")
+    let i: u64 = 0u64
+    while i < 5u64 {
+        let row = dock_card.child("dock_${i}").child("row")
+        assert scene.rect_of(row) is .Some(r) && r.h == 68.0
+        i += 1u64
+    }
+    sv_click_id(mut scene, mut s, dock_card.child("dock_0").child("row"), draw_test_display)
+    assert s.last == SVTestMsg.CycleDock { idx: 0 }
+    let reset_btn = root.child("reset_grp").child("card").child("reset_shortcuts").child("row").child("end").child("reset_btn")
+    assert scene.rect_of(reset_btn) is .Some
+    sv_click_id(mut scene, mut s, reset_btn, draw_test_display)
+    assert s.last == SVTestMsg.ResetShortcuts
+
+    s.disp_sub = DisplaySub.ShadeShortcuts
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_display)
+    let shade_card = root.child("shade_shortcuts").child("card")
+    let j: u64 = 0u64
+    while j < 4u64 {
+        assert scene.rect_of(shade_card.child("shade_${j}").child("row")) is .Some(r) && r.h == 68.0
+        j += 1u64
+    }
+    sv_click_id(mut scene, mut s, shade_card.child("shade_0").child("row"), draw_test_display)
+    assert s.last == SVTestMsg.CycleShade { idx: 0 }
+}
+
+test "Driving sub-screens render clean rows and dispatch actions" {
+    // Speed alert picker
+    let s = SVTestState { drv_sub: DrivingSub.SpeedAlert }
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_driving)
+    let speed_card = ui.key("drv").child("speed_alert_grp").child("card")
+    let i: u64 = 0u64
+    while i < 5u64 {
+        assert scene.rect_of(speed_card.child("speed_${i}").child("row")) is .Some(r) && r.h == 68.0
+        i += 1u64
+    }
+    sv_click_id(mut scene, mut s, speed_card.child("speed_2").child("row"), draw_test_driving)
+    assert s.last == SVTestMsg.SpeedAlert { idx: 2 }
+
+    // Trips screen
+    s.drv_sub = DrivingSub.Trips
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_driving)
+    let root = ui.key("drv")
+    assert scene.rect_of(root.child("current_trip").child("card").child("trip_progress").child("row")) is .Some(r) && r.h == 74.0
+    assert scene.rect_of(root.child("current_trip").child("card").child("finish_trip").child("row")) is .Some(r) && r.h == 68.0
+    assert scene.rect_of(root.child("history_grp").child("card").child("recent_trips").child("row")) is .Some(r) && r.h == 68.0
+    assert scene.rect_of(root.child("parked_location_grp").child("card").child("last_parked").child("row")) is .Some(r) && r.h == 74.0
+    sv_click_id(mut scene, mut s, root.child("current_trip").child("card").child("finish_trip").child("row").child("end").child("archive_btn"), draw_test_driving)
+    assert s.last == SVTestMsg.ArchiveTrip
+    sv_click_id(mut scene, mut s, root.child("history_grp").child("card").child("recent_trips").child("row"), draw_test_driving)
+    assert s.last == SVTestMsg.OpenTripHistory
+    sv_click_id(mut scene, mut s, root.child("parked_location_grp").child("card").child("last_parked").child("row").child("end").child("mark_btn"), draw_test_driving)
+    assert s.last == SVTestMsg.MarkParked
+
+    // Trip history
+    s.drv_sub = DrivingSub.TripHistory
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_driving)
+    let trip0 = root.child("recent_trips_grp").child("card").child("trip_0").child("row")
+    assert scene.rect_of(trip0) is .Some(r) && r.h == 74.0
+    sv_click_id(mut scene, mut s, trip0, draw_test_driving)
+    assert s.last == SVTestMsg.OpenTripDetail { idx: 0 }
+    let clear_btn = root.child("clear_group").child("card").child("clear_history").child("row").child("end").child("clear_btn")
+    assert scene.rect_of(clear_btn) is .Some
+    sv_click_id(mut scene, mut s, clear_btn, draw_test_driving)
+    assert s.last == SVTestMsg.ClearTrips
+
+    // Trip detail
+    s.drv_sub = DrivingSub.TripDetail { idx: 0 }
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_driving)
+    let detail_card = root.child("trip_detail").child("card")
+    assert scene.rect_of(detail_card.child("avg_speed").child("row")) is .Some(r) && r.h == 68.0
+    assert scene.rect_of(detail_card.child("max_speed").child("row")) is .Some
+    sv_click_id(mut scene, mut s, root.child("delete_group").child("card").child("delete_trip").child("row").child("end").child("delete_btn"), draw_test_driving)
+    assert s.last == SVTestMsg.DeleteTrip { idx: 0 }
+
+    // Parked location screen
+    s.drv_sub = DrivingSub.Parked
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_driving)
+    assert scene.rect_of(root.child("parked_grp").child("card").child("last_parked").child("row")) is .Some(r) && r.h == 74.0
+    sv_click_id(mut scene, mut s, root.child("parked_grp").child("card").child("last_parked").child("row").child("end").child("mark_btn"), draw_test_driving)
+    assert s.last == SVTestMsg.MarkParked
+    sv_click_id(mut scene, mut s, root.child("remove_grp").child("card").child("remove_location").child("row").child("end").child("clear_btn"), draw_test_driving)
+    assert s.last == SVTestMsg.ClearParked
+
+    // Key map screen
+    s.drv_sub = DrivingSub.KeyMap
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_driving)
+    let km_card = root.child("keymap_grp").child("card")
+    assert scene.rect_of(km_card.child("last_key").child("row")) is .Some(r) && r.h == 68.0
+    let ki: u64 = 0u64
+    while ki < 9u64 {
+        let row = km_card.child("key_${ki}").child("row")
+        assert scene.rect_of(row) is .Some(r) && r.h == 68.0
+        ki += 1u64
+    }
+    sv_click_id(mut scene, mut s, km_card.child("key_0").child("row"), draw_test_driving)
+    assert s.last == SVTestMsg.CycleKey { idx: 0 }
+    let reset_defaults = root.child("defaults_grp").child("card").child("restore_defaults").child("row").child("end").child("reset_btn")
+    assert scene.rect_of(reset_defaults) is .Some
+    sv_click_id(mut scene, mut s, reset_defaults, draw_test_driving)
+    assert s.last == SVTestMsg.ResetKeymap
+
+    // OBD-II screen
+    s.drv_sub = DrivingSub.Obd
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_driving)
+    let obd_card = root.child("obd_grp").child("card")
+    assert scene.rect_of(obd_card.child("connection").child("row")) is .Some(r) && r.h == 74.0
+    assert scene.rect_of(obd_card.child("live_readings").child("row")) is .Some(r) && r.h == 68.0
+    assert scene.rect_of(obd_card.child("fault_codes").child("row")) is .Some(r) && r.h == 68.0
+    sv_click_id(mut scene, mut s, obd_card.child("connection").child("row").child("end").child("connect_btn"), draw_test_driving)
+    assert s.last == SVTestMsg.ObdDisconnect
+    sv_click_id(mut scene, mut s, obd_card.child("live_readings").child("row"), draw_test_driving)
+    assert s.last == SVTestMsg.OpenObdLive
+    sv_click_id(mut scene, mut s, obd_card.child("fault_codes").child("row"), draw_test_driving)
+    assert s.last == SVTestMsg.OpenObdDtcs
+
+    // OBD live readings
+    s.drv_sub = DrivingSub.ObdLive
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_driving)
+    let live_card = root.child("live_grp").child("card")
+    assert scene.rect_of(live_card.child("coolant").child("row").child("val")) is .Some
+    assert scene.rect_of(live_card.child("rpm").child("row").child("val")) is .Some
+    assert scene.rect_of(live_card.child("battery").child("row").child("val")) is .Some
+    assert scene.rect_of(live_card.child("ecu_speed").child("row").child("val")) is .Some
+
+    // OBD DTC screen
+    s.drv_sub = DrivingSub.ObdDtcs
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_driving)
+    let fc_card = root.child("fault_codes_grp").child("card")
+    sv_click_id(mut scene, mut s, fc_card.child("read_codes").child("row").child("end").child("read_btn"), draw_test_driving)
+    assert s.last == SVTestMsg.ObdReadDtcs
+    assert scene.rect_of(fc_card.child("dtc_0").child("row").child("copy").child("det")) is .Some
+    assert scene.rect_of(fc_card.child("dtc_1").child("row").child("copy").child("det")) is .Some
+    sv_click_id(mut scene, mut s, root.child("clear_grp").child("card").child("clear_codes").child("row").child("end").child("clear_btn"), draw_test_driving)
+    assert s.last == SVTestMsg.ObdClearDtcs
 }
 
 test "system settings renders recovery icons and startup controls and dispatches clicks" {
@@ -552,4 +1136,92 @@ test "about settings renders spec sheet centered within pane bounds" {
     // Label column fixed at 160px
     let lbl_col = specs.child("device").child("lbl_col")
     assert scene.rect_of(lbl_col) is .Some(r) && r.w == 160.0
+}
+
+test "Android Back steps out of every Settings sub-screen one level at a time" {
+    let m = DashModel.new()
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.Connections
+    m.connections_sub = ConnectionsSubView.WifiTechnical
+    assert nav_back(mut m)
+    assert m.connections_sub == ConnectionsSubView.WifiDetails
+    assert nav_back(mut m)
+    assert m.connections_sub == ConnectionsSubView.Wifi
+    assert nav_back(mut m)
+    assert m.connections_sub == ConnectionsSubView.Overview
+    assert nav_back(mut m)
+    assert m.screen == Screen.Home
+
+    m.screen = Screen.Settings
+    m.connections_sub = ConnectionsSubView.WifiSavedDetail { idx: 1 }
+    assert nav_back(mut m)
+    assert m.connections_sub == ConnectionsSubView.WifiSaved
+    assert nav_back(mut m)
+    assert m.connections_sub == ConnectionsSubView.Wifi
+    assert nav_back(mut m)
+    assert m.connections_sub == ConnectionsSubView.Overview
+
+    m.connections_sub = ConnectionsSubView.BtSettings
+    assert nav_back(mut m)
+    assert m.connections_sub == ConnectionsSubView.Overview
+
+    m.connections_sub = ConnectionsSubView.PhoneDetails { idx: 0 }
+    assert nav_back(mut m)
+    assert m.connections_sub == ConnectionsSubView.Overview
+
+    m.connections_sub = ConnectionsSubView.Pairing
+    assert nav_back(mut m)
+    assert m.connections_sub == ConnectionsSubView.Overview
+
+    // Driving step-by-step
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.Driving
+    m.driving_sub = DrivingSub.TripDetail { idx: 0 }
+    assert nav_back(mut m)
+    assert m.driving_sub == DrivingSub.TripHistory
+    assert nav_back(mut m)
+    assert m.driving_sub == DrivingSub.Trips
+    assert nav_back(mut m)
+    assert m.driving_sub == DrivingSub.Overview
+    m.driving_sub = DrivingSub.SpeedAlert
+    assert nav_back(mut m) && m.driving_sub == DrivingSub.Overview
+    m.driving_sub = DrivingSub.Parked
+    assert nav_back(mut m) && m.driving_sub == DrivingSub.Overview
+    m.driving_sub = DrivingSub.KeyMap
+    assert nav_back(mut m) && m.driving_sub == DrivingSub.Overview
+    m.driving_sub = DrivingSub.ObdDtcs
+    assert nav_back(mut m) && m.driving_sub == DrivingSub.Obd
+    m.driving_sub = DrivingSub.ObdLive
+    assert nav_back(mut m) && m.driving_sub == DrivingSub.Obd
+    assert nav_back(mut m) && m.driving_sub == DrivingSub.Overview
+
+    // Display sub-screens
+    m.settings_section = graphite.SettingsSection.Display
+    m.display_sub = DisplaySub.DockShortcuts
+    assert nav_back(mut m) && m.display_sub == DisplaySub.Overview
+    m.display_sub = DisplaySub.ShadeShortcuts
+    assert nav_back(mut m) && m.display_sub == DisplaySub.Overview
+
+    // Sound sub-screens
+    m.settings_section = graphite.SettingsSection.SoundEq
+    m.sound_sub = SoundSub.AudioSource
+    assert nav_back(mut m) && m.sound_sub == SoundSub.Main
+    m.sound_sub = SoundSub.ScvPicker
+    assert nav_back(mut m) && m.sound_sub == SoundSub.Main
+
+    // System sub-screens
+    m.settings_section = graphite.SettingsSection.System
+    m.system_sub = SystemSub.ManualDateTime
+    assert nav_back(mut m) && m.system_sub == SystemSub.Main
+    m.system_sub = SystemSub.HealthDetails
+    assert nav_back(mut m) && m.system_sub == SystemSub.Main
+    m.system_sub = SystemSub.BackupRestore
+    assert nav_back(mut m) && m.system_sub == SystemSub.Main
+    m.system_sub = SystemSub.Developer
+    assert nav_back(mut m) && m.system_sub == SystemSub.AdvancedTools
+    assert nav_back(mut m) && m.system_sub == SystemSub.Main
+
+    // Final Back from the Settings root returns Home.
+    assert nav_back(mut m)
+    assert m.screen == Screen.Home
 }

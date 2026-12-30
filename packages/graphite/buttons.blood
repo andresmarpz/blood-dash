@@ -334,8 +334,6 @@ pub fn tool<Msg: std.Clone>(
     let st = v.style(ui.Style {
         bg: .Some(bg)
         pressed_bg: .Some(pressed)
-        border_w: 1.0
-        border: .Some(c_line_subtle())
         radius: 16.0
     })
     v.row(
@@ -364,8 +362,6 @@ pub fn back_button<Msg: std.Clone>(
     let st = v.style(ui.Style {
         bg: .Some(c_panel())
         pressed_bg: .Some(c_raised())
-        border_w: 1.0
-        border: .Some(c_line_subtle())
         corners: ui.CornerShape.Circle
     })
     v.row(

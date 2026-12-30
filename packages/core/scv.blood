@@ -14,12 +14,23 @@ pub const SCV_HYSTERESIS_KMH: f32 = 5.0
 pub const SCV_STEP_DEADBAND_PCT: i32 = 2
 
 pub fn scv_level_label(level: i32) -> str {
-    match level {
+    match clamp_scv_level(level) {
         0 => "Off"
         1 => "Low"
-        2 => "Med"
+        2 => "Medium"
         _ => "High"
     }
+}
+
+/// Concise description of one SCV level for the picker screen.
+pub fn scv_level_description(level: i32, imperial: bool) -> str {
+    let lvl = clamp_scv_level(level)
+    if lvl == 0 {
+        return "No speed-based volume change."
+    }
+    let threshold = avg_speed_display(SCV_BOOST_START_KMH.to_i32(), imperial)
+    let unit = speed_unit_label(imperial)
+    "Up to +${scv_max_boost_pct(lvl)}% volume above ${threshold} ${unit}."
 }
 
 /// Maximum speed boost in percent for each SCV level (at or above 120 km/h).

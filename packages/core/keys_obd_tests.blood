@@ -79,7 +79,8 @@ test "key mapper cycles bindings, serializes round-trip, resets defaults and dis
             && m.has_last_hw_key
             && m.last_hw_key_code == 10
             && m.last_hw_key_type == 0
-            && hw_key_tester_label(m) == "Last key pressed: Phone (10) · Short"
+            && hw_key_tester_label(m) == "Last key pressed: Phone · Short"
+            && hw_key_tester_value(m) == "Phone · Short"
     }) { .Some(v) => v, .None => false }
     assert phone_ok
 
@@ -89,7 +90,7 @@ test "key mapper cycles bindings, serializes round-trip, resets defaults and dis
         let m = rt.model
         m.night_panel_open
             && m.audio_source == 0
-            && hw_key_tester_label(m) == "Last key pressed: Mode (23) · Long"
+            && hw_key_tester_label(m) == "Last key pressed: Mode · Long"
     }) { .Some(v) => v, .None => false }
     assert long_ok
 
@@ -171,6 +172,8 @@ test "audio source switcher emits ACTION_SET_AUDIO_SOURCE_BASE + idx and updates
     assert audio_source_label(4) == "USB / AUX"
     assert m.pending_actions[0u64] == ACTION_SET_AUDIO_SOURCE_BASE + 4
     assert audio_source_short_label(-3) == "Bluetooth"
+    assert audio_source_short_label(4) == "USB"
+    assert scv_level_label(2) == "Medium"
 }
 
 test "OBD DTC decoder covers common P0xxx codes and graceful fallback plus telemetry formatting" {
@@ -455,6 +458,7 @@ test "Driving and Sound settings expose keymapper, camera peek, OBD and audio so
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
         rt.model.screen = Screen.Settings
         rt.model.settings_section = graphite.SettingsSection.Driving
+        rt.model.driving_sub = DrivingSub.Overview
         rt.model.gps_state = graphite.GpsState.Parked
         rt.model.speed_kmh = 0.0
         rt.model.obd_connected = true
@@ -462,21 +466,22 @@ test "Driving and Sound settings expose keymapper, camera peek, OBD and audio so
         rt.model.obd_coolant_c = 90
         rt.model.obd_rpm = 1850
         rt.model.obd_ecu_speed_kmh = 0
+        rt.model.obd_dtcs = ["P0171", "P0420"]
         rt.scene.invalidate()
         1
     })
     let _ = dash_frame(h, 0u64)
-    let driving_id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("driving")
-    let live_id = driving_id.child("keymap_grp").child("card").child("keymap_live_wrap").child("row")
-    let row0_id = driving_id.child("keymap_grp").child("card").child("keymap_row_wrap_0").child("row")
-    let reset_id = driving_id.child("keymap_grp").child("card").child("keymap_reset_wrap").child("row").child("end").child("keymap_reset")
-    let peek_id = driving_id.child("camera_grp").child("card").child("cam_peek").child("row").child("end").child("peek_btn")
-    let obd_btn_id = driving_id.child("obd_grp").child("card").child("obd_state").child("row").child("end").child("obd_connect_btn")
-    let driving_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+    let driving = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("driving")
+    let controls_card = driving.child("vehicle_controls").child("card")
+    let diag_card = driving.child("vehicle_diagnostics").child("card")
+    let peek_id = controls_card.child("rear_camera").child("row").child("end").child("peek_btn")
+    let keymap_row = controls_card.child("keymap").child("row")
+    let obd_row = diag_card.child("obd_adapter").child("row")
+    let overview_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
         let has = true
-        let ids: [ui.Id; 5] = [live_id, row0_id, reset_id, peek_id, obd_btn_id]
+        let ids: [ui.Id; 3] = [peek_id, keymap_row, obd_row]
         let i = 0u64
-        while i < 5u64 {
+        while i < 3u64 {
             match rt.scene.rect_of(ids[i]) {
                 .Some(r) => if !(r.w > 0.0 && r.h > 0.0) { has = false }
                 .None => has = false
@@ -485,24 +490,187 @@ test "Driving and Sound settings expose keymapper, camera peek, OBD and audio so
         }
         has
     }) { .Some(v) => v, .None => false }
-    assert driving_ok
+    assert overview_ok
 
+    // Rear camera Preview toggles camera peek.
+    let peek_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| match rt.scene.rect_of(peek_id) {
+        .Some(r) => r,
+        .None => ui.Rect.zero()
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| { rt.model.pending_actions = []; 1 })
+    let _ = dash_touch(h, 0, peek_rect.x + peek_rect.w * 0.5, peek_rect.y + peek_rect.h * 0.5)
+    let _ = dash_touch(h, 2, peek_rect.x + peek_rect.w * 0.5, peek_rect.y + peek_rect.h * 0.5)
+    let peek_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.camera_peek_on
+            && rt.model.pending_actions.len() == 1u64
+            && rt.model.pending_actions[0u64] == ACTION_CAMERA_PEEK_TOGGLE
+    }) { .Some(v) => v, .None => false }
+    assert peek_ok
+
+    // Scroll the Driving pane so Vehicle controls is fully on screen.
+    let _ = dash_touch(h, 0, 700.0, 460.0)
+    let _ = dash_touch(h, 1, 700.0, 420.0)
+    let _ = dash_touch(h, 1, 700.0, 300.0)
+    let _ = dash_touch(h, 2, 700.0, 300.0)
+    let _ = dash_frame(h, 16_000_000u64)
+
+    // Keymap row opens Key assignments with last-detected status, 9 rows and restore defaults.
+    let km_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| match rt.scene.rect_of(keymap_row) {
+        .Some(r) => r,
+        .None => ui.Rect.zero()
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    let _ = dash_touch(h, 0, km_rect.x + km_rect.w * 0.5, km_rect.y + km_rect.h * 0.5)
+    let _ = dash_touch(h, 2, km_rect.x + km_rect.w * 0.5, km_rect.y + km_rect.h * 0.5)
+    let _ = dash_frame(h, 0u64)
+    let keymap_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.driving_sub == DrivingSub.KeyMap
+            && rt.scene.rect_of(driving.child("keymap_grp").child("card").child("last_key").child("row")) is .Some
+            && rt.scene.rect_of(driving.child("keymap_grp").child("card").child("key_0").child("row")) is .Some
+            && rt.scene.rect_of(driving.child("defaults_grp").child("card").child("restore_defaults").child("row")) is .Some
+    }) { .Some(v) => v, .None => false }
+    assert keymap_ok
+    // Ensure Key assignments starts at the top after switching sub-screens.
+    let _ = dash_touch(h, 0, 500.0, 200.0)
+    let _ = dash_touch(h, 1, 500.0, 300.0)
+    let _ = dash_touch(h, 1, 500.0, 440.0)
+    let _ = dash_touch(h, 2, 500.0, 440.0)
+    let _ = dash_frame(h, 16_000_000u64)
+    let key0_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        let id = driving.child("keymap_grp").child("card").child("key_0").child("row")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r,
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| { rt.model.pending_commands = []; 1 })
+    let _ = dash_touch(h, 0, key0_rect.x + key0_rect.w * 0.5, key0_rect.y + key0_rect.h * 0.5)
+    let _ = dash_touch(h, 2, key0_rect.x + key0_rect.w * 0.5, key0_rect.y + key0_rect.h * 0.5)
+    let cycle_slot = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.keymap_slots[0u64] == 10
+    }) { .Some(v) => v, .None => false }
+    assert cycle_slot
+    let cycle_cmd = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.pending_commands.len() == 1u64
+            && rt.model.pending_commands[0u64].cmd_id == CMD_SET_KEYMAP
+    }) { .Some(v) => v, .None => false }
+    assert cycle_cmd
+
+    // Return to Driving overview then open OBD-II screen.
+    assert dash_nav_back(h) == 1
+    let _ = dash_frame(h, 0u64)
+    let _ = dash_touch(h, 0, 700.0, 460.0)
+    let _ = dash_touch(h, 1, 700.0, 420.0)
+    let _ = dash_touch(h, 1, 700.0, 300.0)
+    let _ = dash_touch(h, 2, 700.0, 300.0)
+    let _ = dash_frame(h, 16_000_000u64)
+    let obd_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| match rt.scene.rect_of(obd_row) {
+        .Some(r) => r,
+        .None => ui.Rect.zero()
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    let _ = dash_touch(h, 0, obd_rect.x + obd_rect.w * 0.5, obd_rect.y + obd_rect.h * 0.5)
+    let _ = dash_touch(h, 2, obd_rect.x + obd_rect.w * 0.5, obd_rect.y + obd_rect.h * 0.5)
+    let _ = dash_frame(h, 0u64)
+    let obd_screen_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.driving_sub == DrivingSub.Obd
+            && rt.scene.rect_of(driving.child("obd_grp").child("card").child("connection").child("row").child("end").child("connect_btn")) is .Some
+            && rt.scene.rect_of(driving.child("obd_grp").child("card").child("live_readings").child("row")) is .Some
+            && rt.scene.rect_of(driving.child("obd_grp").child("card").child("fault_codes").child("row")) is .Some
+    }) { .Some(v) => v, .None => false }
+    assert obd_screen_ok
+    let connect_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        let id = driving.child("obd_grp").child("card").child("connection").child("row").child("end").child("connect_btn")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r,
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| { rt.model.pending_actions = []; 1 })
+    let _ = dash_touch(h, 0, connect_rect.x + connect_rect.w * 0.5, connect_rect.y + connect_rect.h * 0.5)
+    let _ = dash_touch(h, 2, connect_rect.x + connect_rect.w * 0.5, connect_rect.y + connect_rect.h * 0.5)
+    let disconnect_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.pending_actions.len() == 1u64
+            && rt.model.pending_actions[0u64] == ACTION_OBD_DISCONNECT
+    }) { .Some(v) => v, .None => false }
+    assert disconnect_ok
+
+    // Live readings screen shows decoded live values.
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
-        rt.model.settings_section = graphite.SettingsSection.SoundEq
-        rt.model.sound_tab = graphite.SoundTab.Volume
+        rt.model.driving_sub = DrivingSub.ObdLive
         rt.scene.invalidate()
         1
     })
     let _ = dash_frame(h, 0u64)
-    let audio_id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("sound")
-        .child("audio_source").child("row").child("ch")
-    let audio_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
-        match rt.scene.rect_of(audio_id) {
-            .Some(r) => r.w > 400.0 && r.h > 0.0
-            .None => false
-        }
+    let live_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let card = driving.child("live_grp").child("card")
+        rt.scene.rect_of(card.child("coolant").child("row").child("val")) is .Some
+            && rt.scene.rect_of(card.child("rpm").child("row").child("val")) is .Some
+            && rt.scene.rect_of(card.child("battery").child("row").child("val")) is .Some
+            && rt.scene.rect_of(card.child("ecu_speed").child("row").child("val")) is .Some
     }) { .Some(v) => v, .None => false }
-    assert audio_ok
+    assert live_ok
+
+    // DTC screen lists decoded codes, Read codes action, and Clear behind confirm.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.driving_sub = DrivingSub.ObdDtcs
+        rt.model.driving_sub = DrivingSub.ObdDtcs
+        rt.model.pending_actions = []
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let dtc_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let card = driving.child("fault_codes_grp").child("card")
+        rt.scene.rect_of(card.child("read_codes").child("row").child("end").child("read_btn")) is .Some
+            && rt.scene.rect_of(card.child("dtc_0").child("row").child("copy").child("det")) is .Some
+            && rt.scene.rect_of(driving.child("clear_grp").child("card").child("clear_codes").child("row").child("end").child("clear_btn")) is .Some
+    }) { .Some(v) => v, .None => false }
+    assert dtc_ok
+
+    // Sound EQ Playback row opens the vertical audio source picker.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.settings_section = graphite.SettingsSection.SoundEq
+        rt.model.sound_tab = graphite.SoundTab.Eq
+        rt.model.sound_sub = SoundSub.Main
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let sound = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("sound")
+    let playback_card = sound.child("playback").child("card")
+    assert match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.scene.rect_of(playback_card.child("audio_source").child("row")) is .Some) { .Some(v) => v, .None => false }
+    assert match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.scene.rect_of(playback_card.child("bt_auto_resume").child("row").child("end").child("sw")) is .Some) { .Some(v) => v, .None => false }
+    let audio_row = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        let id = playback_card.child("audio_source").child("row")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r,
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    let _ = dash_touch(h, 0, audio_row.x + audio_row.w * 0.5, audio_row.y + audio_row.h * 0.5)
+    let _ = dash_touch(h, 2, audio_row.x + audio_row.w * 0.5, audio_row.y + audio_row.h * 0.5)
+    let _ = dash_frame(h, 0u64)
+    let picker_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.sound_sub == SoundSub.AudioSource
+            && rt.scene.rect_of(sound.child("audio_source_grp").child("card").child("source_2").child("row")) is .Some
+    }) { .Some(v) => v, .None => false }
+    assert picker_ok
+    let src2_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        let id = sound.child("audio_source_grp").child("card").child("source_2").child("row")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r,
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| { rt.model.pending_actions = []; 1 })
+    let _ = dash_touch(h, 0, src2_rect.x + src2_rect.w * 0.5, src2_rect.y + src2_rect.h * 0.5)
+    let _ = dash_touch(h, 2, src2_rect.x + src2_rect.w * 0.5, src2_rect.y + src2_rect.h * 0.5)
+    let source_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.audio_source == 2
+            && rt.model.sound_sub == SoundSub.Main
+            && rt.model.pending_actions.len() == 1u64
+            && rt.model.pending_actions[0u64] == ACTION_SET_AUDIO_SOURCE_BASE + 2
+    }) { .Some(v) => v, .None => false }
+    assert source_ok
 }
 
 test "OBD ECU speed keeps DTC clear, APK install and motion lock blocked with GPS lost or off" {

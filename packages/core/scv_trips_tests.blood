@@ -221,6 +221,10 @@ test "haversine distance and compass bearing math for Where I Parked" {
     let saved = format_parked_summary(true, -3490100, -5616500, "14:15", 0, 0, false)
     assert saved == "Saved at -34.901°, -56.165° · 14:15"
     assert format_parked_summary(false, 0, 0, "", 0, 0, false) == "No parked spot saved"
+    assert format_parked_value(true, parked_lat, parked_lon, cur_lat, cur_lon, false) == "42 m NE"
+    assert format_parked_detail(true, parked_lat, parked_lon, "14:15", cur_lat, cur_lon, false) == "42 m NE · 14:15"
+    assert format_parked_value(false, 0, 0, cur_lat, cur_lon, false) == "Not saved"
+    assert format_parked_detail(false, 0, 0, "", 0, 0, false) == "Not saved"
 }
 
 test "trip history parsing, serialization formatting, and imperial units" {
@@ -305,38 +309,67 @@ test "Blood trip history actions archive, delete, clear, mark/clear parked, and 
     assert m.pending_actions[2u64] == ACTION_BT_AUTO_RESUME_BASE
 }
 
-test "Trips modal guards: quick shade swipe blocked, Back/Home/Reverse close, touch scroll works" {
+test "Trips sub-screens guard actions, Back/Home, and touch scroll inside Key assignments" {
     let h = dash_init(1024, 600)
     let _ = dash_frame(h, 0u64)
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
         rt.model.screen = Screen.Settings
         rt.model.settings_section = graphite.SettingsSection.Driving
+        rt.model.driving_sub = DrivingSub.Trips
         rt.model.quick_shade_open = false
         rt.model.pending_actions = []
         rt.model.trips = demo_trips()
-        rt.model.trips_modal_open = true
         rt.scene.invalidate()
         1
     })
     let _ = dash_frame(h, 16_000_000u64)
 
-    let modal_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
-        let card = ui.key("settings_stack").child("trips_modal").child("mid").child("card")
-        match rt.scene.rect_of(card) {
-            .Some(r) => r.w == 880.0 && r.h == 500.0 && r.x >= 0.0 && r.y >= 0.0
-                && r.x + r.w <= 1024.0 && r.y + r.h <= 600.0,
-            .None => false
+    // Clean drill-down replaces the old trips modal.
+    let trips_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let pane = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("driving")
+        let cur = rt.scene.rect_of(pane.child("current_trip").child("card"))
+        let hist = rt.scene.rect_of(pane.child("history_grp").child("card"))
+        let parked = rt.scene.rect_of(pane.child("parked_location_grp").child("card"))
+        let modal = rt.scene.rect_of(ui.key("settings_stack").child("trips_modal"))
+        match (cur, hist, parked, modal) {
+            (.Some(a), .Some(b), .Some(c), .None) => a.w == 700.0 && b.w == 700.0 && c.w == 700.0,
+            _ => false
         }
-    }) {
-        .Some(v) => v
-        .None => false
-    }
-    assert modal_ok
+    }) { .Some(v) => v, .None => false }
+    assert trips_ok
 
-    // Per-trip delete (×) button removes row 0 and emits ACTION_TRIP_DELETE_IDX.
+    // Recent trips opens TripHistory; tapping a trip opens TripDetail with avg/max speeds and Delete.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.driving_sub = DrivingSub.TripHistory
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let trip0 = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
+            .child("driving").child("recent_trips_grp").child("card").child("trip_0").child("row")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r,
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    assert trip0.w == 676.0 && trip0.h >= 74.0
+    let _ = dash_touch(h, 0, trip0.x + trip0.w * 0.5, trip0.y + trip0.h * 0.5)
+    let _ = dash_touch(h, 2, trip0.x + trip0.w * 0.5, trip0.y + trip0.h * 0.5)
+    let _ = dash_frame(h, 0u64)
+    let in_detail = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let pane = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("driving")
+        rt.model.driving_sub == DrivingSub.TripDetail { idx: 0 }
+            && rt.scene.rect_of(pane.child("trip_detail").child("card").child("avg_speed").child("row")) is .Some
+            && rt.scene.rect_of(pane.child("trip_detail").child("card").child("max_speed").child("row")) is .Some
+    }) { .Some(v) => v, .None => false }
+    assert in_detail
+
+    // Delete trip removes row 0, emits ACTION_TRIP_DELETE_IDX, and returns to TripHistory.
     let del_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
-        let id = ui.key("settings_stack").child("trips_modal").child("mid").child("card")
-            .child("recent_list").index(0u64).child("delete")
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
+            .child("driving").child("delete_group").child("card").child("delete_trip").child("row")
+            .child("end").child("delete_btn")
         match rt.scene.rect_of(id) {
             .Some(r) => r,
             .None => ui.Rect.zero()
@@ -350,15 +383,16 @@ test "Trips modal guards: quick shade swipe blocked, Back/Home/Reverse close, to
         rt.model.trips.len() == 2u64
             && rt.model.pending_actions.len() == 1u64
             && rt.model.pending_actions[0u64] == ACTION_TRIP_DELETE_IDX
-            && rt.model.trips_modal_open
+            && rt.model.driving_sub == DrivingSub.TripHistory
     }) { .Some(v) => v, .None => false }
     assert del_ok
 
-    // Clear all button empties history and emits ACTION_TRIP_CLEAR_ALL.
+    // Clear history opens confirm and Confirm executes ACTION_TRIP_CLEAR_ALL.
     let _ = dash_frame(h, 0u64)
     let clear_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
-        let id = ui.key("settings_stack").child("trips_modal").child("mid").child("card")
-            .child("list_header").child("clear_all")
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
+            .child("driving").child("clear_group").child("card").child("clear_history").child("row")
+            .child("end").child("clear_btn")
         match rt.scene.rect_of(id) {
             .Some(r) => r,
             .None => ui.Rect.zero()
@@ -368,6 +402,15 @@ test "Trips modal guards: quick shade swipe blocked, Back/Home/Reverse close, to
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| { rt.model.pending_actions = []; 1 })
     let _ = dash_touch(h, 0, clear_rect.x + clear_rect.w * 0.5, clear_rect.y + clear_rect.h * 0.5)
     let _ = dash_touch(h, 2, clear_rect.x + clear_rect.w * 0.5, clear_rect.y + clear_rect.h * 0.5)
+    let confirm_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.confirm_kind == ConfirmKind.ClearTrips && rt.model.trips.len() == 2u64
+    }) { .Some(v) => v, .None => false }
+    assert confirm_ok
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        let cmds = ui.Cmds.new<DashMsg>()
+        on(mut rt.model, DashMsg.ExecuteConfirm, mut cmds)
+        1
+    })
     let clear_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
         rt.model.trips.len() == 0u64
             && rt.model.pending_actions.len() == 1u64
@@ -375,86 +418,83 @@ test "Trips modal guards: quick shade swipe blocked, Back/Home/Reverse close, to
     }) { .Some(v) => v, .None => false }
     assert clear_ok
 
-    // Restore sample trips for scroll check.
+    // Android Back steps out of Driving sub-screens one level at a time.
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
         rt.model.trips = demo_trips()
-        rt.model.pending_actions = []
+        rt.scene.invalidate()
+        1
+    })
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.driving_sub = DrivingSub.TripDetail { idx: 0 }
+        1
+    })
+    assert dash_nav_back(h) == 1
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| { rt.scene.invalidate(); 1 })
+    let back1 = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.driving_sub == DrivingSub.TripHistory) { .Some(v) => v, .None => false }
+    assert back1
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| { rt.model.driving_sub = DrivingSub.Trips; 1 })
+    let _ = dash_frame(h, 0u64)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| { rt.model.driving_sub = DrivingSub.TripDetail { idx: 0 }; 1 })
+    assert dash_nav_back(h) == 1
+    assert dash_nav_back(h) == 1
+    let back_chain = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.driving_sub == DrivingSub.Trips) { .Some(v) => v, .None => false }
+    assert back_chain
+    assert dash_nav_back(h) == 1
+    let back_over = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.driving_sub == DrivingSub.Overview) { .Some(v) => v, .None => false }
+    assert back_over
+    assert dash_nav_back(h) == 1
+    let back_home = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.screen == Screen.Home) { .Some(v) => v, .None => false }
+    assert back_home
+
+    // Home resume resets Settings sub-views.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.Driving
+        rt.model.driving_sub = DrivingSub.KeyMap
+        1
+    })
+    assert dash_on_home_resume(h) == 1
+    let home_reset = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.screen == Screen.Home && rt.model.driving_sub == DrivingSub.Overview
+    }) { .Some(v) => v, .None => false }
+    assert home_reset
+
+    // Key assignments screen scrolls by touch drag to reveal the final rows and restore group.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.Driving
+        rt.model.driving_sub = DrivingSub.KeyMap
+        rt.model.has_last_hw_key = true
+        rt.model.last_hw_key_code = HW_KEY_MODE
+        rt.model.last_hw_key_type = 0
         rt.scene.invalidate()
         1
     })
     let _ = dash_frame(h, 0u64)
-
-    // Quick Shade swipe downward from top edge must be blocked.
-    let _ = dash_touch(h, 0, 500.0, 12.0)
-    let _ = dash_touch(h, 1, 500.0, 40.0)
-    let _ = dash_touch(h, 1, 500.0, 90.0)
-    let _ = dash_touch(h, 2, 500.0, 90.0)
-    let blocked = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
-        !rt.model.quick_shade_open && rt.model.trips_modal_open
-    }) { .Some(v) => v, .None => false }
-    assert blocked
-
-    // Touch-drag scrolling inside the modal bounds moves the recent trips list.
-    let y_before = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |rt| {
-        let row0 = ui.key("settings_stack").child("trips_modal").child("mid").child("card")
-            .child("recent_list").index(0u64)
-        match rt.scene.rect_of(row0) {
+    let key8_y_before = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |rt| {
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
+            .child("driving").child("keymap_grp").child("card").child("key_8")
+        match rt.scene.rect_of(id) {
             .Some(r) => r.y,
             .None => -1.0
         }
     }) { .Some(v) => v, .None => -1.0 }
-    assert y_before > 0.0
-    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
-        rt.model.pending_actions = []
-        1
-    })
-    let _ = dash_touch(h, 0, 500.0, 500.0)
-    let _ = dash_touch(h, 1, 500.0, 460.0)
-    let _ = dash_touch(h, 1, 500.0, 400.0)
-    let _ = dash_touch(h, 1, 500.0, 380.0)
-    let _ = dash_touch(h, 2, 500.0, 380.0)
+    assert key8_y_before > 560.0
+    let _ = dash_touch(h, 0, 700.0, 460.0)
+    let _ = dash_touch(h, 1, 700.0, 420.0)
+    let _ = dash_touch(h, 1, 700.0, 300.0)
+    let _ = dash_touch(h, 1, 700.0, 140.0)
+    let _ = dash_touch(h, 2, 700.0, 140.0)
     let _ = dash_frame(h, 16_000_000u64)
-    let y_after = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |rt| {
-        let row0 = ui.key("settings_stack").child("trips_modal").child("mid").child("card")
-            .child("recent_list").index(0u64)
-        match rt.scene.rect_of(row0) {
+    let key8_y_after = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |rt| {
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
+            .child("driving").child("keymap_grp").child("card").child("key_8")
+        match rt.scene.rect_of(id) {
             .Some(r) => r.y,
             .None => -1.0
         }
     }) { .Some(v) => v, .None => -1.0 }
-    assert y_after < y_before
-
-    // Android Back closes the modal.
-    assert dash_nav_back(h) == 1
-    let back_closed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| !rt.model.trips_modal_open) {
-        .Some(v) => v
-        .None => false
-    }
-    assert back_closed
-
-    // Home resume closes the modal.
-    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
-        rt.model.trips_modal_open = true
-        1
-    })
-    assert dash_on_home_resume(h) == 1
-    let home_closed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| !rt.model.trips_modal_open) {
-        .Some(v) => v
-        .None => false
-    }
-    assert home_closed
-
-    // Reverse camera closes the modal.
-    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
-        rt.model.trips_modal_open = true
-        1
-    })
-    assert dash_set_reverse_active(h, 1) == 1
-    let rev_closed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
-        !rt.model.trips_modal_open && rt.model.reverse_active
-    }) { .Some(v) => v, .None => false }
-    assert rev_closed
-    let _ = dash_set_reverse_active(h, 0)
+    assert key8_y_after < key8_y_before - 80.0
 }
 
 test "persisted settings carry scv_level and bt_auto_resume 1-for-1" {
@@ -519,85 +559,82 @@ test "persisted settings carry scv_level and bt_auto_resume 1-for-1" {
     assert ok2
 }
 
-test "Settings UI wires Driving trips row and Sound Volume SCV segment" {
+test "Settings UI wires Driving trips row and Sound SCV picker" {
     let h = dash_init(1024, 600)
     let _ = dash_frame(h, 0u64)
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
         rt.model.screen = Screen.Settings
         rt.model.settings_section = graphite.SettingsSection.SoundEq
         rt.model.sound_tab = graphite.SoundTab.Volume
-        rt.model.scv_level = 2
+        rt.model.scv_level = 0
         rt.model.pending_actions = []
         rt.scene.invalidate()
         1
     })
     let _ = dash_frame(h, 0u64)
-    // Volume pane scrolls; drag up to reach the SCV group at the bottom.
-    let _ = dash_touch(h, 0, 500.0, 460.0)
-    let _ = dash_touch(h, 1, 500.0, 420.0)
-    let _ = dash_touch(h, 1, 500.0, 280.0)
-    let _ = dash_touch(h, 2, 500.0, 280.0)
-    let _ = dash_frame(h, 0u64)
-    let scv_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+    // Driving audio group sits below the four volume sliders; it fits inside 1024x600.
+    let scv_row_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
         let id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
-            .child("sound").child("scv_grp").child("card").child("scv").child("choice_row")
-            .child("ch").index(2u64)
+            .child("sound").child("driving_audio_grp").child("card").child("speed_comp").child("row")
         match rt.scene.rect_of(id) {
             .Some(r) => r,
             .None => ui.Rect.zero()
         }
     }) { .Some(v) => v, .None => ui.Rect.zero() }
-    assert scv_rect.w > 0.0 && scv_rect.y > 0.0 && scv_rect.y < 600.0
-    let _ = dash_touch(h, 0, scv_rect.x + scv_rect.w * 0.5, scv_rect.y + scv_rect.h * 0.5)
-    let _ = dash_touch(h, 2, scv_rect.x + scv_rect.w * 0.5, scv_rect.y + scv_rect.h * 0.5)
-    let scv_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
-        rt.model.scv_level == 2 && rt.model.pending_actions.len() >= 1u64
-    }) { .Some(v) => v, .None => false }
-    assert scv_ok
-
-    // Driving row opens Trips modal through the real app wiring.
-    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
-        rt.model.settings_section = graphite.SettingsSection.Driving
-        rt.model.pending_actions = []
-        rt.scene.invalidate()
-        1
-    })
-    let _ = dash_frame(h, 0u64)
-    let open_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
-        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
-            .child("driving").child("trips_grp").child("card").child("trips_entry").child("row")
-            .child("end").child("open_btn")
-        match rt.scene.rect_of(id) {
-            .Some(r) => r,
-            .None => ui.Rect.zero()
-        }
-    }) { .Some(v) => v, .None => ui.Rect.zero() }
-    assert open_rect.w > 0.0
-    // Scroll Driving pane to bring bottom group into view if needed.
-    let _ = dash_touch(h, 0, 500.0, 460.0)
-    let _ = dash_touch(h, 1, 500.0, 420.0)
-    let _ = dash_touch(h, 1, 500.0, 280.0)
-    let _ = dash_touch(h, 1, 500.0, 140.0)
-    let _ = dash_touch(h, 2, 500.0, 140.0)
-    let _ = dash_frame(h, 0u64)
-    let open_rect2 = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
-        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
-            .child("driving").child("trips_grp").child("card").child("trips_entry").child("row")
-            .child("end").child("open_btn")
-        match rt.scene.rect_of(id) {
-            .Some(r) => r,
-            .None => ui.Rect.zero()
-        }
-    }) { .Some(v) => v, .None => ui.Rect.zero() }
-    let rx = open_rect2.x + open_rect2.w * 0.5
-    let ry = open_rect2.y + open_rect2.h * 0.5
-    let _ = dash_touch(h, 0, rx, ry)
-    let _ = dash_touch(h, 2, rx, ry)
-    let opened = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.trips_modal_open) {
+    assert scv_row_rect.w > 0.0
+    let _ = dash_touch(h, 0, scv_row_rect.x + scv_row_rect.w * 0.5, scv_row_rect.y + scv_row_rect.h * 0.5)
+    let _ = dash_touch(h, 2, scv_row_rect.x + scv_row_rect.w * 0.5, scv_row_rect.y + scv_row_rect.h * 0.5)
+    let opened_picker = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.sound_sub == SoundSub.ScvPicker) {
         .Some(v) => v
         .None => false
     }
-    assert opened
+    assert opened_picker
+    let _ = dash_frame(h, 0u64)
+    let opt_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
+            .child("sound").child("scv_grp").child("card").child("scv_2").child("row")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r,
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    assert opt_rect.w > 0.0
+    let _ = dash_touch(h, 0, opt_rect.x + opt_rect.w * 0.5, opt_rect.y + opt_rect.h * 0.5)
+    let _ = dash_touch(h, 2, opt_rect.x + opt_rect.w * 0.5, opt_rect.y + opt_rect.h * 0.5)
+    let scv_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.scv_level == 2
+            && rt.model.sound_sub == SoundSub.Main
+            && rt.model.pending_actions.len() >= 1u64
+            && rt.model.pending_actions[0u64] == ACTION_SCV_LEVEL_BASE + 2
+    }) { .Some(v) => v, .None => false }
+    assert scv_ok
+
+    // Driving Trip history row opens the clean Trips sub-screen through the real app wiring.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.settings_section = graphite.SettingsSection.Driving
+        rt.model.driving_sub = DrivingSub.Overview
+        rt.model.pending_actions = []
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let trips_row = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
+            .child("driving").child("trips_grp").child("card").child("trip_history").child("row")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r,
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    assert trips_row.w > 0.0 && trips_row.h == 68.0
+    let _ = dash_touch(h, 0, trips_row.x + trips_row.w * 0.5, trips_row.y + trips_row.h * 0.5)
+    let _ = dash_touch(h, 2, trips_row.x + trips_row.w * 0.5, trips_row.y + trips_row.h * 0.5)
+    let opened_trips = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.screen == Screen.Settings
+            && rt.model.settings_section == graphite.SettingsSection.Driving
+            && rt.model.driving_sub == DrivingSub.Trips
+    }) { .Some(v) => v, .None => false }
+    assert opened_trips
 }
 
 test "scv rebase below boost does not jump up" {

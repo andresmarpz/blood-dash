@@ -102,20 +102,25 @@ pub fn keymap_slot_label(slot: i32) -> str {
     hw_key_label(keymap_slot_code(slot))
 }
 
+/// Readable control name without a raw hardware key code.
+pub fn keymap_slot_name(slot: i32) -> str {
+    hw_key_name(keymap_slot_code(slot))
+}
+
 pub fn keymap_action_label(action: i32) -> str {
     match clamp_keymap_action(action) {
-        0 => "Default / None"
+        0 => "Unassigned"
         1 => "Home"
         2 => "Back"
         3 => "Quick Shade"
-        4 => "Mute Audio"
+        4 => "Mute audio"
         5 => "Night Panel"
-        6 => "Screen Off"
+        6 => "Screen off"
         7 => "CarPlay"
-        8 => "Cycle Audio Source"
-        9 => "Answer / Hang Up Call"
-        10 => "Voice Assistant"
-        _ => "Reverse Camera Peek"
+        8 => "Change source"
+        9 => "Answer / Hang up"
+        10 => "Voice assistant"
+        _ => "Camera peek"
     }
 }
 
@@ -182,12 +187,17 @@ pub fn model_keymap_sync_payload(s: DashModel) -> str {
     encode_keymap(s)
 }
 
-pub fn hw_key_tester_label(s: DashModel) -> str {
+/// Readable last-detected-key value without raw hardware key codes, e.g. "Mode · Short".
+pub fn hw_key_tester_value(s: DashModel) -> str {
     if !s.has_last_hw_key {
-        "Last key pressed: —"
+        "—"
     } else {
-        "Last key pressed: ${hw_key_label(s.last_hw_key_code)} · ${hw_key_type_label(s.last_hw_key_type)}"
+        "${hw_key_name(s.last_hw_key_code)} · ${hw_key_type_label(s.last_hw_key_type)}"
     }
+}
+
+pub fn hw_key_tester_label(s: DashModel) -> str {
+    "Last key pressed: ${hw_key_tester_value(s)}"
 }
 
 pub fn audio_source_label(idx: i32) -> str {
@@ -206,7 +216,7 @@ pub fn audio_source_short_label(idx: i32) -> str {
         1 => "Android"
         2 => "CarPlay"
         3 => "Radio"
-        _ => "USB/AUX"
+        _ => "USB"
     }
 }
 
@@ -220,6 +230,10 @@ pub fn execute_keymap_action(mut s: DashModel, action: i32) {
         1 => {
             s.screen = Screen.Home
             s.connections_sub = ConnectionsSubView.Overview
+            s.driving_sub = DrivingSub.Overview
+            s.display_sub = DisplaySub.Overview
+            s.sound_sub = SoundSub.Main
+            s.system_sub = SystemSub.Main
             s.dock_open = false
             s.quick_shade_open = false
             s.power_dialog_open = false
@@ -228,7 +242,6 @@ pub fn execute_keymap_action(mut s: DashModel, action: i32) {
             s.timezone_query = ""
             s.confirm_kind = ConfirmKind.None
             s.night_panel_open = false
-            s.trips_modal_open = false
             s.call_dtmf_open = false
             s.call_dtmf_sent = ""
             if s.apps.details_open {

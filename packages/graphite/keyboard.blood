@@ -224,27 +224,20 @@ priv fn keyboard_key_style<Msg>(mut v: ui.View<Msg>, kind: KeyboardKeyKind) -> u
         .Char => .Some(c_raised())
         .Func => .Some(keyboard_key_func_bg())
         .Active => .Some(c_active_tint())
-        .Primary => .Some(c_active())
+        .Primary => .Some(c_ink())
         .Disabled => .Some(c_raised())
     }
     let pressed: Option<ui.Color> = match kind {
         .Char => .Some(c_raised_pressed())
         .Func => .Some(keyboard_key_func_pressed())
         .Active => .Some(c_active_tint_pressed())
-        .Primary => .Some(c_active_tint_pressed())
+        .Primary => .Some(c_white_pressed())
         .Disabled => .None
-    }
-    let border = match kind {
-        .Active => c_active()
-        .Primary => c_active_soft()
-        _ => c_line_subtle()
     }
     let opacity: f32 = if kind is .Disabled { 0.38 } else { 1.0 }
     v.style(ui.Style {
         bg
         pressed_bg: pressed
-        border_w: 1.0
-        border: .Some(border)
         radius: 12.0
         opacity
     })
@@ -252,7 +245,8 @@ priv fn keyboard_key_style<Msg>(mut v: ui.View<Msg>, kind: KeyboardKeyKind) -> u
 
 priv fn keyboard_key_text_style<Msg>(mut v: ui.View<Msg>, kind: KeyboardKeyKind) -> ui.StyleId {
     let color = match kind {
-        .Char | .Active | .Primary => c_ink()
+        .Char | .Active => c_ink()
+        .Primary => c_base()
         .Func => c_quiet()
         .Disabled => c_muted()
     }
@@ -489,8 +483,6 @@ pub fn keyboard_overlay<Msg: std.Clone>(
     })
     let preview_st = v.style(ui.Style {
         bg: .Some(c_base())
-        border_w: 1.0
-        border: .Some(c_line())
         radius: 14.0
         pad: ui.Insets.xy(14.0, 0.0)
     })

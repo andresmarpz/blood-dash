@@ -213,8 +213,6 @@ pub fn settings_header<Msg: std.Clone>(
     let back_st = v.style(ui.Style {
         bg: .Some(c_panel())
         pressed_bg: .Some(c_raised())
-        border_w: 1.0
-        border: .Some(c_line_subtle())
         corners: ui.CornerShape.Circle
     })
     let title_st = v.style(ui.Style {
@@ -298,8 +296,6 @@ pub fn carplay_return_pill<Msg: std.Clone>(
     let pill_st = v.style(ui.Style {
         bg: .Some(c_active_tint())
         pressed_bg: .Some(c_active_tint_pressed())
-        border_w: 1.0
-        border: .Some(ui.Color.srgb(0x3Au8, 0x6Au8, 0xA8u8, 0.85))
         radius: 12.0
         pad: ui.Insets.xy(14.0, 0.0)
     })
@@ -364,10 +360,12 @@ priv fn sound_tabs_inner<Msg: std.Clone>(
     let selected_st = v.style(ui.Style {
         bg: .Some(c_line())
         radius: 9.0
+        pad: ui.Insets.xy(18.0, 0.0)
     })
     let unselected_st = v.style(ui.Style {
         pressed_bg: .Some(c_panel())
         radius: 9.0
+        pad: ui.Insets.xy(18.0, 0.0)
     })
     let tab_font = ui.Font.sized(17.0, ui.FACE_MEDIUM)
     let selected_txt_st = v.style(ui.Style {
@@ -392,9 +390,10 @@ priv fn sound_tabs_inner<Msg: std.Clone>(
         text_trim: ui.TextTrim.Cap
     })
 
+    let _ = carplay_connected
+    let _ = on_carplay
     let tabs = sound_tabs_order()
-    let row_gap = if carplay_connected { 20.0 } else { 32.0 }
-    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: row_gap, align: .Center }) { mut v =>
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 32.0, align: .Center }) { mut v =>
         v.row("tray", ui.Box { w: .Hug, h: .Hug, align: .Center, style: tray_st }) { mut v =>
             let i: u64 = 0u64
             while i < 3u64 {
@@ -408,7 +407,8 @@ priv fn sound_tabs_inner<Msg: std.Clone>(
                 v.row(
                     tkey,
                     ui.Box {
-                        w: .Fixed { pt: SOUND_TAB_W }
+                        w: .Hug
+                        min_w: SOUND_TAB_W
                         h: .Fixed { pt: SOUND_TAB_H }
                         align: .Center
                         justify: .Center
@@ -419,12 +419,6 @@ priv fn sound_tabs_inner<Msg: std.Clone>(
                     v.text("lbl", label, txt_st)
                 }
                 i += 1u64
-            }
-        }
-        if carplay_connected {
-            match on_carplay.clone() {
-                .Some(cp_msg) => carplay_return_pill(mut v, "carplay_return", true, cp_msg)
-                .None => {}
             }
         }
         v.text("clock", clock, clock_st)
@@ -712,8 +706,6 @@ pub fn app_key<Msg: std.Clone>(
             vertical: true
             rim_alpha: 0.14
         })
-        border_w: 1.0
-        border: .Some(c_line_subtle())
         radius: sz * 0.21
         clip_children: true
         pressed_opacity: .Some(0.84)
@@ -782,8 +774,6 @@ pub fn app_key<Msg: std.Clone>(
 priv fn dock_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(ui.Color.srgb(0x0Bu8, 0x0Bu8, 0x0Bu8, 0.96))
-        border_w: 1.0
-        border: .Some(ui.Color.srgb(0xFFu8, 0xFFu8, 0xFFu8, 0.08))
         radius: RADIUS_PANEL
         pad: ui.Insets.xy(7.0, 6.0)
         fade_enter: true

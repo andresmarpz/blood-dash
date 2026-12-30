@@ -217,6 +217,14 @@ pub enum DashMsg {
     ToggleMirrorCamera
     ToggleBtAutoResume
     SetSpeedAlert { kmh: i32 }
+    OpenSpeedAlert
+    OpenParked
+    OpenTripHistory
+    OpenTripDetail { idx: i32 }
+    OpenKeyMap
+    OpenObd
+    OpenObdLive
+    OpenObdDtcs
     ToggleMotionLock
     CameraPeek
     SetAudioSource { idx: i32 }
@@ -240,7 +248,12 @@ pub enum DashMsg {
     OpenPairing
     CancelPairing
     ShowBtInfoToast
+    OpenBtSettings
     OpenWifiSettings
+    OpenWifiDetails
+    OpenWifiTechnical
+    OpenWifiSaved
+    OpenSavedWifiDetail { idx: i32 }
     TapWifiNetwork { idx: i32 }
     ToggleSavedNetworks
     ConnectSavedWifi { idx: i32 }
@@ -260,6 +273,8 @@ pub enum DashMsg {
     CloseEqPresets
     SelectEqPreset { idx: i32 }
     ToggleLoudness
+    OpenAudioSource
+    OpenScvPicker
     SetEqBand { band: i32, db: i32 }
     ResetEqFlat
     SetSoundStage { balance: i32, fader: i32 }
@@ -275,6 +290,8 @@ pub enum DashMsg {
     SetSaturation { pct: i32 }
     SetVolumeHudPos { pos: i32 }
     SetVolumeFromHud { pct: i32 }
+    OpenDockShortcuts
+    OpenShadeShortcuts
     ToggleReturnPill
     SetAutoNightMode { mode: i32 }
     SetNightTintMode { mode: i32 }
@@ -298,6 +315,11 @@ pub enum DashMsg {
     ToggleAutoTime
     ToggleGpsRtcSync
     ToggleAutoTimezone
+    OpenManualDateTime
+    OpenHealthDetails
+    OpenBackupRestore
+    OpenAdvancedTools
+    OpenDeveloper
     StepDateTime { field: i32, delta: i32 }
     ApplyManualDateTime
     OpenTimezonePicker
@@ -384,6 +406,10 @@ pub struct DashModel {
     pub screen: Screen = Screen.Home
     pub settings_section: graphite.SettingsSection = graphite.SettingsSection.SoundEq
     pub connections_sub: ConnectionsSubView = ConnectionsSubView.Overview
+    pub driving_sub: DrivingSub = DrivingSub.Overview
+    pub display_sub: DisplaySub = DisplaySub.Overview
+    pub sound_sub: SoundSub = SoundSub.Main
+    pub system_sub: SystemSub = SystemSub.Main
     pub sound_tab: graphite.SoundTab = graphite.SoundTab.Eq
     pub app_category: AppCategory = AppCategory.All
     pub apps: AppsModel = AppsModel {}
@@ -435,7 +461,7 @@ pub struct DashModel {
     pub wifi_secured_mask: i32 = 3
     pub wifi_dbms: [i32; 4] = [-52, -61, -74, -100]
     pub wifi_signals: [i32; 4] = [4, 3, 2, 0]
-    pub wifi_details: str = "192.168.1.42 · GW 192.168.1.1 · DNS 8.8.8.8 · -52 dBm"
+    pub wifi_details: str = "192.168.1.42 · GW 192.168.1.1 · DNS 8.8.8.8 · 433 Mbps · -52 dBm"
     pub wifi_saved: Vec<str> = []
     pub wifi_saved_open: bool = false
     pub wifi_pending_ssid: str = ""
@@ -558,7 +584,6 @@ pub struct DashModel {
     pub trip_min: i32 = 32
     pub avg_kmh: i32 = 34
     pub trip_max_kmh: i32 = 52
-    pub trips_modal_open: bool = false
     pub trips: Vec<TripRecord> = []
     pub parked: ParkedLocation = ParkedLocation {}
     pub next_trip_id: i32 = 4
@@ -1142,7 +1167,10 @@ pub fn trigger_dock_shortcut(mut s: DashModel, shortcut_id: i32) {
             }
         }
         8 => {
-            s.trips_modal_open = true
+            s.screen = Screen.Settings
+            s.settings_section = graphite.SettingsSection.Driving
+            s.driving_sub = DrivingSub.Trips
+            s.dock_open = false
         }
         _ => {
             if !motion_guard(mut s) {
@@ -1267,7 +1295,6 @@ pub fn model_solar_shade_summary(s: DashModel) -> str {
 pub fn open_night_panel(mut s: DashModel) {
     s.dock_open = false
     s.quick_shade_open = false
-    s.trips_modal_open = false
     s.power_dialog_open = false
     s.eq_presets_open = false
     s.timezone_picker_open = false
@@ -1300,6 +1327,29 @@ pub fn refresh_display_automation(mut s: DashModel) -> bool {
 
 pub fn model_parked_summary(s: DashModel) -> str {
     format_parked_summary(
+        s.parked.has_location,
+        s.parked.lat_e5,
+        s.parked.lon_e5,
+        s.parked.time_label.clone(),
+        s.gps_lat_e5,
+        s.gps_lon_e5,
+        s.unit_imperial,
+    )
+}
+
+pub fn model_parked_value(s: DashModel) -> str {
+    format_parked_value(
+        s.parked.has_location,
+        s.parked.lat_e5,
+        s.parked.lon_e5,
+        s.gps_lat_e5,
+        s.gps_lon_e5,
+        s.unit_imperial,
+    )
+}
+
+pub fn model_parked_detail(s: DashModel) -> str {
+    format_parked_detail(
         s.parked.has_location,
         s.parked.lat_e5,
         s.parked.lon_e5,
@@ -1562,6 +1612,41 @@ pub fn format_health_storage(free_tenths: i32, total_tenths: i32) -> str {
     }
 }
 
+/// Compact memory usage percent for the System Health overview (e.g. "60% used").
+pub fn format_health_ram_pct(used_mb: i32, total_mb: i32) -> str {
+    if total_mb <= 0 {
+        return "Unavailable"
+    }
+    let used = if used_mb < 0 { 0 } else if used_mb > total_mb { total_mb } else { used_mb }
+    let pct = std.f32.round(used.to_f32() * 100.0 / total_mb.to_f32()).to_i32()
+    "${clamp_i32(pct, 0, 100)}% used"
+}
+
+priv fn format_tenths_decimal(tenths: i32) -> str {
+    let v = if tenths < 0 { 0 } else { tenths }
+    "${v / 10}.${v % 10}"
+}
+
+priv fn format_gb_compact(tenths: i32) -> str {
+    let v = if tenths < 0 { 0 } else { tenths }
+    if v % 10 == 0 {
+        "${v / 10}"
+    } else {
+        "${v / 10}.${v % 10}"
+    }
+}
+
+/// Storage usage for the System Health overview (e.g. "5.8 of 16 GB used").
+pub fn format_health_storage_used(free_tenths: i32, total_tenths: i32) -> str {
+    let total = if total_tenths < 0 { 0 } else { total_tenths }
+    if total <= 0 {
+        return "Unavailable"
+    }
+    let free = if free_tenths < 0 { 0 } else if free_tenths > total { total } else { free_tenths }
+    let used = total - free
+    "${format_tenths_decimal(used)} of ${format_gb_compact(total)} GB used"
+}
+
 pub fn format_health_cpu_freq(mhz: i32) -> str {
     if mhz <= 0 {
         "Unavailable"
@@ -1737,6 +1822,102 @@ pub fn format_full_date(year: i32, weekday: i32, month: i32, day: i32) -> str {
     "${wd}, ${mo} ${d}, ${format_year4(year)}"
 }
 
+pub struct TimezoneMeta {
+    pub city: str = ""
+    pub country: str = ""
+    pub offset: str = ""
+}
+
+/// Human-readable city, country, and UTC offset for an IANA timezone ID.
+pub fn timezone_meta(tz: str) -> TimezoneMeta {
+    match tz {
+        "UTC" => TimezoneMeta { city: "UTC", country: "", offset: "UTC+0" }
+        "Pacific/Honolulu" => TimezoneMeta { city: "Honolulu", country: "Hawaii", offset: "UTC−10" }
+        "America/Anchorage" => TimezoneMeta { city: "Anchorage", country: "Alaska", offset: "UTC−9" }
+        "America/Los_Angeles" => TimezoneMeta { city: "Los Angeles", country: "United States", offset: "UTC−8" }
+        "America/Phoenix" => TimezoneMeta { city: "Phoenix", country: "United States", offset: "UTC−7" }
+        "America/Denver" => TimezoneMeta { city: "Denver", country: "United States", offset: "UTC−7" }
+        "America/Chicago" => TimezoneMeta { city: "Chicago", country: "United States", offset: "UTC−6" }
+        "America/Mexico_City" => TimezoneMeta { city: "Mexico City", country: "Mexico", offset: "UTC−6" }
+        "America/New_York" => TimezoneMeta { city: "New York", country: "United States", offset: "UTC−5" }
+        "America/Toronto" => TimezoneMeta { city: "Toronto", country: "Canada", offset: "UTC−5" }
+        "America/Halifax" => TimezoneMeta { city: "Halifax", country: "Canada", offset: "UTC−4" }
+        "America/St_Johns" => TimezoneMeta { city: "St. John's", country: "Canada", offset: "UTC−3:30" }
+        "America/Bogota" => TimezoneMeta { city: "Bogotá", country: "Colombia", offset: "UTC−5" }
+        "America/Lima" => TimezoneMeta { city: "Lima", country: "Peru", offset: "UTC−5" }
+        "America/Caracas" => TimezoneMeta { city: "Caracas", country: "Venezuela", offset: "UTC−4" }
+        "America/Panama" => TimezoneMeta { city: "Panama City", country: "Panama", offset: "UTC−5" }
+        "America/Santiago" => TimezoneMeta { city: "Santiago", country: "Chile", offset: "UTC−4" }
+        "America/Argentina/Buenos_Aires" => TimezoneMeta { city: "Buenos Aires", country: "Argentina", offset: "UTC−3" }
+        "America/Montevideo" => TimezoneMeta { city: "Montevideo", country: "Uruguay", offset: "UTC−3" }
+        "America/Sao_Paulo" => TimezoneMeta { city: "São Paulo", country: "Brazil", offset: "UTC−3" }
+        "America/La_Paz" => TimezoneMeta { city: "La Paz", country: "Bolivia", offset: "UTC−4" }
+        "America/Asuncion" => TimezoneMeta { city: "Asunción", country: "Paraguay", offset: "UTC−4" }
+        "America/Guayaquil" => TimezoneMeta { city: "Guayaquil", country: "Ecuador", offset: "UTC−5" }
+        "America/Puerto_Rico" => TimezoneMeta { city: "San Juan", country: "Puerto Rico", offset: "UTC−4" }
+        "America/Havana" => TimezoneMeta { city: "Havana", country: "Cuba", offset: "UTC−5" }
+        "Europe/London" => TimezoneMeta { city: "London", country: "United Kingdom", offset: "UTC+0" }
+        "Europe/Dublin" => TimezoneMeta { city: "Dublin", country: "Ireland", offset: "UTC+0" }
+        "Europe/Lisbon" => TimezoneMeta { city: "Lisbon", country: "Portugal", offset: "UTC+0" }
+        "Europe/Madrid" => TimezoneMeta { city: "Madrid", country: "Spain", offset: "UTC+1" }
+        "Europe/Paris" => TimezoneMeta { city: "Paris", country: "France", offset: "UTC+1" }
+        "Europe/Brussels" => TimezoneMeta { city: "Brussels", country: "Belgium", offset: "UTC+1" }
+        "Europe/Amsterdam" => TimezoneMeta { city: "Amsterdam", country: "Netherlands", offset: "UTC+1" }
+        "Europe/Berlin" => TimezoneMeta { city: "Berlin", country: "Germany", offset: "UTC+1" }
+        "Europe/Zurich" => TimezoneMeta { city: "Zurich", country: "Switzerland", offset: "UTC+1" }
+        "Europe/Rome" => TimezoneMeta { city: "Rome", country: "Italy", offset: "UTC+1" }
+        "Europe/Vienna" => TimezoneMeta { city: "Vienna", country: "Austria", offset: "UTC+1" }
+        "Europe/Prague" => TimezoneMeta { city: "Prague", country: "Czechia", offset: "UTC+1" }
+        "Europe/Warsaw" => TimezoneMeta { city: "Warsaw", country: "Poland", offset: "UTC+1" }
+        "Europe/Stockholm" => TimezoneMeta { city: "Stockholm", country: "Sweden", offset: "UTC+1" }
+        "Europe/Oslo" => TimezoneMeta { city: "Oslo", country: "Norway", offset: "UTC+1" }
+        "Europe/Copenhagen" => TimezoneMeta { city: "Copenhagen", country: "Denmark", offset: "UTC+1" }
+        "Europe/Helsinki" => TimezoneMeta { city: "Helsinki", country: "Finland", offset: "UTC+2" }
+        "Europe/Athens" => TimezoneMeta { city: "Athens", country: "Greece", offset: "UTC+2" }
+        "Europe/Bucharest" => TimezoneMeta { city: "Bucharest", country: "Romania", offset: "UTC+2" }
+        "Europe/Istanbul" => TimezoneMeta { city: "Istanbul", country: "Türkiye", offset: "UTC+3" }
+        "Europe/Kiev" => TimezoneMeta { city: "Kyiv", country: "Ukraine", offset: "UTC+2" }
+        "Europe/Moscow" => TimezoneMeta { city: "Moscow", country: "Russia", offset: "UTC+3" }
+        "Africa/Casablanca" => TimezoneMeta { city: "Casablanca", country: "Morocco", offset: "UTC+1" }
+        "Africa/Lagos" => TimezoneMeta { city: "Lagos", country: "Nigeria", offset: "UTC+1" }
+        "Africa/Cairo" => TimezoneMeta { city: "Cairo", country: "Egypt", offset: "UTC+2" }
+        "Africa/Johannesburg" => TimezoneMeta { city: "Johannesburg", country: "South Africa", offset: "UTC+2" }
+        "Asia/Jerusalem" => TimezoneMeta { city: "Jerusalem", country: "Israel", offset: "UTC+2" }
+        "Asia/Dubai" => TimezoneMeta { city: "Dubai", country: "United Arab Emirates", offset: "UTC+4" }
+        "Asia/Kolkata" => TimezoneMeta { city: "Kolkata", country: "India", offset: "UTC+5:30" }
+        "Asia/Bangkok" => TimezoneMeta { city: "Bangkok", country: "Thailand", offset: "UTC+7" }
+        "Asia/Singapore" => TimezoneMeta { city: "Singapore", country: "Singapore", offset: "UTC+8" }
+        "Asia/Hong_Kong" => TimezoneMeta { city: "Hong Kong", country: "Hong Kong", offset: "UTC+8" }
+        "Asia/Shanghai" => TimezoneMeta { city: "Shanghai", country: "China", offset: "UTC+8" }
+        "Asia/Seoul" => TimezoneMeta { city: "Seoul", country: "South Korea", offset: "UTC+9" }
+        "Asia/Tokyo" => TimezoneMeta { city: "Tokyo", country: "Japan", offset: "UTC+9" }
+        "Australia/Sydney" => TimezoneMeta { city: "Sydney", country: "Australia", offset: "UTC+10" }
+        "Australia/Brisbane" => TimezoneMeta { city: "Brisbane", country: "Australia", offset: "UTC+10" }
+        "Pacific/Auckland" => TimezoneMeta { city: "Auckland", country: "New Zealand", offset: "UTC+12" }
+        _ => TimezoneMeta { city: tz.clone(), country: "", offset: "" }
+    }
+}
+
+/// City-only timezone label for Settings rows (e.g. "America/Montevideo" -> "Montevideo").
+pub fn format_tz_city(tz: str) -> str {
+    timezone_meta(tz).city
+}
+
+/// Readable location label for timezone pickers (e.g. "Montevideo, Uruguay").
+pub fn format_tz_display(tz: str) -> str {
+    let m = timezone_meta(tz)
+    if m.country.len() > 0u64 {
+        "${m.city}, ${m.country}"
+    } else {
+        m.city
+    }
+}
+
+/// UTC offset label (e.g. "UTC−3").
+pub fn format_tz_offset(tz: str) -> str {
+    timezone_meta(tz).offset
+}
+
 pub fn timezone_ids() -> [str; 63] {
     [
         "UTC",
@@ -1821,30 +2002,21 @@ pub fn timezone_is_valid(tz: str) -> bool {
     false
 }
 
-/// Case-insensitive ASCII substring match over IANA timezone IDs; trims outer spaces from the query.
-pub fn timezone_matches(tz: str, query: str) -> bool {
-    let qs: u64 = 0u64
-    let qe = query.len()
-    while qs < qe && query.byte(qs) == 32u8 {
-        qs += 1u64
-    }
-    while qe > qs && query.byte(qe - 1u64) == 32u8 {
-        qe -= 1u64
-    }
-    let qlen = qe - qs
+priv fn str_contains_ascii_ci(haystack: str, needle: str) -> bool {
+    let qlen = needle.len()
     if qlen == 0u64 {
         return true
     }
-    let tlen = tz.len()
-    if qlen > tlen {
+    let hlen = haystack.len()
+    if qlen > hlen {
         return false
     }
     let start = 0u64
-    while start + qlen <= tlen {
+    while start + qlen <= hlen {
         let ok = true
         let j = 0u64
         while j < qlen {
-            if ascii_lower_byte(tz.byte(start + j)) != ascii_lower_byte(query.byte(qs + j)) {
+            if ascii_lower_byte(haystack.byte(start + j)) != ascii_lower_byte(needle.byte(j)) {
                 ok = false
             }
             j += 1u64
@@ -1855,6 +2027,25 @@ pub fn timezone_matches(tz: str, query: str) -> bool {
         start += 1u64
     }
     false
+}
+
+/// Case-insensitive substring match over IANA IDs and readable city/country names.
+pub fn timezone_matches(tz: str, query: str) -> bool {
+    let qs: u64 = 0u64
+    let qe = query.len()
+    while qs < qe && query.byte(qs) == 32u8 {
+        qs += 1u64
+    }
+    while qe > qs && query.byte(qe - 1u64) == 32u8 {
+        qe -= 1u64
+    }
+    if qs >= qe {
+        return true
+    }
+    let trimmed = query[qs..qe].clone()
+    str_contains_ascii_ci(tz, trimmed)
+        || str_contains_ascii_ci(format_tz_display(tz), trimmed)
+        || str_contains_ascii_ci(format_tz_city(tz), trimmed)
 }
 
 pub fn filtered_timezones(query: str) -> Vec<str> {
@@ -1941,8 +2132,6 @@ priv fn draw_dock_action_tile<Msg: std.Clone>(
             vertical: true
             rim_alpha: 0.14
         })
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         radius: 72.0 * 0.21
         clip_children: true
         pressed_opacity: .Some(0.84)
@@ -2222,10 +2411,23 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
 priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
     match s.settings_section {
         graphite.SettingsSection.Driving => {
+            let trip_items: Vec<TripRecord> = Vec.with_capacity<TripRecord>(TRIP_HISTORY_LIMIT)
+            let ti: u64 = 0u64
+            while ti < s.trips.len() && ti < TRIP_HISTORY_LIMIT {
+                trip_items.push(clone_trip_at(s, ti))
+                ti += 1u64
+            }
+            let obd_dtcs_list: Vec<str> = Vec.with_capacity<str>(16u64)
+            let di: u64 = 0u64
+            while di < s.obd_dtcs.len() && di < 16u64 {
+                obd_dtcs_list.push(s.obd_dtcs[di].clone())
+                di += 1u64
+            }
             draw_driving_settings(
                 mut v,
                 "driving",
                 DrivingSettingsProps {
+                    sub_view: s.driving_sub
                     auto_launch_carplay: s.auto_launch_carplay
                     allow_video_driving: s.allow_video_driving
                     reverse_audio: s.reverse_audio
@@ -2233,6 +2435,8 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     mirror_camera: s.mirror_camera
                     bt_auto_resume: s.bt_auto_resume
                     parked_summary: model_parked_summary(s)
+                    parked_value: model_parked_value(s)
+                    parked_detail: model_parked_detail(s)
                     speed_alert_kmh: s.speed_alert_kmh
                     unit_imperial: s.unit_imperial
                     motion_lock_enabled: s.motion_lock_enabled
@@ -2241,6 +2445,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     motion_status: motion_lock_status_label(s)
                     camera_peek_on: s.camera_peek_on
                     keymap_slots: s.keymap_slots
+                    keymap_detected: hw_key_tester_value(s)
                     keymap_live_label: hw_key_tester_label(s)
                     obd_connected: s.obd_connected
                     obd_state_label: model_obd_state_label(s)
@@ -2249,6 +2454,12 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     obd_rpm_text: model_obd_rpm_text(s)
                     obd_ecu_speed_text: model_obd_ecu_speed_text(s)
                     obd_dtcs_text: model_obd_dtcs_text(s)
+                    obd_dtcs: move obd_dtcs_list
+                    trip_km: s.trip_km
+                    trip_min: s.trip_min
+                    avg_kmh: s.avg_kmh
+                    trip_max_kmh: s.trip_max_kmh
+                    trips: move trip_items
                 },
                 DrivingSettingsCallbacks<DashMsg> {
                     on_toggle_auto_carplay: DashMsg.ToggleAutoCarPlay
@@ -2282,6 +2493,51 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     on_obd_disconnect: .Some(DashMsg.ObdDisconnect)
                     on_obd_read_dtcs: .Some(DashMsg.ObdReadDtcs)
                     on_obd_clear_dtcs: .Some(DashMsg.OpenConfirm { kind: ConfirmKind.ClearObdDtcs, subject_idx: 0 })
+                    on_open_speed_alert: .Some(DashMsg.OpenSpeedAlert)
+                    on_open_parked: .Some(DashMsg.OpenParked)
+                    on_open_keymap: .Some(DashMsg.OpenKeyMap)
+                    on_open_obd: .Some(DashMsg.OpenObd)
+                    on_open_obd_live: .Some(DashMsg.OpenObdLive)
+                    on_open_obd_dtcs: .Some(DashMsg.OpenObdDtcs)
+                    on_open_trip_history: .Some(DashMsg.OpenTripHistory)
+                    on_archive_trip: .Some(DashMsg.ArchiveTripReset)
+                    on_clear_trips: .Some(DashMsg.OpenConfirm { kind: ConfirmKind.ClearTrips, subject_idx: 0 })
+                    on_mark_parked: .Some(DashMsg.MarkParkedNow)
+                    on_clear_parked: .Some(DashMsg.ClearParked)
+                    on_open_trip_detail: [
+                        .Some(DashMsg.OpenTripDetail { idx: 0 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 1 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 2 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 3 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 4 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 5 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 6 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 7 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 8 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 9 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 10 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 11 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 12 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 13 }),
+                        .Some(DashMsg.OpenTripDetail { idx: 14 })
+                    ]
+                    on_delete_trip: [
+                        .Some(DashMsg.DeleteTrip { idx: 0 }),
+                        .Some(DashMsg.DeleteTrip { idx: 1 }),
+                        .Some(DashMsg.DeleteTrip { idx: 2 }),
+                        .Some(DashMsg.DeleteTrip { idx: 3 }),
+                        .Some(DashMsg.DeleteTrip { idx: 4 }),
+                        .Some(DashMsg.DeleteTrip { idx: 5 }),
+                        .Some(DashMsg.DeleteTrip { idx: 6 }),
+                        .Some(DashMsg.DeleteTrip { idx: 7 }),
+                        .Some(DashMsg.DeleteTrip { idx: 8 }),
+                        .Some(DashMsg.DeleteTrip { idx: 9 }),
+                        .Some(DashMsg.DeleteTrip { idx: 10 }),
+                        .Some(DashMsg.DeleteTrip { idx: 11 }),
+                        .Some(DashMsg.DeleteTrip { idx: 12 }),
+                        .Some(DashMsg.DeleteTrip { idx: 13 }),
+                        .Some(DashMsg.DeleteTrip { idx: 14 })
+                    ]
                 },
                 |mode| DashMsg.SetReverseAudio { mode },
             )
@@ -2341,6 +2597,12 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                 wifi_saved_list.push(s.wifi_saved[saved_i].clone())
                 saved_i += 1u64
             }
+            let wifi_sec_idx = s.wifi_conn_idx
+            let wifi_current_secured = if wifi_sec_idx >= 0 && wifi_sec_idx < 4 {
+                ((s.wifi_secured_mask >> wifi_sec_idx) & 1) != 0
+            } else {
+                true
+            }
             draw_connections_settings(
                 mut v,
                 "connections",
@@ -2356,6 +2618,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     wifi_saved: move wifi_saved_list
                     wifi_saved_open: s.wifi_saved_open
                     wifi_carplay_conflict: s.carplay_wireless && s.carplay_state == 2
+                    wifi_current_secured
                     auto_reconnect: s.auto_reconnect
                     bt_enabled: s.bt_enabled
                     bt_auto_answer: s.bt_auto_answer
@@ -2371,7 +2634,11 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     on_edit_bt_name: DashMsg.EditBtName
                     on_cancel_pairing: DashMsg.CancelPairing
                     on_choose_wifi: DashMsg.ScanWifi
-                    on_open_saved_networks: DashMsg.ToggleSavedNetworks
+                    on_open_saved_networks: DashMsg.OpenWifiSaved
+                    on_open_bt_settings: .Some(DashMsg.OpenBtSettings)
+                    on_open_wifi_details: .Some(DashMsg.OpenWifiDetails)
+                    on_open_wifi_technical: .Some(DashMsg.OpenWifiTechnical)
+                    on_open_wifi_saved: .Some(DashMsg.OpenWifiSaved)
                     on_toggle_wifi: .Some(DashMsg.ToggleWifi)
                     on_scan_wifi: .Some(DashMsg.ScanWifi)
                     on_connect_wifi: [
@@ -2415,6 +2682,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                 |idx| DashMsg.OpenConfirm { kind: ConfirmKind.ForgetDevice, subject_idx: idx },
                 |idx| DashMsg.ConnectSavedWifi { idx },
                 |idx| DashMsg.ForgetSavedWifi { idx },
+                |idx| DashMsg.OpenSavedWifiDetail { idx },
             )
         }
         graphite.SettingsSection.SoundEq => {
@@ -2422,9 +2690,11 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                 mut v,
                 "sound",
                 SoundSettingsProps {
+                    sub_view: s.sound_sub
                     tab: s.sound_tab
                     preset_name: preset_name_of(s.eq_preset_idx)
                     loudness: s.loudness
+                    bt_auto_resume: s.bt_auto_resume
                     eq_bass: s.eq_bass
                     eq_mid: s.eq_mid
                     eq_treble: s.eq_treble
@@ -2459,6 +2729,9 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                         .Some(DashMsg.SetAudioSource { idx: 3 }),
                         .Some(DashMsg.SetAudioSource { idx: 4 }),
                     ]
+                    on_toggle_bt_auto_resume: .Some(DashMsg.ToggleBtAutoResume)
+                    on_open_audio_source: .Some(DashMsg.OpenAudioSource)
+                    on_open_scv_picker: .Some(DashMsg.OpenScvPicker)
                 },
                 |band, db| DashMsg.SetEqBand { band, db },
                 |pct| DashMsg.SetChannelVolume { channel: 0, pct },
@@ -2474,6 +2747,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                 mut v,
                 "display",
                 DisplaySettingsProps {
+                    sub_view: s.display_sub
                     day_brightness: s.day_brightness
                     night_brightness: s.night_brightness
                     dim_with_headlights: s.dim_with_headlights
@@ -2524,6 +2798,8 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                         .Some(DashMsg.CycleShadeSlot { idx: 3 }),
                     ]
                     on_reset_shortcuts: .Some(DashMsg.ResetShortcuts)
+                    on_open_dock_shortcuts: .Some(DashMsg.OpenDockShortcuts)
+                    on_open_shade_shortcuts: .Some(DashMsg.OpenShadeShortcuts)
                 },
                 |pct| DashMsg.SetDayBrightness { pct },
                 |pct| DashMsg.SetNightBrightness { pct },
@@ -2546,6 +2822,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                         on_restart_carplay: DashMsg.OpenConfirm { kind: ConfirmKind.RestartCarPlay, subject_idx: 0 }
                         on_restart_bt: DashMsg.OpenConfirm { kind: ConfirmKind.RestartBluetooth, subject_idx: 0 }
                         on_restart_unit: DashMsg.OpenConfirm { kind: ConfirmKind.RestartUnit, subject_idx: 0 }
+                        on_reset_bt: .Some(DashMsg.ResetBtModule)
                         on_toggle_quick_wake: DashMsg.ToggleQuickWake
                         on_toggle_touch_beep: DashMsg.ToggleTouchBeep
                         on_open_android_settings: DashMsg.OpenAndroidSettings
@@ -2557,6 +2834,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     mut v,
                     "health",
                     HealthSettingsProps {
+                        sub_view: s.system_sub
                         ram_used_mb: s.health_ram_used_mb
                         ram_total_mb: s.health_ram_total_mb
                         zram_mb: s.health_zram_mb
@@ -2576,6 +2854,10 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                         on_export_diagnostics: DashMsg.ExportDiagnostics
                         on_backup_settings: DashMsg.BackupSettings
                         on_restore_settings: DashMsg.OpenConfirm { kind: ConfirmKind.RestoreSettings, subject_idx: 0 }
+                        on_open_details: .Some(DashMsg.OpenHealthDetails)
+                        on_open_backup_restore: .Some(DashMsg.OpenBackupRestore)
+                        on_open_advanced_tools: .Some(DashMsg.OpenAdvancedTools)
+                        on_open_developer: .Some(DashMsg.OpenDeveloper)
                     },
                 )
             } else {
@@ -2583,6 +2865,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     mut v,
                     "datetime",
                     DateTimeSettingsProps {
+                        sub_view: s.system_sub
                         clock_24h: s.clock_24h
                         unit_imperial: s.unit_imperial
                         temp_fahrenheit: s.temp_fahrenheit
@@ -2610,6 +2893,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                         on_toggle_auto_timezone: DashMsg.ToggleAutoTimezone
                         on_apply_datetime: DashMsg.ApplyManualDateTime
                         on_open_timezone: DashMsg.OpenTimezonePicker
+                        on_open_manual_datetime: .Some(DashMsg.OpenManualDateTime)
                     },
                     |i| DashMsg.SetUnitSystem { imperial: i },
                     |i| DashMsg.SetTemperatureUnit { fahrenheit: i },
@@ -2641,7 +2925,7 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
 priv fn draw_settings(s: DashModel, mut v: ui.View<DashMsg>) {
     let root_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
-        pad: ui.Insets { left: graphite.SPACE_EDGE, top: 18.0, right: graphite.SPACE_EDGE, bottom: 20.0 }
+        pad: ui.Insets { left: graphite.SPACE_EDGE, top: 20.0, right: graphite.SPACE_EDGE, bottom: 20.0 }
     })
     let clk_st = v.style(ui.Style {
         color: .Some(graphite.c_quiet())
@@ -2654,19 +2938,17 @@ priv fn draw_settings(s: DashModel, mut v: ui.View<DashMsg>) {
     v.stack("settings_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("settings_root", ui.Box { w: .Fill, h: .Fill, gap: 20.0, style: root_st }) { mut v =>
             graphite.settings_header(mut v, "hdr", title, DashMsg.BackNav) { mut v =>
-                let cp_connected = model_carplay_connected(s)
                 if s.settings_section == graphite.SettingsSection.SoundEq {
-                    graphite.sound_tabs_carplay(mut v, "stabs", s.sound_tab, clock_str.clone(), cp_connected, .Some(DashMsg.LaunchCarPlay), |tab| DashMsg.SelectSoundTab { tab })
+                    graphite.sound_tabs(mut v, "stabs", s.sound_tab, clock_str.clone(), |tab| DashMsg.SelectSoundTab { tab })
                 } else if s.settings_section == graphite.SettingsSection.System {
-                    system_tabs_carplay(mut v, "stabs", s.system_tab, clock_str.clone(), cp_connected, .Some(DashMsg.LaunchCarPlay), |tab| DashMsg.SelectSystemTab { tab })
+                    system_tabs(mut v, "stabs", s.system_tab, clock_str.clone(), |tab| DashMsg.SelectSystemTab { tab })
                 } else {
                     v.row("trailing_row", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
-                        graphite.carplay_return_pill(mut v, "carplay_return", cp_connected, DashMsg.LaunchCarPlay)
                         v.text("clk", clock_str.clone(), clk_st)
                     }
                 }
             }
-            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 24.0 }) { mut v =>
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 32.0 }) { mut v =>
                 graphite.settings_rail(mut v, "rail", s.settings_section, |section| DashMsg.SelectSection { section })
                 v.col("pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     draw_settings_content(s, mut v)
@@ -2694,11 +2976,13 @@ priv fn draw_settings(s: DashModel, mut v: ui.View<DashMsg>) {
                 TimezonePickerProps {
                     query: s.timezone_query.clone()
                     current: s.timezone_id.clone()
+                    auto_timezone: s.auto_timezone
                 },
                 |tz| DashMsg.SelectTimezone { tz: tz.clone() },
                 DashMsg.CloseTimezonePicker,
                 DashMsg.OpenTimezoneSearch,
                 DashMsg.ClearTimezoneSearch,
+                DashMsg.ToggleAutoTimezone,
             )
         }
 
@@ -2794,7 +3078,6 @@ priv fn draw_status_toast(s: DashModel, mut v: ui.View<DashMsg>) {
         || s.confirm_kind != ConfirmKind.None
         || s.eq_presets_open
         || s.timezone_picker_open
-        || s.trips_modal_open
         || s.keyboard.open
         || s.call_dtmf_open
         || s.apps.details_open
@@ -2816,8 +3099,6 @@ priv fn draw_status_toast(s: DashModel, mut v: ui.View<DashMsg>) {
     })
     let pill_st = v.style(ui.Style {
         bg: .Some(graphite.c_panel())
-        border_w: 1.0
-        border: .Some(graphite.c_line())
         radius: 18.0
         pad: ui.Insets { left: 16.0, top: 12.0, right: 12.0, bottom: 12.0 }
         shadow_blur: 16.0
@@ -2976,39 +3257,6 @@ priv fn draw_keyboard(s: DashModel, mut v: ui.View<DashMsg>) {
 
 /// Shared global overlay layer invoked from every screen stack (lowest to highest precedence):
 /// floating call banner, quick shade, power modal, confirm modal, toast, volume HUD, keyboard, wake shield.
-priv fn draw_trips_modal(s: DashModel, mut v: ui.View<DashMsg>) {
-    if !s.trips_modal_open {
-        return
-    }
-    let list = clone_trips_for_model(s)
-    trips_modal_overlay(
-        mut v,
-        "trips_modal",
-        true,
-        TripsModalProps {
-            parked_summary: model_parked_summary(s)
-            parked_has_location: s.parked.has_location
-            parked_lat_e5: s.parked.lat_e5
-            parked_lon_e5: s.parked.lon_e5
-            parked_time_label: s.parked.time_label.clone()
-            current_distance_km: s.trip_km
-            current_minutes: s.trip_min
-            current_avg_kmh: s.avg_kmh
-            current_max_kmh: s.trip_max_kmh
-            unit_imperial: s.unit_imperial
-            trips: list
-        },
-        TripsModalCallbacks<DashMsg> {
-            on_close: DashMsg.CloseTrips
-            on_mark_parked: DashMsg.MarkParkedNow
-            on_clear_parked: DashMsg.ClearParked
-            on_archive_reset: DashMsg.ArchiveTripReset
-            on_clear_all: DashMsg.ClearTrips
-        },
-        |idx| DashMsg.DeleteTrip { idx },
-    )
-}
-
 priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
     if s.screen != Screen.Home && s.call_state != CallState.None {
         draw_global_call_banner(s, mut v)
@@ -3047,7 +3295,6 @@ priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
         )
     }
 
-    draw_trips_modal(s, mut v)
     draw_status_toast(s, mut v)
     draw_volume_hud(s, mut v)
     draw_keyboard(s, mut v)
@@ -3332,6 +3579,84 @@ pub fn wake_screen(mut s: DashModel) -> bool {
     true
 }
 
+priv fn connections_back_target(sub: ConnectionsSubView) -> ConnectionsSubView {
+    match sub {
+        ConnectionsSubView.WifiTechnical => ConnectionsSubView.WifiDetails
+        ConnectionsSubView.WifiDetails => ConnectionsSubView.Wifi
+        ConnectionsSubView.WifiSavedDetail { idx } => {
+            let _ = idx
+            ConnectionsSubView.WifiSaved
+        }
+        ConnectionsSubView.WifiSaved => ConnectionsSubView.Wifi
+        _ => ConnectionsSubView.Overview
+    }
+}
+
+priv fn reset_settings_subs(mut s: DashModel) {
+    s.connections_sub = ConnectionsSubView.Overview
+    s.driving_sub = DrivingSub.Overview
+    s.display_sub = DisplaySub.Overview
+    s.sound_sub = SoundSub.Main
+    s.system_sub = SystemSub.Main
+}
+
+priv fn driving_back_target(sub: DrivingSub) -> DrivingSub {
+    match sub {
+        DrivingSub.SpeedAlert => DrivingSub.Overview
+        DrivingSub.Trips => DrivingSub.Overview
+        DrivingSub.TripHistory => DrivingSub.Trips
+        DrivingSub.TripDetail { idx: _ } => DrivingSub.TripHistory
+        DrivingSub.Parked => DrivingSub.Overview
+        DrivingSub.KeyMap => DrivingSub.Overview
+        DrivingSub.Obd => DrivingSub.Overview
+        DrivingSub.ObdLive => DrivingSub.Obd
+        DrivingSub.ObdDtcs => DrivingSub.Obd
+        _ => DrivingSub.Overview
+    }
+}
+
+priv fn display_back_target(sub: DisplaySub) -> DisplaySub {
+    match sub {
+        DisplaySub.DockShortcuts => DisplaySub.Overview
+        DisplaySub.ShadeShortcuts => DisplaySub.Overview
+        _ => DisplaySub.Overview
+    }
+}
+
+priv fn sound_back_target(sub: SoundSub) -> SoundSub {
+    match sub {
+        SoundSub.AudioSource => SoundSub.Main
+        SoundSub.ScvPicker => SoundSub.Main
+        _ => SoundSub.Main
+    }
+}
+
+priv fn system_back_target(sub: SystemSub) -> SystemSub {
+    match sub {
+        SystemSub.Developer => SystemSub.AdvancedTools
+        SystemSub.ManualDateTime => SystemSub.Main
+        SystemSub.HealthDetails => SystemSub.Main
+        SystemSub.BackupRestore => SystemSub.Main
+        SystemSub.AdvancedTools => SystemSub.Main
+        _ => SystemSub.Main
+    }
+}
+
+priv fn open_driving_sub(mut s: DashModel, sub: DrivingSub) {
+    s.screen = Screen.Settings
+    s.settings_section = graphite.SettingsSection.Driving
+    s.driving_sub = sub
+    s.dock_open = false
+    s.quick_shade_open = false
+    s.eq_presets_open = false
+    s.timezone_picker_open = false
+    s.timezone_query = ""
+    s.confirm_kind = ConfirmKind.None
+    s.call_dtmf_open = false
+    s.call_dtmf_sent = ""
+    s.dismiss_keyboard()
+}
+
 /// Handles Android Back in strict overlay/sub-view/screen priority order.
 /// Returns true when Back was handled, false when already idle on Home.
 pub fn nav_back(mut s: DashModel) -> bool {
@@ -3340,10 +3665,6 @@ pub fn nav_back(mut s: DashModel) -> bool {
     }
     if s.night_panel_open {
         s.night_panel_open = false
-        return true
-    }
-    if s.trips_modal_open {
-        s.trips_modal_open = false
         return true
     }
     if s.keyboard.open {
@@ -3397,15 +3718,30 @@ pub fn nav_back(mut s: DashModel) -> bool {
         s.pending_actions.push(ACTION_FILES_NAV_UP)
         return true
     }
-    if s.screen == Screen.Settings
-        && s.settings_section == graphite.SettingsSection.Connections
-        && s.connections_sub != ConnectionsSubView.Overview
-    {
-        s.connections_sub = ConnectionsSubView.Overview
-        return true
+    if s.screen == Screen.Settings {
+        if s.settings_section == graphite.SettingsSection.Driving && s.driving_sub != DrivingSub.Overview {
+            s.driving_sub = driving_back_target(s.driving_sub)
+            return true
+        }
+        if s.settings_section == graphite.SettingsSection.Display && s.display_sub != DisplaySub.Overview {
+            s.display_sub = display_back_target(s.display_sub)
+            return true
+        }
+        if s.settings_section == graphite.SettingsSection.SoundEq && s.sound_sub != SoundSub.Main {
+            s.sound_sub = sound_back_target(s.sound_sub)
+            return true
+        }
+        if s.settings_section == graphite.SettingsSection.System && s.system_sub != SystemSub.Main {
+            s.system_sub = system_back_target(s.system_sub)
+            return true
+        }
+        if s.settings_section == graphite.SettingsSection.Connections && s.connections_sub != ConnectionsSubView.Overview {
+            s.connections_sub = connections_back_target(s.connections_sub)
+            return true
+        }
     }
     if s.screen != Screen.Home {
-        s.connections_sub = ConnectionsSubView.Overview
+        reset_settings_subs(mut s)
         s.screen = Screen.Home
         return true
     }
@@ -3416,6 +3752,10 @@ pub fn nav_back(mut s: DashModel) -> bool {
 pub fn on_home_resume(mut s: DashModel) -> bool {
     let changed = s.screen != Screen.Home
         || s.connections_sub != ConnectionsSubView.Overview
+        || s.driving_sub != DrivingSub.Overview
+        || s.display_sub != DisplaySub.Overview
+        || s.sound_sub != SoundSub.Main
+        || s.system_sub != SystemSub.Main
         || s.dock_open
         || s.quick_shade_open
         || s.power_dialog_open
@@ -3431,13 +3771,11 @@ pub fn on_home_resume(mut s: DashModel) -> bool {
         || s.call_dtmf_open
         || s.call_dtmf_sent.len() > 0u64
         || s.night_panel_open
-        || s.trips_modal_open
     s.night_panel_open = false
-    s.trips_modal_open = false
     s.call_dtmf_open = false
     s.call_dtmf_sent = ""
     s.screen = Screen.Home
-    s.connections_sub = ConnectionsSubView.Overview
+    reset_settings_subs(mut s)
     s.dock_open = false
     s.quick_shade_open = false
     s.power_dialog_open = false
@@ -3526,7 +3864,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.OpenSettings => {
             s.dock_open = false
             s.quick_shade_open = false
-            s.connections_sub = ConnectionsSubView.Overview
+            reset_settings_subs(mut s)
             s.screen = Screen.Settings
         }
         DashMsg.OpenBluetoothSettings => {
@@ -3537,17 +3875,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.connections_sub = ConnectionsSubView.Overview
         }
         DashMsg.BackNav => {
-            if s.timezone_picker_open {
-                s.timezone_picker_open = false
-                s.timezone_query = ""
-            } else if s.screen == Screen.Settings
-                && s.settings_section == graphite.SettingsSection.Connections
-                && s.connections_sub != ConnectionsSubView.Overview
-            {
-                s.connections_sub = ConnectionsSubView.Overview
-            } else {
-                s.screen = Screen.Home
-            }
+            let _ = nav_back(mut s)
         }
         DashMsg.BackHome => {
             if s.screen == Screen.AppLibrary && s.apps.details_open {
@@ -3555,7 +3883,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             } else if s.screen == Screen.Files && s.files.host_backed && s.files.subpath.len() > 0u64 {
                 s.pending_actions.push(ACTION_FILES_NAV_UP)
             } else {
-                s.connections_sub = ConnectionsSubView.Overview
+                reset_settings_subs(mut s)
                 s.screen = Screen.Home
             }
         }
@@ -3656,6 +3984,11 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                     } else {
                         s.pending_actions.push(ACTION_OBD_CLEAR_DTCS)
                     }
+                }
+                ConfirmKind.ClearTrips => {
+                    s.trips = []
+                    s.pending_actions.push(ACTION_TRIP_CLEAR_ALL)
+                    s.driving_sub = DrivingSub.TripHistory
                 }
                 ConfirmKind.None => {}
             }
@@ -3805,12 +4138,15 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         // Settings navigation
         DashMsg.SelectSection { section } => {
             s.settings_section = section
-            s.connections_sub = ConnectionsSubView.Overview
+            reset_settings_subs(mut s)
             s.eq_presets_open = false
             s.timezone_picker_open = false
             s.timezone_query = ""
         }
-        DashMsg.SelectSoundTab { tab } => s.sound_tab = tab
+        DashMsg.SelectSoundTab { tab } => {
+            s.sound_tab = tab
+            s.sound_sub = SoundSub.Main
+        }
 
         // Driving settings
         DashMsg.ToggleAutoCarPlay => {
@@ -3844,7 +4180,20 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.speed_alert_active = false
             s.pending_actions.push(ACTION_SPEED_ALERT_BASE + speed_alert_to_index(n))
             update_speed_alert(mut s)
+            s.driving_sub = DrivingSub.Overview
         }
+        DashMsg.OpenSpeedAlert => open_driving_sub(mut s, DrivingSub.SpeedAlert)
+        DashMsg.OpenParked => open_driving_sub(mut s, DrivingSub.Parked)
+        DashMsg.OpenTripHistory => open_driving_sub(mut s, DrivingSub.TripHistory)
+        DashMsg.OpenTripDetail { idx } => {
+            s.screen = Screen.Settings
+            s.settings_section = graphite.SettingsSection.Driving
+            s.driving_sub = DrivingSub.TripDetail { idx }
+        }
+        DashMsg.OpenKeyMap => open_driving_sub(mut s, DrivingSub.KeyMap)
+        DashMsg.OpenObd => open_driving_sub(mut s, DrivingSub.Obd)
+        DashMsg.OpenObdLive => open_driving_sub(mut s, DrivingSub.ObdLive)
+        DashMsg.OpenObdDtcs => open_driving_sub(mut s, DrivingSub.ObdDtcs)
         DashMsg.ToggleMotionLock => {
             s.motion_lock_enabled = !s.motion_lock_enabled
             if !s.motion_lock_enabled {
@@ -3861,7 +4210,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.audio_source = src
             s.pending_actions.push(ACTION_SET_AUDIO_SOURCE_BASE + src)
             set_toast(mut s, "Audio source: ${audio_source_label(src)}")
+            s.sound_sub = SoundSub.Main
         }
+        DashMsg.OpenAudioSource => s.sound_sub = SoundSub.AudioSource
+        DashMsg.OpenScvPicker => s.sound_sub = SoundSub.ScvPicker
         DashMsg.CycleKeyBinding { idx } => {
             let i = clamp_i32(idx, 0, (KEYMAP_SLOT_COUNT - 1u64).to_i32()).to_u64()
             s.keymap_slots[i] = next_keymap_action(s.keymap_slots[i])
@@ -3877,12 +4229,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.ObdReadDtcs => s.pending_actions.push(ACTION_OBD_READ_DTCS)
 
         // Trips & parked
-        DashMsg.OpenTrips => {
-            s.dock_open = false
-            s.quick_shade_open = false
-            s.trips_modal_open = true
+        DashMsg.OpenTrips => open_driving_sub(mut s, DrivingSub.Trips)
+        DashMsg.CloseTrips => {
+            s.driving_sub = DrivingSub.Overview
         }
-        DashMsg.CloseTrips => s.trips_modal_open = false
         DashMsg.ArchiveTripReset => {
             model_archive_current_trip(mut s)
             s.pending_actions.push(ACTION_TRIP_ARCHIVE_RESET)
@@ -3892,6 +4242,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             if c >= 0 && c.to_u64() < s.trips.len() {
                 model_delete_trip(mut s, c)
                 s.pending_actions.push(ACTION_TRIP_DELETE_IDX + c)
+                match s.driving_sub {
+                    DrivingSub.TripDetail { idx: _ } => s.driving_sub = DrivingSub.TripHistory
+                    _ => {}
+                }
             }
         }
         DashMsg.ClearTrips => {
@@ -3912,8 +4266,18 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.OpenPairing => {
             s.connections_sub = ConnectionsSubView.Pairing
             s.pending_actions.push(ACTION_BT_PAIR)
+            if !s.host_bt_active {
+                bt_seed_demo_discovery(mut s)
+                s.bt_scanning = true
+            } else if bt_guard_scan(mut s) {
+                s.bt_scanning = true
+                s.pending_actions.push(ACTION_BT_SCAN_START)
+            }
         }
-        DashMsg.CancelPairing => s.connections_sub = ConnectionsSubView.Overview
+        DashMsg.CancelPairing => {
+            s.connections_sub = ConnectionsSubView.Overview
+            s.bt_scanning = false
+        }
         DashMsg.ShowBtInfoToast => {
             set_toast(mut s, "Bluetooth: ${s.bt_name}")
         }
@@ -4003,7 +4367,17 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.confirm_kind = ConfirmKind.ResetBtModule
             s.confirm_subject_idx = 0
         }
+        DashMsg.OpenBtSettings => s.connections_sub = ConnectionsSubView.BtSettings
         DashMsg.OpenWifiSettings => s.connections_sub = ConnectionsSubView.Wifi
+        DashMsg.OpenWifiDetails => s.connections_sub = ConnectionsSubView.WifiDetails
+        DashMsg.OpenWifiTechnical => s.connections_sub = ConnectionsSubView.WifiTechnical
+        DashMsg.OpenWifiSaved => s.connections_sub = ConnectionsSubView.WifiSaved
+        DashMsg.OpenSavedWifiDetail { idx } => {
+            let n = s.wifi_saved.len().to_i32()
+            if idx >= 0 && idx < n {
+                s.connections_sub = ConnectionsSubView.WifiSavedDetail { idx }
+            }
+        }
         DashMsg.TapWifiNetwork { idx } => {
             let i = clamp_i32(idx, 0, 3)
             let raw = s.wifi_scan_ssids[i.to_u64()].clone()
@@ -4055,6 +4429,13 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                     set_toast(mut s, "Forgot ${ssid}")
                 }
             }
+            match s.connections_sub {
+                ConnectionsSubView.WifiSavedDetail { idx: saved_idx } => {
+                    let _ = saved_idx
+                    s.connections_sub = ConnectionsSubView.WifiSaved
+                }
+                _ => {}
+            }
         }
         DashMsg.ForgetWifi => {
             if s.wifi_ssid.len() > 0u64 {
@@ -4062,6 +4443,11 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 s.push_command(CMD_WIFI_FORGET_SAVED, ssid)
                 s.forget_local_ssid(ssid)
                 set_toast(mut s, "Forgot ${ssid}")
+            }
+            match s.connections_sub {
+                ConnectionsSubView.WifiDetails => s.connections_sub = ConnectionsSubView.Wifi
+                ConnectionsSubView.WifiTechnical => s.connections_sub = ConnectionsSubView.Wifi
+                _ => {}
             }
         }
         DashMsg.DisconnectWifi => {
@@ -4093,11 +4479,19 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         }
         DashMsg.TogglePreferredPhone { idx } => {
             let c = clamp_i32(idx, 0, 3)
-            s.preferred_phone_idx = c
-            let mac = s.paired_macs[c.to_u64()].clone()
-            if mac.len() > 0u64 {
-                s.bt_preferred_mac = mac.clone()
-                s.push_command(CMD_BT_SET_PREFERRED, mac)
+            if bt_phone_preferred(s, c) {
+                s.preferred_phone_idx = -1
+                s.bt_preferred_mac = ""
+                s.push_command(CMD_BT_SET_PREFERRED, "")
+            } else {
+                s.preferred_phone_idx = c
+                let mac = s.paired_macs[c.to_u64()].clone()
+                if mac.len() > 0u64 {
+                    s.bt_preferred_mac = mac.clone()
+                    s.push_command(CMD_BT_SET_PREFERRED, mac)
+                } else {
+                    s.bt_preferred_mac = ""
+                }
             }
         }
         DashMsg.ToggleAutoReconnect => {
@@ -4123,6 +4517,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             if lvl == 0 && was_boosted {
                 s.pending_actions.push(ACTION_SCV_APPLY_VOLUME + s.vol_media)
             }
+            s.sound_sub = SoundSub.Main
         }
         DashMsg.OpenEqPresets => s.eq_presets_open = true
         DashMsg.CloseEqPresets => s.eq_presets_open = false
@@ -4255,6 +4650,8 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.return_pill_enabled = !s.return_pill_enabled
             s.pending_actions.push(ACTION_RETURN_PILL_BASE + if s.return_pill_enabled { 1 } else { 0 })
         }
+        DashMsg.OpenDockShortcuts => s.display_sub = DisplaySub.DockShortcuts
+        DashMsg.OpenShadeShortcuts => s.display_sub = DisplaySub.ShadeShortcuts
         DashMsg.SetAutoNightMode { mode } => {
             let m = clamp_i32(mode, 0, 2)
             s.auto_night_mode = m
@@ -4289,7 +4686,15 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.touch_beep = !s.touch_beep
             s.pending_actions.push(6100 + if s.touch_beep { 1 } else { 0 })
         }
-        DashMsg.SelectSystemTab { tab } => s.system_tab = tab
+        DashMsg.SelectSystemTab { tab } => {
+            s.system_tab = tab
+            s.system_sub = SystemSub.Main
+        }
+        DashMsg.OpenManualDateTime => s.system_sub = SystemSub.ManualDateTime
+        DashMsg.OpenHealthDetails => s.system_sub = SystemSub.HealthDetails
+        DashMsg.OpenBackupRestore => s.system_sub = SystemSub.BackupRestore
+        DashMsg.OpenAdvancedTools => s.system_sub = SystemSub.AdvancedTools
+        DashMsg.OpenDeveloper => s.system_sub = SystemSub.Developer
         DashMsg.ToggleAutoZram => {
             s.auto_zram_enabled = !s.auto_zram_enabled
             s.pending_actions.push(ACTION_AUTO_ZRAM_BASE + if s.auto_zram_enabled { 1 } else { 0 })
@@ -4331,6 +4736,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 s.gps_rtc_synced_label = "Network"
             }
             s.pending_actions.push(6830 + if s.auto_time { 1 } else { 0 })
+            if s.auto_time && s.system_sub == SystemSub.ManualDateTime {
+                s.system_sub = SystemSub.Main
+            }
         }
         DashMsg.ToggleGpsRtcSync => {
             s.gps_rtc_sync = !s.gps_rtc_sync

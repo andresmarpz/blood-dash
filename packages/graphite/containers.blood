@@ -75,7 +75,7 @@ pub fn containers_power_icon<Msg>(
 }
 
 // ---------- 1. Panel ----------
-/// Generic Graphite card container (`#202020`, `22px` radius, `1px` subtle border).
+/// Generic Graphite card container (`#202020`, `22px` radius, borderless).
 pub fn panel<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -125,8 +125,6 @@ pub fn settings_group<Msg>(
 
     let card_st = v.style(ui.Style {
         bg: .Some(c_panel())
-        border_w: 1.0
-        border: .Some(c_line_subtle())
         radius: 16.0
         pad: ui.Insets.xy(12.0, 0.0)
     })

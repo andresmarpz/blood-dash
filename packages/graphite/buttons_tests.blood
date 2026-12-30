@@ -249,8 +249,8 @@ test "tool and back_button geometry, colors, shapes, and click dispatch" {
     let wifi_st = node_style(w, wifi_on)
     assert wifi_st.bg == .Some(ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0))
     assert wifi_st.radius == 16.0
-    assert wifi_st.border_w == 1.0
-    assert wifi_st.border == .Some(c_line_subtle())
+    assert wifi_st.border_w == 0.0
+    assert wifi_st.border == .None
 
     let bt_st = node_style(w, bt_off)
     assert bt_st.bg == .Some(c_panel())
@@ -262,8 +262,8 @@ test "tool and back_button geometry, colors, shapes, and click dispatch" {
     assert back_st.corners == ui.CornerShape.Circle
     assert back_st.bg == .Some(c_panel())
     assert back_st.pressed_bg == .Some(c_raised())
-    assert back_st.border_w == 1.0
-    assert back_st.border == .Some(c_line_subtle())
+    assert back_st.border_w == 0.0
+    assert back_st.border == .None
 
     click_node(mut w, mut s, wifi_on, draw_chrome)
     assert s.clicks == 1

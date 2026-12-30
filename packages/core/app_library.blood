@@ -149,8 +149,6 @@ pub fn draw_app_library_clock_carplay<Msg: std.Clone>(
     let pill_st = v.style(ui.Style {
         bg: .Some(graphite.c_panel())
         pressed_bg: .Some(graphite.c_raised())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         radius: graphite.RADIUS_CONTROL
         pad: ui.Insets.xy(16.0, 0.0)
     })
@@ -187,17 +185,11 @@ pub fn draw_app_library_clock_carplay<Msg: std.Clone>(
                 graphite.back_button(mut v, "back", on_back.clone())
                 v.text("title", "App library", title_st)
             }
-            if carplay_connected || clock.len() > 0u64 {
+            let _ = carplay_connected
+            let _ = on_carplay.clone()
+            if clock.len() > 0u64 {
                 v.row("status", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-                    if carplay_connected {
-                        match on_carplay.clone() {
-                            .Some(cp_msg) => graphite.carplay_return_pill(mut v, "carplay_return", true, cp_msg)
-                            .None => {}
-                        }
-                    }
-                    if clock.len() > 0u64 {
-                        v.text("clock", clock.clone(), clk_st)
-                    }
+                    v.text("clock", clock.clone(), clk_st)
                 }
             }
             v.row(
@@ -665,11 +657,9 @@ priv fn app_filter_pill<Msg: std.Clone>(
 ) {
     let is_active = filter == active
     let st = v.style(ui.Style {
-        bg: .Some(if is_active { graphite.c_active_tint() } else { graphite.c_panel() })
-        pressed_bg: .Some(if is_active { graphite.c_active_tint_pressed() } else { graphite.c_raised() })
-        border_w: 1.0
-        border: .Some(if is_active { graphite.c_active() } else { graphite.c_line_subtle() })
-        radius: 12.0
+        bg: .Some(if is_active { graphite.c_line() } else { graphite.c_base() })
+        pressed_bg: .Some(graphite.c_raised())
+        radius: 9.0
     })
     let txt = v.style(ui.Style {
         color: .Some(if is_active { graphite.c_ink() } else { graphite.c_quiet() })
@@ -702,6 +692,7 @@ pub fn draw_app_library_dynamic<Msg: std.Clone>(
     on_launch: |str| -> Msg,
     on_manage: |str| -> Msg,
 ) {
+    let _ = carplay_connected
     let root_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
         pad: ui.Insets {
@@ -733,8 +724,6 @@ pub fn draw_app_library_dynamic<Msg: std.Clone>(
     })
     let card_st = v.style(ui.Style {
         bg: .Some(graphite.c_panel())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         radius: 16.0
         pad: ui.Insets.xy(12.0, 10.0)
     })
@@ -747,24 +736,14 @@ pub fn draw_app_library_dynamic<Msg: std.Clone>(
         radius: 12.0
     })
     let search_btn_st = v.style(ui.Style {
-        bg: .Some(graphite.c_panel())
+        bg: .Some(ui.Color.srgb(0x26u8, 0x26u8, 0x26u8, 1.0))
         pressed_bg: .Some(graphite.c_raised())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
-        radius: 12.0
-        pad: ui.Insets.xy(12.0, 0.0)
-    })
-    let search_btn_txt = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
-        text_trim: ui.TextTrim.Cap
+        radius: 15.0
     })
     let manage_st = v.style(ui.Style {
         bg: .Some(graphite.c_raised())
         pressed_bg: .Some(graphite.c_line())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
-        radius: 10.0
+        radius: 12.0
         pad: ui.Insets.xy(10.0, 0.0)
     })
     let manage_txt = v.style(ui.Style {
@@ -774,8 +753,6 @@ pub fn draw_app_library_dynamic<Msg: std.Clone>(
     })
     let chip_st = v.style(ui.Style {
         bg: .Some(graphite.c_active_tint())
-        border_w: 1.0
-        border: .Some(graphite.c_active())
         radius: 12.0
         pad: ui.Insets.xy(12.0, 0.0)
     })
@@ -800,12 +777,6 @@ pub fn draw_app_library_dynamic<Msg: std.Clone>(
                 v.text("title", "App library", title_st)
             }
             v.row("status", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-                if carplay_connected {
-                    match actions.on_carplay.clone() {
-                        .Some(cp_msg) => graphite.carplay_return_pill(mut v, "carplay_return", true, cp_msg)
-                        .None => {}
-                    }
-                }
                 if clock.len() > 0u64 {
                     v.text("clock", clock.clone(), clk_st)
                 }
@@ -817,17 +788,15 @@ pub fn draw_app_library_dynamic<Msg: std.Clone>(
                 v.row(
                     "search_btn",
                     ui.Box {
-                        w: .Hug
-                        h: .Fixed { pt: APP_LIB_FILTER_PILL_H }
-                        gap: 6.0
+                        w: .Fixed { pt: 56.0 }
+                        h: .Fixed { pt: 56.0 }
                         align: .Center
                         justify: .Center
                         style: search_btn_st
                     },
                 ) { mut v =>
                     v.on_click(actions.on_search.clone())
-                    graphite.phosphor_icon(mut v, "ic", graphite.PhosphorIcon.MagnifyingGlass, 16.0, graphite.c_quiet())
-                    v.text("lbl", "Search", search_btn_txt)
+                    graphite.phosphor_icon(mut v, "ic", graphite.PhosphorIcon.MagnifyingGlass, 24.0, graphite.c_ink())
                 }
                 app_filter_pill(mut v, .All, model.filter, actions.on_filter_all.clone())
                 app_filter_pill(mut v, .Pinned, model.filter, actions.on_filter_pinned.clone())
@@ -1065,8 +1034,6 @@ pub fn app_details_modal<Msg: std.Clone>(
     })
     let badge_st = v.style(ui.Style {
         bg: .Some(graphite.c_raised())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         radius: 10.0
         pad: ui.Insets.xy(10.0, 4.0)
     })

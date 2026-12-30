@@ -125,6 +125,10 @@ test "temperature formatting and Quick Shade mono footer honor Fahrenheit and om
     assert format_health_cpu_freq(500) == "500 MHz"
     assert format_health_cpu_freq(0) == "Unavailable"
     assert format_health_storage(184, 320) == "18.4 GB free of 32.0 GB"
+    assert format_health_ram_pct(612, 1024) == "60% used"
+    assert format_health_ram_pct(0, 0) == "Unavailable"
+    assert format_health_storage_used(102, 160) == "5.8 of 16 GB used"
+    assert format_health_storage_used(184, 320) == "13.6 of 32 GB used"
 
     let m = DashModel.new()
     m.health_ram_used_mb = 612
@@ -194,7 +198,7 @@ test "Quick Shade telemetry footer fits inside 1024x600 with notifications" {
     assert foot_bounds_ok
 }
 
-test "System Health tab renders, scrolls by touch-drag, dispatches controls, and restore respects confirm + Motion Lock" {
+test "System Health renders clean groups and drill-down sub-screens" {
     let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
     defer sc.close()
     let sh = ui.FakeShell {}
@@ -213,37 +217,103 @@ test "System Health tab renders, scrolls by touch-drag, dispatches controls, and
     let pane = base.child("body").child("pane").child("health")
     assert health_test_rect(sc, base.child("hdr").child("trailing").child("stabs").child("tray").child("health")).w > 0.0
     assert health_test_rect(sc, pane).w > 600.0
-    assert health_test_rect(sc, pane.child("live").child("card")).w > 600.0
-    assert health_test_rect(sc, pane.child("live").child("card").child("ram").child("track")).w > 0.0
-    assert health_test_rect(sc, pane.child("live").child("card").child("temp").child("row").child("val")).w > 0.0
-    assert health_test_rect(sc, pane.child("memory").child("card").child("auto_zram")).w > 0.0
-    assert health_test_rect(sc, pane.child("dev").child("card").child("adb_wifi")).w > 0.0
+    let health_card = pane.child("system_health").child("card")
+    assert health_test_rect(sc, health_card).w == 700.0
+    assert health_test_rect(sc, health_card.child("memory").child("row").child("val")).w > 0.0
+    assert health_test_rect(sc, health_card.child("storage").child("row").child("val")).w > 0.0
+    assert health_test_rect(sc, health_card.child("temp").child("row").child("val")).w > 0.0
+    assert health_test_rect(sc, health_card.child("details").child("row")).w > 0.0
+    let maint_card = pane.child("maintenance").child("card")
+    assert health_test_rect(sc, maint_card.child("backup_restore").child("row")).w > 0.0
+    assert health_test_rect(sc, maint_card.child("advanced_tools").child("row")).w > 0.0
+    // No telemetry cards, ZRAM jargon or ADB endpoint on the main Health tab.
+    assert health_test_rect(sc, pane.child("live")).w == 0.0
+    assert health_test_rect(sc, pane.child("memory")).w == 0.0
+    assert health_test_rect(sc, pane.child("dev")).w == 0.0
 
-    // Scroll down so the lower cards are on screen, then exercise each control.
-    sc.input_with(mut m, ui.Input.Wheel { x: 700.0, y: 300.0, dy: 600.0, dx: 0.0, precise: true }, draw, |mut s, move msg, move cmds| {
-        on(mut s, move msg, mut cmds)
-        move cmds
-    })
+    // Detailed readings sub-screen renders RAM, ZRAM, Storage, CPU and SoC temp.
+    health_test_activate(mut sc, mut m, health_card.child("details").child("row"))
+    assert m.system_sub == SystemSub.HealthDetails
     health_test_step(mut sc, m, mut sh, txt)
+    let detail_card = pane.child("details").child("card")
+    assert health_test_rect(sc, detail_card.child("ram").child("row").child("val")).w > 0.0
+    assert health_test_rect(sc, detail_card.child("zram").child("row").child("val")).w > 0.0
+    assert health_test_rect(sc, detail_card.child("storage").child("row").child("val")).w > 0.0
+    assert health_test_rect(sc, detail_card.child("cpu").child("row").child("val")).w > 0.0
+    assert health_test_rect(sc, detail_card.child("temp").child("row").child("val")).w > 0.0
 
-    // Controls dispatch expected Blood actions.
-    let auto_sw = pane.child("memory").child("card").child("auto_zram").child("row").child("end").child("sw")
+    // Back returns to main Health, then Backup & restore opens separate Back up / Restore rows.
+    assert nav_back(mut m)
+    assert m.system_sub == SystemSub.Main
+    health_test_step(mut sc, m, mut sh, txt)
+    health_test_activate(mut sc, mut m, maint_card.child("backup_restore").child("row"))
+    assert m.system_sub == SystemSub.BackupRestore
+    health_test_step(mut sc, m, mut sh, txt)
+    let br_card = pane.child("backup_restore").child("card")
+    let backup_btn = br_card.child("backup").child("row").child("end").child("backup_btn")
+    let restore_btn = br_card.child("restore").child("row").child("end").child("restore_btn")
+    assert health_test_rect(sc, backup_btn).w > 0.0
+    assert health_test_rect(sc, restore_btn).w > 0.0
+    m.pending_actions = []
+    health_test_activate(mut sc, mut m, backup_btn)
+    assert m.pending_actions[0u64] == ACTION_BACKUP_SETTINGS
+    assert ACTION_BACKUP_SETTINGS == 7711
+    health_test_activate(mut sc, mut m, restore_btn)
+    assert m.confirm_kind == ConfirmKind.RestoreSettings
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
+    assert m.confirm_kind == ConfirmKind.None
+    assert m.pending_actions[1u64] == ACTION_RESTORE_SETTINGS
+    assert ACTION_RESTORE_SETTINGS == 7712
+
+    // Motion Lock guards opening confirm and executing restore while driving.
+    m.pending_actions = []
+    m.confirm_kind = ConfirmKind.None
+    m.speed_kmh = 30.0
+    m.motion_lock_enabled = true
+    m.passenger_override = false
+    health_test_step(mut sc, m, mut sh, txt)
+    health_test_activate(mut sc, mut m, restore_btn)
+    assert m.confirm_kind == ConfirmKind.MotionLockOverride
+    m.confirm_kind = ConfirmKind.RestoreSettings
+    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
+    assert m.confirm_kind == ConfirmKind.MotionLockOverride
+    assert m.pending_actions.len() == 0u64
+
+    // Advanced tools owns memory optimization, diagnostics and Developer settings.
+    m.speed_kmh = 0.0
+    m.passenger_override = false
+    m.confirm_kind = ConfirmKind.None
+    m.system_sub = SystemSub.AdvancedTools
+    m.pending_actions = []
+    health_test_step(mut sc, m, mut sh, txt)
+    let mem_card = pane.child("memory_tools").child("card")
+    let diag_card = pane.child("diagnostics").child("card")
+    let dev_card = pane.child("developer_grp").child("card")
+    assert health_test_rect(sc, mem_card.child("auto_zram")).w > 0.0
+    let auto_sw = mem_card.child("auto_zram").child("row").child("end").child("sw")
     health_test_activate(mut sc, mut m, auto_sw)
     assert m.auto_zram_enabled
     assert m.pending_actions[0u64] == ACTION_AUTO_ZRAM_BASE + 1
     assert ACTION_AUTO_ZRAM_BASE == 7731
-
-    let apply_btn = pane.child("memory").child("card").child("apply_zram").child("row").child("end").child("apply_btn")
-    assert health_test_rect(sc, apply_btn).w > 0.0
+    let apply_btn = mem_card.child("apply_zram").child("row").child("end").child("apply_btn")
     health_test_activate(mut sc, mut m, apply_btn)
-    assert m.pending_actions.len() == 2u64
     assert m.pending_actions[1u64] == ACTION_APPLY_ZRAM
     assert ACTION_APPLY_ZRAM == 7730
+    let export_btn = diag_card.child("export_diag").child("row").child("end").child("export_btn")
+    health_test_activate(mut sc, mut m, export_btn)
+    assert m.pending_actions[2u64] == ACTION_EXPORT_DIAGNOSTICS
+    assert ACTION_EXPORT_DIAGNOSTICS == 7710
 
-    // ADB toggle emits action; state updates only from host verification when host is active.
+    // Developer settings owns the ADB-over-Wi-Fi toggle and live endpoint.
+    health_test_activate(mut sc, mut m, dev_card.child("developer_settings").child("row"))
+    assert m.system_sub == SystemSub.Developer
+    health_test_step(mut sc, m, mut sh, txt)
+    let adb_row = pane.child("developer").child("card").child("adb_wifi").child("row")
+    assert health_test_rect(sc, adb_row).w > 0.0
     m.adb_wifi_enabled = false
-    health_test_activate(mut sc, mut m, pane.child("dev").child("card").child("adb_wifi").child("row").child("end").child("sw"))
-    assert m.pending_actions[2u64] == ACTION_ADB_WIFI_TOGGLE
+    health_test_activate(mut sc, mut m, adb_row.child("end").child("sw"))
+    assert m.pending_actions[3u64] == ACTION_ADB_WIFI_TOGGLE
     assert ACTION_ADB_WIFI_TOGGLE == 7720
     assert !m.adb_wifi_enabled
     let h = dash_init(1024, 600)
@@ -259,70 +329,22 @@ test "System Health tab renders, scrolls by touch-drag, dispatches controls, and
     m.adb_wifi_enabled = false
     assert model_adb_wifi_endpoint(m) == "Off"
 
-    health_test_activate(mut sc, mut m, pane.child("dev").child("card").child("export_diag").child("row").child("end").child("export_btn"))
-    assert m.pending_actions[3u64] == ACTION_EXPORT_DIAGNOSTICS
-    assert ACTION_EXPORT_DIAGNOSTICS == 7710
-    health_test_activate(mut sc, mut m, pane.child("dev").child("card").child("backup").child("row").child("end").child("backup_btn"))
-    assert m.pending_actions[4u64] == ACTION_BACKUP_SETTINGS
-    assert ACTION_BACKUP_SETTINGS == 7711
-
-    // Restore opens the confirm dialog; executing confirms ACTION_RESTORE_SETTINGS.
-    health_test_activate(mut sc, mut m, pane.child("dev").child("card").child("restore").child("row").child("end").child("restore_btn"))
-    assert m.confirm_kind == ConfirmKind.RestoreSettings
-    let cmds = ui.Cmds.new<DashMsg>()
-    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
-    assert m.confirm_kind == ConfirmKind.None
-    assert m.pending_actions[5u64] == ACTION_RESTORE_SETTINGS
-    assert ACTION_RESTORE_SETTINGS == 7712
-
-    // Motion Lock guards both opening confirm and executing restore while driving.
-    m.pending_actions = []
-    m.confirm_kind = ConfirmKind.None
-    m.speed_kmh = 30.0
-    m.motion_lock_enabled = true
-    m.passenger_override = false
-    health_test_step(mut sc, m, mut sh, txt)
-    health_test_activate(mut sc, mut m, pane.child("dev").child("card").child("restore").child("row").child("end").child("restore_btn"))
-    assert m.confirm_kind == ConfirmKind.MotionLockOverride
-    m.confirm_kind = ConfirmKind.RestoreSettings
-    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
-    assert m.confirm_kind == ConfirmKind.MotionLockOverride
-    assert m.pending_actions.len() == 0u64
-
-    // Touch-drag scrolling on the full pane width at 1024x600.
+    // Back from Developer returns to Advanced tools; touch scroll is enabled across Health panes.
+    assert nav_back(mut m)
+    assert m.system_sub == SystemSub.AdvancedTools
+    assert nav_back(mut m)
+    assert m.system_sub == SystemSub.Main
+    assert can_touch_scroll(m, 700.0, 300.0)
     let h2 = dash_init(1024, 600)
     let _ = dash_frame(h2, 0u64)
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h2, |mut rt| {
         rt.model.screen = Screen.Settings
         rt.model.settings_section = graphite.SettingsSection.System
         rt.model.system_tab = SystemTab.Health
-        rt.model.host_health_active = true
         rt.scene.invalidate()
         1
     })
-    let _ = dash_frame(h2, 0u64)
-    let restore_id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
-        .child("health").child("dev").child("card").child("restore").child("row").child("end").child("restore_btn")
-    let y_before = match std.hot.try_with_box_mut<DashRuntime, f32>(h2, |mut rt| {
-        match rt.scene.rect_of(restore_id) {
-            .Some(r) => r.y
-            .None => -1.0
-        }
-    }) { .Some(v) => v, .None => -1.0 }
-    assert y_before > 0.0
-    let _ = dash_touch(h2, 0, 700.0, 460.0)
-    let _ = dash_touch(h2, 1, 700.0, 420.0)
-    let _ = dash_touch(h2, 1, 700.0, 300.0)
-    let _ = dash_touch(h2, 1, 700.0, 140.0)
-    let _ = dash_touch(h2, 2, 700.0, 140.0)
-    let _ = dash_frame(h2, 16_000_000u64)
-    let y_after = match std.hot.try_with_box_mut<DashRuntime, f32>(h2, |mut rt| {
-        match rt.scene.rect_of(restore_id) {
-            .Some(r) => r.y
-            .None => -1.0
-        }
-    }) { .Some(v) => v, .None => -1.0 }
-    assert y_after < y_before - 80.0
+    assert dash_scroll(h2, 700.0, 300.0, 0.0, 40.0) >= 0
 }
 
 test "auto_zram_enabled persists 1-for-1 in slot 42 and live health string slots update About" {

@@ -272,10 +272,12 @@ pub fn choice<Msg: std.Clone>(
     let sel_st = v.style(ui.Style {
         bg: .Some(c_line())
         radius: CHOICE_ITEM_RADIUS
+        pad: ui.Insets.xy(18.0, 0.0)
     })
     let unsel_st = v.style(ui.Style {
         pressed_bg: .Some(c_raised())
         radius: CHOICE_ITEM_RADIUS
+        pad: ui.Insets.xy(18.0, 0.0)
     })
     let font = ui.Font.sized(17.0, ui.FACE_MEDIUM)
     let sel_txt_st = v.style(ui.Style {
@@ -300,7 +302,8 @@ pub fn choice<Msg: std.Clone>(
             v.row_ix(
                 i.to_u64(),
                 ui.Box {
-                    w: .Fixed { pt: CHOICE_ITEM_W }
+                    w: .Hug
+                    min_w: CHOICE_ITEM_W
                     h: .Fixed { pt: CHOICE_ITEM_H }
                     align: .Center
                     justify: .Center
@@ -329,7 +332,7 @@ pub fn segment<Msg: std.Clone>(
         pad: ui.Insets.all(SEGMENT_PAD)
     })
     let sel_st = v.style(ui.Style {
-        bg: .Some(c_raised())
+        bg: .Some(c_line())
         radius: SEGMENT_ITEM_RADIUS
     })
     let unsel_st = v.style(ui.Style {
@@ -474,8 +477,6 @@ pub fn level<Msg: std.Clone>(
 
     let card_st = v.style(ui.Style {
         bg: .Some(c_panel())
-        border_w: 1.0
-        border: .Some(c_line_subtle())
         radius: RADIUS_PANEL
         pad: ui.Insets { left: LEVEL_PAD_X, top: LEVEL_PAD_TOP, right: LEVEL_PAD_X, bottom: 0.0 }
     })
@@ -539,8 +540,6 @@ pub fn dropdown_trigger<Msg: std.Clone>(
     let pill_st = v.style(ui.Style {
         bg: .Some(c_raised())
         pressed_bg: .Some(c_raised_pressed())
-        border_w: if open { 1.0 } else { 0.0 }
-        border: if open { .Some(c_line()) } else { .None }
         radius: RADIUS_CONTROL
         pad: ui.Insets.xy(18.0, 0.0)
     })
@@ -580,8 +579,6 @@ pub fn dropdown_menu<Msg: std.Clone>(
     let menu_w = if std.f32.is_finite(width) && width > 0.0 { width } else { DROPDOWN_MENU_DEFAULT_W }
     let panel_st = v.style(ui.Style {
         bg: .Some(c_panel())
-        border_w: 1.0
-        border: .Some(c_line())
         radius: DROPDOWN_MENU_RADIUS
         pad: ui.Insets.all(DROPDOWN_MENU_PAD)
         overlay: true

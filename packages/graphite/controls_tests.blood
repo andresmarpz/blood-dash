@@ -261,7 +261,7 @@ test "segment renders large tray, 108x64 items, selection styling, and dispatche
     assert w.slab.shown.style[si].radius == 16.0
     assert near_pt(w.slab.shown.presented[n1].w, 108.0, 0.1)
     assert near_pt(w.slab.shown.presented[n1].h, 64.0, 0.1)
-    assert w.slab.shown.style[n1].bg == .Some(c_raised())
+    assert w.slab.shown.style[n1].bg == .Some(c_line())
     assert w.slab.shown.style[n1].radius == 12.0
     assert w.slab.shown.style[n0].bg == .None
 
@@ -275,7 +275,7 @@ test "segment renders large tray, 108x64 items, selection styling, and dispatche
     let _ = w.step_with(app, mut sh, text, draw_segment_test)
     let .Some(n0_after) = w.slab.shown.find(i0) else { assert false; return }
     let .Some(n1_after) = w.slab.shown.find(i1) else { assert false; return }
-    assert w.slab.shown.style[n0_after].bg == .Some(c_raised())
+    assert w.slab.shown.style[n0_after].bg == .Some(c_line())
     assert w.slab.shown.style[n1_after].bg == .None
 }
 
@@ -390,8 +390,8 @@ test "dropdown trigger opens overlay menu, styles selected row with check, and d
     let _ = w.step_with(app, mut sh, text, draw_dropdown_test)
     let .Some(mi) = w.slab.shown.find(menu) else { assert false; return }
     assert w.slab.shown.style[mi].bg == .Some(c_panel())
-    assert w.slab.shown.style[mi].border == .Some(c_line())
-    assert w.slab.shown.style[mi].border_w == 1.0
+    assert w.slab.shown.style[mi].border == .None
+    assert w.slab.shown.style[mi].border_w == 0.0
     assert w.slab.shown.style[mi].radius == 18.0
     assert w.slab.shown.style[mi].overlay
     assert w.slab.shown.style[mi].fade_enter

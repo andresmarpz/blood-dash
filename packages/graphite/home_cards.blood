@@ -186,8 +186,6 @@ pub fn home_projection<Msg: std.Clone>(
                             vertical: false
                             rim_alpha: 0.08
                         })
-                        border_w: 1.0
-                        border: .Some(c_bd_conn())
                         radius: CARD_RADIUS
                         clip_children: true
                     }),
@@ -217,8 +215,6 @@ pub fn home_projection<Msg: std.Clone>(
                             vertical: false
                             rim_alpha: 0.06
                         })
-                        border_w: 1.0
-                        border: .Some(c_bd_ing())
                         radius: CARD_RADIUS
                         clip_children: true
                     }),
@@ -244,8 +240,6 @@ pub fn home_projection<Msg: std.Clone>(
                             vertical: false
                             rim_alpha: 0.06
                         })
-                        border_w: 1.0
-                        border: .Some(c_bd_stall())
                         radius: CARD_RADIUS
                         clip_children: true
                     }),
@@ -265,8 +259,6 @@ pub fn home_projection<Msg: std.Clone>(
                 (
                     v.style(ui.Style {
                         bg: .Some(c_panel())
-                        border_w: 1.0
-                        border: .Some(c_line_subtle())
                         radius: CARD_RADIUS
                         clip_children: true
                     }),
@@ -545,8 +537,6 @@ pub fn home_player<Msg: std.Clone>(
 
     let card_st = v.style(ui.Style {
         bg: .Some(c_panel())
-        border_w: 1.0
-        border: .Some(c_line_subtle())
         radius: CARD_RADIUS
         pad: ui.Insets.xy(24.0, 22.0)
     })
@@ -842,8 +832,6 @@ pub fn speed_trip<Msg: std.Clone>(
 
     let card_st = v.style(ui.Style {
         bg: .Some(c_panel())
-        border_w: 1.0
-        border: .Some(c_line_subtle())
         radius: CARD_RADIUS
         pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 18.0 }
     })

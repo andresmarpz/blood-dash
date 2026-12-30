@@ -1,8 +1,8 @@
 /// Settings screens built on `packages/graphite`.
 namespace core
 
-/// Inner width of a `graphite.settings_group` card inside the `708px` settings pane.
-pub const SETTINGS_CARD_INNER_W: f32 = 684.0
+/// Inner width of a `graphite.settings_group` card inside the `700px` settings pane.
+pub const SETTINGS_CARD_INNER_W: f32 = 676.0
 
 @derive(Copy, Eq)
 pub enum SystemTab {
@@ -153,8 +153,6 @@ priv fn sv_draw_copy<Msg>(mut v: ui.View<Msg>, label: str, detail: str) {
 priv fn sv_group_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(graphite.c_panel())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         radius: 16.0
         pad: ui.Insets.xy(12.0, 0.0)
     })
@@ -171,9 +169,199 @@ priv fn sv_group_header<Msg>(mut v: ui.View<Msg>, header: str) {
     }
 }
 
+priv fn sv_nav_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    value: str,
+    value_color: ui.Color,
+    msg: Option<Msg>,
+    divider: bool,
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+    let row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pressed_bg: .Some(graphite.c_raised())
+        radius: 10.0
+    })
+    let r = v.open_row(
+        "row",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: sv_row_height(detail) }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+            style: row_st
+        },
+    )
+    match msg {
+        .Some(m) => { v.on_click(m.clone()) }
+        .None => {}
+    }
+    sv_draw_copy(mut v, label, detail)
+    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center })
+    if value.len() > 0u64 {
+        let val_st = v.style(ui.Style {
+            color: .Some(value_color)
+            font: ui.Font.sized(18.0, ui.FACE_MEDIUM)
+            text_trim: ui.TextTrim.Cap
+        })
+        v.text("val", value, val_st)
+    }
+    graphite.phosphor_icon(mut v, "chev", graphite.PhosphorIcon.CaretRight, 18.0, graphite.c_quiet())
+    v.end(move end_g)
+    v.end(move r)
+    sv_draw_divider(mut v, divider)
+}
+
+priv fn sv_readout_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: str,
+    value_color: ui.Color,
+    divider: bool,
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+    let r = v.open_row(
+        "row",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 68.0 }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+        },
+    )
+    sv_draw_copy(mut v, label, "")
+    let val_st = v.style(ui.Style {
+        color: .Some(value_color)
+        font: ui.Font.sized(18.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    v.text("val", value, val_st)
+    v.end(move r)
+    sv_draw_divider(mut v, divider)
+}
+
+priv fn sv_picker_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    selected: bool,
+    msg: Option<Msg>,
+    divider: bool,
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+    let row_st = v.style(ui.Style {
+        bg: .Some(if selected { graphite.c_active_tint() } else { ui.Color.clear() })
+        pressed_bg: .Some(graphite.c_raised())
+        radius: 12.0
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let r = v.open_row(
+        "row",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: sv_row_height(detail) }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+            style: row_st
+        },
+    )
+    match msg {
+        .Some(m) => { v.on_click(m.clone()) }
+        .None => {}
+    }
+    sv_draw_copy(mut v, label, detail)
+    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+    if selected {
+        graphite.phosphor_icon(mut v, "check", graphite.PhosphorIcon.Check, 18.0, graphite.c_active())
+    }
+    v.end(move end_g)
+    v.end(move r)
+    sv_draw_divider(mut v, divider)
+}
+
+priv fn sv_placeholder_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    divider: bool,
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+    let r = v.open_row(
+        "row",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: sv_row_height(detail) }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+        },
+    )
+    sv_draw_copy(mut v, label, detail)
+    v.end(move r)
+    sv_draw_divider(mut v, divider)
+}
+
+priv fn sv_choice_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    items: [str],
+    selected: i32,
+    divider: bool,
+    on_select: |i32| -> Msg,
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+    let r = v.open_row(
+        "row",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: sv_row_height(detail) }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+        },
+    )
+    sv_draw_copy(mut v, label, detail)
+    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+    graphite.choice(mut v, "ch", items, selected, on_select)
+    v.end(move end_g)
+    v.end(move r)
+    sv_draw_divider(mut v, divider)
+}
+
 // ---------- 1. Driving ----------
 
+@derive(Copy, Eq)
+pub enum DrivingSub {
+    Overview
+    SpeedAlert
+    Trips
+    TripHistory
+    TripDetail { idx: i32 }
+    Parked
+    KeyMap
+    Obd
+    ObdLive
+    ObdDtcs
+}
+
 pub struct DrivingSettingsProps {
+    pub sub_view: DrivingSub = DrivingSub.Overview
     pub auto_launch_carplay: bool = true
     pub allow_video_driving: bool = false
     pub reverse_audio: i32 = 1
@@ -181,6 +369,8 @@ pub struct DrivingSettingsProps {
     pub mirror_camera: bool = false
     pub bt_auto_resume: bool = true
     pub parked_summary: str = ""
+    pub parked_value: str = "Not saved"
+    pub parked_detail: str = "Not saved"
     pub speed_alert_kmh: i32 = 0
     pub unit_imperial: bool = false
     pub motion_lock_enabled: bool = true
@@ -189,6 +379,7 @@ pub struct DrivingSettingsProps {
     pub motion_status: str = "Active"
     pub camera_peek_on: bool = false
     pub keymap_slots: [i32; 9] = [9, 8, 7, 3, 6, 2, 1, 9, 9]
+    pub keymap_detected: str = "—"
     pub keymap_live_label: str = "Last key pressed: —"
     pub obd_connected: bool = false
     pub obd_state_label: str = "Offline"
@@ -197,6 +388,12 @@ pub struct DrivingSettingsProps {
     pub obd_rpm_text: str = "—"
     pub obd_ecu_speed_text: str = "—"
     pub obd_dtcs_text: str = "OBD offline"
+    pub obd_dtcs: Vec<str> = []
+    pub trip_km: f32 = 0.0
+    pub trip_min: i32 = 0
+    pub avg_kmh: i32 = 0
+    pub trip_max_kmh: i32 = 0
+    pub trips: Vec<TripRecord> = []
 }
 
 pub struct DrivingSettingsCallbacks<Msg> {
@@ -215,400 +412,741 @@ pub struct DrivingSettingsCallbacks<Msg> {
     pub on_obd_disconnect: Option<Msg> = .None
     pub on_obd_read_dtcs: Option<Msg> = .None
     pub on_obd_clear_dtcs: Option<Msg> = .None
+    pub on_open_speed_alert: Option<Msg> = .None
+    pub on_open_parked: Option<Msg> = .None
+    pub on_open_keymap: Option<Msg> = .None
+    pub on_open_obd: Option<Msg> = .None
+    pub on_open_obd_live: Option<Msg> = .None
+    pub on_open_obd_dtcs: Option<Msg> = .None
+    pub on_open_trip_history: Option<Msg> = .None
+    pub on_archive_trip: Option<Msg> = .None
+    pub on_clear_trips: Option<Msg> = .None
+    pub on_mark_parked: Option<Msg> = .None
+    pub on_clear_parked: Option<Msg> = .None
+    pub on_open_trip_detail: [Option<Msg>; 15] = [.None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None]
+    pub on_delete_trip: [Option<Msg>; 15] = [.None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None]
 }
 
-/// Renders the `Driving` settings pane.
+priv fn driving_motion_detail(imperial: bool) -> str {
+    if imperial {
+        "Locks distracting controls above 9 mph."
+    } else {
+        "Locks distracting controls above 15 km/h."
+    }
+}
+
+/// Renders the Driving settings pane and every Driving sub-screen.
 pub fn draw_driving_settings<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
     props: DrivingSettingsProps,
     cb: DrivingSettingsCallbacks<Msg>,
-    on_reverse_audio: |i32| -> Msg,
+    _on_reverse_audio: |i32| -> Msg,
+) {
+    match props.sub_view {
+        DrivingSub.Overview => draw_driving_overview(mut v, key, props, cb)
+        DrivingSub.SpeedAlert => draw_driving_speed_alert(mut v, key, props, cb)
+        DrivingSub.Trips => draw_driving_trips(mut v, key, props, cb)
+        DrivingSub.TripHistory => draw_driving_trip_history(mut v, key, props, cb)
+        DrivingSub.TripDetail { idx } => draw_driving_trip_detail(mut v, key, idx, props, cb)
+        DrivingSub.Parked => draw_driving_parked(mut v, key, props, cb)
+        DrivingSub.KeyMap => draw_driving_keymap(mut v, key, props, cb)
+        DrivingSub.Obd => draw_driving_obd(mut v, key, props, cb)
+        DrivingSub.ObdLive => draw_driving_obd_live(mut v, key, props)
+        DrivingSub.ObdDtcs => draw_driving_obd_dtcs(mut v, key, props, cb)
+    }
+}
+
+priv fn draw_driving_overview<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DrivingSettingsProps,
+    cb: DrivingSettingsCallbacks<Msg>,
 ) {
     let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
     defer v.end(move root)
-
     let card_st = sv_group_style(mut v)
 
-    // Group: CarPlay & video
+    // Group: Driver alerts
     {
-        let grp = v.open_col("carplay_video", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        let grp = v.open_col("driver_alerts", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
-        sv_group_header(mut v, "CarPlay & video")
+        sv_group_header(mut v, "Driver alerts")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
-
-        {
-            let outer = v.open_col("auto_carplay", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: sv_row_height("When an iPhone connects via USB") }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Auto-launch CarPlay", "When an iPhone connects via USB")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.auto_launch_carplay, cb.on_toggle_auto_carplay.clone())
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("video_driving", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: sv_row_height("Passenger use only") }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Allow video while driving", "Passenger use only")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.allow_video_driving, cb.on_toggle_video_driving.clone())
-            v.end(move end_g)
-            v.end(move r)
-        }
+        let speed_val = speed_alert_choice_label(props.speed_alert_kmh, props.unit_imperial)
+        sv_nav_row(
+            mut v,
+            "speed_alert",
+            "Speed alert",
+            "",
+            speed_val,
+            graphite.c_quiet(),
+            cb.on_open_speed_alert.clone(),
+            true,
+        )
+        sv_toggle_row(
+            mut v,
+            "motion_lock",
+            "Motion safety lock",
+            driving_motion_detail(props.unit_imperial),
+            props.motion_lock_enabled,
+            cb.on_toggle_motion_lock.clone(),
+            false,
+        )
     }
 
-    // Group: Reverse camera
+    // Group: Trips
     {
-        let grp = v.open_col("reverse_camera", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-        defer v.end(move grp)
-        sv_group_header(mut v, "Reverse camera")
-        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-        defer v.end(move card)
-
-        {
-            let outer = v.open_col("rev_audio", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Reverse audio", "")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.choice(mut v, "ch", reverse_audio_choices(), props.reverse_audio, on_reverse_audio)
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("cam_reverse", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Switch camera on reverse", "")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.switch_camera_reverse, cb.on_toggle_camera_reverse.clone())
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("mirror_cam", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Mirror camera image", "")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.mirror_camera, cb.on_toggle_mirror_camera.clone())
-            v.end(move end_g)
-            v.end(move r)
-        }
-    }
-
-    // Group: Driver alerts (speed alert + motion safety lock)
-    {
-        let m0 = cb.on_speed_alert[0u64].clone()
-        let m1 = cb.on_speed_alert[1u64].clone()
-        let m2 = cb.on_speed_alert[2u64].clone()
-        let m3 = cb.on_speed_alert[3u64].clone()
-        let m4 = cb.on_speed_alert[4u64].clone()
-        let has_speed = match (m0.clone(), m1.clone(), m2.clone(), m3.clone(), m4.clone()) {
-            (.Some(_), .Some(_), .Some(_), .Some(_), .Some(_)) => true
-            _ => false
-        }
-        let has_motion = match cb.on_toggle_motion_lock.clone() {
-            .Some(_) => true
-            .None => false
-        }
-        if has_speed || has_motion {
-            let grp = v.open_col("driver_alerts", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-            defer v.end(move grp)
-            sv_group_header(mut v, "Driver alerts")
-            let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-            defer v.end(move card)
-            if has_speed {
-                match (m0, m1, m2, m3, m4) {
-                    (.Some(s0), .Some(s1), .Some(s2), .Some(s3), .Some(s4)) => {
-                        let outer = v.open_col("speed_alert", ui.Box { w: .Fill, h: .Hug })
-                        defer v.end(move outer)
-                        let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                        sv_draw_copy(mut v, "Speed alert", "")
-                        let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                        let labels: [str; 5] = speed_alert_choice_labels(props.unit_imperial)
-                        draw_choice_five(
-                            mut v,
-                            "ch",
-                            labels,
-                            speed_alert_to_index(props.speed_alert_kmh),
-                            s0,
-                            s1,
-                            s2,
-                            s3,
-                            s4,
-                        )
-                        v.end(move end_g)
-                        v.end(move r)
-                        if has_motion {
-                            sv_draw_divider(mut v, true)
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if has_motion {
-                match cb.on_toggle_motion_lock.clone() {
-                    .Some(msg) => {
-                        let outer = v.open_col("motion_lock", ui.Box { w: .Fill, h: .Hug })
-                        defer v.end(move outer)
-                        let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: sv_row_height(props.motion_status) }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                        let motion_label = if props.unit_imperial {
-                            "Motion safety lock (> 9 mph)"
-                        } else {
-                            "Motion safety lock (> 15 km/h)"
-                        }
-                        sv_draw_copy(mut v, motion_label, props.motion_status.clone())
-                        let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                        graphite.toggle(mut v, "sw", props.motion_lock_enabled, msg)
-                        v.end(move end_g)
-                        v.end(move r)
-                    }
-                    .None => {}
-                }
-            }
-        }
-    }
-
-    // Group: Trips & parked (optional; supplied by app wiring)
-    let has_resume = match cb.on_toggle_bt_auto_resume.clone() {
-        .Some(_) => true
-        .None => false
-    }
-    let has_trips = match cb.on_open_trips.clone() {
-        .Some(_) => true
-        .None => false
-    }
-    if has_resume || has_trips {
         let grp = v.open_col("trips_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
-        sv_group_header(mut v, "Trips & parked")
+        sv_group_header(mut v, "Trips")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
-        match cb.on_toggle_bt_auto_resume.clone() {
-            .Some(msg) => {
-                let outer = v.open_col("bt_auto_resume", ui.Box { w: .Fill, h: .Hug })
-                defer v.end(move outer)
-                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: sv_row_height("Only if playing before ACC off") }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                sv_draw_copy(mut v, "Auto-resume Bluetooth music", "Only if playing before ACC off")
-                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                graphite.toggle(mut v, "sw", props.bt_auto_resume, msg)
-                v.end(move end_g)
-                v.end(move r)
-                if has_trips {
-                    sv_draw_divider(mut v, true)
-                }
+        sv_nav_row(
+            mut v,
+            "trip_history",
+            "Trip history",
+            "",
+            "",
+            graphite.c_quiet(),
+            cb.on_open_trips.clone(),
+            true,
+        )
+        sv_nav_row(
+            mut v,
+            "parked_location",
+            "Parked location",
+            "",
+            props.parked_value.clone(),
+            graphite.c_quiet(),
+            cb.on_open_parked.clone(),
+            false,
+        )
+    }
+
+    // Group: Vehicle controls
+    {
+        let grp = v.open_col("vehicle_controls", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Vehicle controls")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_button_row(
+            mut v,
+            "rear_camera",
+            "Rear camera",
+            "",
+            "peek_btn",
+            "Preview",
+            graphite.CompactTone.Normal,
+            cb.on_camera_peek.clone(),
+            true,
+        )
+        sv_nav_row(
+            mut v,
+            "keymap",
+            "Steering wheel & panel keys",
+            "",
+            "Configure",
+            graphite.c_quiet(),
+            cb.on_open_keymap.clone(),
+            false,
+        )
+    }
+
+    // Group: Vehicle diagnostics
+    {
+        let grp = v.open_col("vehicle_diagnostics", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Vehicle diagnostics")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        let obd_val = if props.obd_connected { "Connected" } else { "Offline" }
+        let obd_color = if props.obd_connected { graphite.c_ok() } else { graphite.c_quiet() }
+        sv_nav_row(
+            mut v,
+            "obd_adapter",
+            "OBD-II adapter",
+            "",
+            obd_val,
+            obd_color,
+            cb.on_open_obd.clone(),
+            false,
+        )
+    }
+
+    // Group: CarPlay & camera
+    {
+        let grp = v.open_col("carplay_camera", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "CarPlay & camera")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_toggle_row(
+            mut v,
+            "auto_carplay",
+            "Auto-launch CarPlay",
+            "",
+            props.auto_launch_carplay,
+            .Some(cb.on_toggle_auto_carplay.clone()),
+            true,
+        )
+        sv_toggle_row(
+            mut v,
+            "video_driving",
+            "Allow video while driving",
+            "",
+            props.allow_video_driving,
+            .Some(cb.on_toggle_video_driving.clone()),
+            true,
+        )
+        sv_toggle_row(
+            mut v,
+            "cam_reverse",
+            "Switch camera on reverse",
+            "",
+            props.switch_camera_reverse,
+            .Some(cb.on_toggle_camera_reverse.clone()),
+            true,
+        )
+        sv_toggle_row(
+            mut v,
+            "mirror_cam",
+            "Mirror camera image",
+            "",
+            props.mirror_camera,
+            .Some(cb.on_toggle_mirror_camera.clone()),
+            false,
+        )
+    }
+}
+
+priv fn draw_driving_speed_alert<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DrivingSettingsProps,
+    cb: DrivingSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let grp = v.open_col("speed_alert_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, "Speed alert")
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+    let labels = speed_alert_choice_labels(props.unit_imperial)
+    let selected = speed_alert_to_index(props.speed_alert_kmh)
+    let i: i32 = 0
+    while i < 5 {
+        let idx = i.to_u64()
+        let msg = cb.on_speed_alert[idx].clone()
+        let row_key = "speed_${i}"
+        sv_picker_row(
+            mut v,
+            row_key,
+            labels[idx],
+            "",
+            i == selected,
+            msg,
+            i < 4,
+        )
+        i = i + 1
+    }
+}
+
+priv fn draw_driving_trips<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DrivingSettingsProps,
+    cb: DrivingSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+
+    // Group: Current trip
+    {
+        let grp = v.open_col("current_trip", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Current trip")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        let dist = format_trip_distance(props.trip_km, props.unit_imperial)
+        let dur = format_trip_duration(props.trip_min)
+        let avg = format_trip_speed(props.avg_kmh, props.unit_imperial)
+        sv_nav_row(
+            mut v,
+            "trip_progress",
+            "Trip progress",
+            "${dist} · ${dur}",
+            "Avg ${avg}",
+            graphite.c_quiet(),
+            .None,
+            true,
+        )
+        sv_button_row(
+            mut v,
+            "finish_trip",
+            "Finish trip",
+            "",
+            "archive_btn",
+            "Archive & reset",
+            graphite.CompactTone.Normal,
+            cb.on_archive_trip.clone(),
+            false,
+        )
+    }
+
+    // Group: History
+    {
+        let grp = v.open_col("history_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "History")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        let count = props.trips.len().to_i32()
+        sv_nav_row(
+            mut v,
+            "recent_trips",
+            "Recent trips",
+            "",
+            "${count} trips",
+            graphite.c_quiet(),
+            cb.on_open_trip_history.clone(),
+            false,
+        )
+    }
+
+    // Group: Parked location
+    {
+        let grp = v.open_col("parked_location_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Parked location")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_button_row(
+            mut v,
+            "last_parked",
+            "Last parked",
+            props.parked_detail.clone(),
+            "mark_btn",
+            "Mark here",
+            graphite.CompactTone.Primary,
+            cb.on_mark_parked.clone(),
+            false,
+        )
+    }
+}
+
+priv fn draw_driving_trip_history<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DrivingSettingsProps,
+    cb: DrivingSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+
+    {
+        let grp = v.open_col("recent_trips_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Recent trips")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+
+        let count = props.trips.len()
+        let shown = if count > 15u64 { 15u64 } else { count }
+        if shown == 0u64 {
+            sv_placeholder_row(mut v, "empty", "No trips yet", "", false)
+        } else {
+            let i: u64 = 0u64
+            while i < shown {
+                let rec = props.trips[i]
+                let dist = format_trip_distance(rec.distance_km, props.unit_imperial)
+                let dur = format_trip_duration(rec.minutes)
+                let row_key = "trip_${i}"
+                let detail = "${dist} · ${dur}"
+                let msg = cb.on_open_trip_detail[i].clone()
+                sv_nav_row(
+                    mut v,
+                    row_key,
+                    rec.date_label.clone(),
+                    detail,
+                    "",
+                    graphite.c_quiet(),
+                    msg,
+                    i + 1u64 < shown,
+                )
+                i += 1u64
             }
-            .None => {}
-        }
-        match cb.on_open_trips.clone() {
-            .Some(msg) => {
-                let outer = v.open_col("trips_entry", ui.Box { w: .Fill, h: .Hug })
-                defer v.end(move outer)
-                let detail = if props.parked_summary.len() > 0u64 && props.parked_summary != "No parked spot saved" {
-                    props.parked_summary.clone()
-                } else {
-                    "Recent trips, parked spot & manual archive"
-                }
-                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                sv_draw_copy(mut v, "Trip history & parked location", detail)
-                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                graphite.compact_button(mut v, "open_btn", "Open", graphite.CompactTone.Normal, false, 0.0, false, msg)
-                v.end(move end_g)
-                v.end(move r)
-            }
-            .None => {}
         }
     }
 
-    // Group: Camera peek (optional; supplied by app wiring)
-    match cb.on_camera_peek.clone() {
-        .Some(msg) => {
-            let grp = v.open_col("camera_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    {
+        let clear_grp = v.open_col("clear_group", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move clear_grp)
+        let clear_card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move clear_card)
+        sv_button_row(
+            mut v,
+            "clear_history",
+            "Clear history",
+            "",
+            "clear_btn",
+            "Clear",
+            graphite.CompactTone.Danger,
+            cb.on_clear_trips.clone(),
+            false,
+        )
+    }
+}
+
+priv fn draw_driving_trip_detail<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    idx: i32,
+    props: DrivingSettingsProps,
+    cb: DrivingSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let count = props.trips.len()
+    let valid = idx >= 0 && idx.to_u64() < count
+
+    if !valid {
+        let grp = v.open_col("trip_detail", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Trip")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_placeholder_row(mut v, "missing", "Trip not found", "", false)
+    } else {
+        {
+            let rec = props.trips[idx.to_u64()]
+            let grp = v.open_col("trip_detail", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
             defer v.end(move grp)
-            sv_group_header(mut v, "Reverse camera peek")
+            sv_group_header(mut v, "Trip")
             let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
             defer v.end(move card)
-            let outer = v.open_col("cam_peek", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Camera peek", "Temporarily preview the rear camera")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            let lbl = if props.camera_peek_on { "Stop peek" } else { "Camera peek" }
-            graphite.compact_button(mut v, "peek_btn", lbl, graphite.CompactTone.Normal, false, 0.0, false, msg)
-            v.end(move end_g)
-            v.end(move r)
+            sv_readout_row(mut v, "date", "Date", rec.date_label.clone(), graphite.c_ink(), true)
+            sv_readout_row(
+                mut v,
+                "distance",
+                "Distance",
+                format_trip_distance(rec.distance_km, props.unit_imperial),
+                graphite.c_ink(),
+                true,
+            )
+            sv_readout_row(
+                mut v,
+                "duration",
+                "Duration",
+                format_trip_duration(rec.minutes),
+                graphite.c_ink(),
+                true,
+            )
+            sv_readout_row(
+                mut v,
+                "avg_speed",
+                "Average speed",
+                format_trip_speed(rec.avg_kmh, props.unit_imperial),
+                graphite.c_ink(),
+                true,
+            )
+            sv_readout_row(
+                mut v,
+                "max_speed",
+                "Maximum speed",
+                format_trip_speed(rec.max_kmh, props.unit_imperial),
+                graphite.c_ink(),
+                false,
+            )
         }
-        .None => {}
+
+        let danger = v.open_col("delete_group", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move danger)
+        let dcard = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move dcard)
+        let safe_idx = idx.to_u64()
+        let del_msg: Option<Msg> = if safe_idx < 15u64 {
+            cb.on_delete_trip[safe_idx].clone()
+        } else {
+            .None
+        }
+        sv_button_row(
+            mut v,
+            "delete_trip",
+            "Delete trip",
+            "",
+            "delete_btn",
+            "Delete",
+            graphite.CompactTone.Danger,
+            del_msg,
+            false,
+        )
+    }
+}
+
+priv fn draw_driving_parked<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DrivingSettingsProps,
+    cb: DrivingSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let summary = if props.parked_summary.len() > 0u64 && props.parked_summary != "No parked spot saved" {
+        props.parked_summary.clone()
+    } else {
+        "Not saved"
     }
 
-    // Group: Steering wheel & panel keys (optional; supplied by app wiring)
-    let has_keymap = match cb.on_reset_keymap.clone() {
-        .Some(_) => true
-        .None => false
-    }
-    if has_keymap {
-        let grp = v.open_col("keymap_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    {
+        let grp = v.open_col("parked_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
-        sv_group_header(mut v, "Steering wheel & panel keys")
+        sv_group_header(mut v, "Parked location")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
+        sv_button_row(
+            mut v,
+            "last_parked",
+            "Last parked",
+            summary,
+            "mark_btn",
+            "Mark here",
+            graphite.CompactTone.Primary,
+            cb.on_mark_parked.clone(),
+            false,
+        )
+    }
 
-        {
-            let outer = v.open_col("keymap_live_wrap", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, props.keymap_live_label.clone(), "Press any steering-wheel or panel key")
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
+    {
+        let grp = v.open_col("remove_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_button_row(
+            mut v,
+            "remove_location",
+            "Remove location",
+            "",
+            "clear_btn",
+            "Clear",
+            graphite.CompactTone.Danger,
+            cb.on_clear_parked.clone(),
+            false,
+        )
+    }
+}
 
+priv fn draw_driving_keymap<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DrivingSettingsProps,
+    cb: DrivingSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+
+    {
+        let grp = v.open_col("keymap_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Key assignments")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_readout_row(
+            mut v,
+            "last_key",
+            "Last detected key",
+            props.keymap_detected.clone(),
+            graphite.c_quiet(),
+            true,
+        )
         let ki: i32 = 0
         while ki < 9 {
             let idx = ki.to_u64()
-            match cb.on_cycle_key_binding[idx].clone() {
-                .Some(msg) => {
-                    let outer = v.open_col("keymap_row_wrap_${ki}", ui.Box { w: .Fill, h: .Hug })
-                    let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 62.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                    v.on_click(msg.clone())
-                    sv_draw_copy(mut v, keymap_slot_label(ki), "")
-                    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                    graphite.compact_button(
-                        mut v,
-                        "cycle_btn",
-                        keymap_action_label(props.keymap_slots[idx]),
-                        graphite.CompactTone.Normal,
-                        false,
-                        0.0,
-                        false,
-                        msg,
-                    )
-                    v.end(move end_g)
-                    v.end(move r)
-                    v.end(move outer)
-                    if ki < 8 {
-                        sv_draw_divider(mut v, true)
-                    }
-                }
-                .None => {}
-            }
+            let row_key = "key_${ki}"
+            sv_nav_row(
+                mut v,
+                row_key,
+                keymap_slot_name(ki),
+                "",
+                keymap_action_label(props.keymap_slots[idx]),
+                graphite.c_quiet(),
+                cb.on_cycle_key_binding[idx].clone(),
+                ki < 8,
+            )
             ki = ki + 1
         }
-
-        match cb.on_reset_keymap.clone() {
-            .Some(msg) => {
-                sv_draw_divider(mut v, true)
-                let outer = v.open_col("keymap_reset_wrap", ui.Box { w: .Fill, h: .Hug })
-                defer v.end(move outer)
-                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                sv_draw_copy(mut v, "Reset defaults", "Restore Phone, Mode, Navi and panel keys")
-                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                graphite.compact_button(
-                    mut v,
-                    "keymap_reset",
-                    "Reset defaults",
-                    graphite.CompactTone.Normal,
-                    false,
-                    0.0,
-                    false,
-                    msg,
-                )
-                v.end(move end_g)
-                v.end(move r)
-            }
-            .None => {}
-        }
     }
 
-    // Group: OBD-II vehicle adapter (optional; supplied by app wiring)
-    let has_obd_connect = match cb.on_obd_connect.clone() {
-        .Some(_) => true
-        .None => false
-    }
-    if has_obd_connect {
-        let grp = v.open_col("obd_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    {
+        let grp = v.open_col("defaults_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
-        sv_group_header(mut v, "OBD-II vehicle adapter")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
+        sv_button_row(
+            mut v,
+            "restore_defaults",
+            "Restore defaults",
+            "",
+            "reset_btn",
+            "Reset defaults",
+            graphite.CompactTone.Normal,
+            cb.on_reset_keymap.clone(),
+            false,
+        )
+    }
+}
 
-        {
-            let outer = v.open_col("obd_state", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "OBD-II vehicle adapter", props.obd_state_label.clone())
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            let connect_msg = if props.obd_connected {
-                cb.on_obd_disconnect.clone()
+priv fn draw_driving_obd<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DrivingSettingsProps,
+    cb: DrivingSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let grp = v.open_col("obd_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, "OBD-II adapter")
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+
+    let conn_msg = if props.obd_connected {
+        cb.on_obd_disconnect.clone()
+    } else {
+        cb.on_obd_connect.clone()
+    }
+    let conn_label = if props.obd_connected { "Disconnect" } else { "Connect" }
+    let conn_tone = if props.obd_connected {
+        graphite.CompactTone.Normal
+    } else {
+        graphite.CompactTone.Primary
+    }
+    sv_button_row(
+        mut v,
+        "connection",
+        "Connection",
+        props.obd_state_label.clone(),
+        "connect_btn",
+        conn_label,
+        conn_tone,
+        conn_msg,
+        true,
+    )
+    sv_nav_row(
+        mut v,
+        "live_readings",
+        "Live readings",
+        "",
+        "",
+        graphite.c_quiet(),
+        cb.on_open_obd_live.clone(),
+        true,
+    )
+    let count = props.obd_dtcs.len().to_i32()
+    sv_nav_row(
+        mut v,
+        "fault_codes",
+        "Fault codes",
+        "",
+        "${count} found",
+        graphite.c_quiet(),
+        cb.on_open_obd_dtcs.clone(),
+        false,
+    )
+}
+
+priv fn draw_driving_obd_live<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DrivingSettingsProps,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let grp = v.open_col("live_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, "Live readings")
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+    sv_readout_row(mut v, "coolant", "Coolant", props.obd_coolant_text.clone(), graphite.c_ink(), true)
+    sv_readout_row(mut v, "rpm", "Engine RPM", props.obd_rpm_text.clone(), graphite.c_ink(), true)
+    sv_readout_row(mut v, "battery", "Battery", props.obd_battery_text.clone(), graphite.c_ink(), true)
+    sv_readout_row(mut v, "ecu_speed", "ECU speed", props.obd_ecu_speed_text.clone(), graphite.c_ink(), false)
+}
+
+priv fn draw_driving_obd_dtcs<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DrivingSettingsProps,
+    cb: DrivingSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+
+    {
+        let grp = v.open_col("fault_codes_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Fault codes")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_button_row(
+            mut v,
+            "read_codes",
+            "Fault codes",
+            "",
+            "read_btn",
+            "Read codes",
+            graphite.CompactTone.Normal,
+            cb.on_obd_read_dtcs.clone(),
+            true,
+        )
+        let count = props.obd_dtcs.len()
+        if count == 0u64 {
+            let empty_lbl = if props.obd_connected {
+                "No stored fault codes"
             } else {
-                cb.on_obd_connect.clone()
+                "OBD offline"
             }
-            match connect_msg {
-                .Some(msg) => {
-                    let btn_lbl = if props.obd_connected { "Disconnect" } else { "Connect USB OBD" }
-                    graphite.compact_button(mut v, "obd_connect_btn", btn_lbl, graphite.CompactTone.Normal, false, 0.0, false, msg)
-                }
-                .None => {}
+            sv_placeholder_row(mut v, "dtc_empty", empty_lbl, "", false)
+        } else {
+            let i: u64 = 0u64
+            while i < count && i < 16u64 {
+                let code = props.obd_dtcs[i].clone()
+                let desc = obd_decode_dtc(code.clone())
+                let row_key = "dtc_${i}"
+                sv_placeholder_row(mut v, row_key, code, desc, i + 1u64 < count)
+                i += 1u64
             }
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
         }
+    }
 
-        {
-            let outer = v.open_col("obd_live", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let live_detail = "Battery ${props.obd_battery_text} · Coolant ${props.obd_coolant_text} · RPM ${props.obd_rpm_text} · ECU speed ${props.obd_ecu_speed_text}"
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Live telemetry", live_detail)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-
-        {
-            let outer = v.open_col("obd_actions", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Fault codes", "Read or clear stored trouble codes")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            match cb.on_obd_read_dtcs.clone() {
-                .Some(msg) => {
-                    graphite.compact_button(mut v, "obd_read_btn", "Read codes", graphite.CompactTone.Normal, false, 0.0, false, msg)
-                }
-                .None => {}
-            }
-            match cb.on_obd_clear_dtcs.clone() {
-                .Some(msg) => {
-                    graphite.compact_button(mut v, "obd_clear_btn", "Clear codes", graphite.CompactTone.Danger, false, 0.0, false, msg)
-                }
-                .None => {}
-            }
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-
-        {
-            let outer = v.open_col("obd_dtcs_wrap", ui.Box {
-                w: .Fill
-                h: .Hug
-                gap: 6.0
-                pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 12.0 }
-            })
-            defer v.end(move outer)
-            sv_draw_copy(mut v, "Decoded fault codes", "")
-            let dtc_st = v.style(ui.Style {
-                color: .Some(graphite.c_quiet())
-                font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
-            })
-            v.text_box("dtc_list", props.obd_dtcs_text.clone(), .Fill, .Hug, dtc_st)
-        }
+    {
+        let grp = v.open_col("clear_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_button_row(
+            mut v,
+            "clear_codes",
+            "Clear stored codes",
+            "",
+            "clear_btn",
+            "Clear",
+            graphite.CompactTone.Danger,
+            cb.on_obd_clear_dtcs.clone(),
+            false,
+        )
     }
 }
 
@@ -620,6 +1158,11 @@ pub enum ConnectionsSubView {
     PhoneDetails { idx: i32 }
     Pairing
     Wifi
+    WifiDetails
+    WifiTechnical
+    WifiSaved
+    WifiSavedDetail { idx: i32 }
+    BtSettings
 }
 
 pub struct PairedPhone {
@@ -659,6 +1202,7 @@ pub struct ConnectionsSettingsProps {
     pub wifi_saved: Vec<str> = []
     pub wifi_saved_open: bool = false
     pub wifi_carplay_conflict: bool = false
+    pub wifi_current_secured: bool = true
     pub auto_reconnect: bool = true
     pub bt_enabled: bool = true
     pub bt_auto_answer: bool = false
@@ -676,6 +1220,10 @@ pub struct ConnectionsSettingsCallbacks<Msg> {
     pub on_cancel_pairing: Msg
     pub on_choose_wifi: Msg
     pub on_open_saved_networks: Msg
+    pub on_open_bt_settings: Option<Msg> = .None
+    pub on_open_wifi_details: Option<Msg> = .None
+    pub on_open_wifi_technical: Option<Msg> = .None
+    pub on_open_wifi_saved: Option<Msg> = .None
     pub on_toggle_wifi: Option<Msg> = .None
     pub on_scan_wifi: Option<Msg> = .None
     pub on_connect_wifi: [Option<Msg>; 4] = [.None, .None, .None, .None]
@@ -699,6 +1247,194 @@ priv fn conn_masked_pin(pin: str) -> str {
     }
 }
 
+priv fn wifi_signal_label(signal: i32) -> str {
+    let s = clamp_i32_local(signal, 0, 4)
+    if s >= 4 {
+        "Excellent"
+    } else if s >= 3 {
+        "Good"
+    } else if s >= 2 {
+        "Fair"
+    } else {
+        "Weak"
+    }
+}
+
+priv fn wifi_security_label(secured: bool) -> str {
+    if secured { "WPA2" } else { "Open" }
+}
+
+priv fn conn_has_prefix(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < prefix.len() {
+        if s.byte(i) != prefix.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn conn_contains(s: str, needle: str) -> bool {
+    let n = s.len()
+    let m = needle.len()
+    if m == 0u64 {
+        return true
+    }
+    if n < m {
+        return false
+    }
+    let i: u64 = 0u64
+    while i + m <= n {
+        let j: u64 = 0u64
+        let ok = true
+        while j < m && ok {
+            if s.byte(i + j) != needle.byte(j) {
+                ok = false
+            }
+            j += 1u64
+        }
+        if ok {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Extracts one field from the connection details "IP · GW x · DNS y · Mbps · dBm" string.
+/// mode: 0 = IP, 1 = gateway, 2 = DNS, 3 = link speed, 4 = RSSI.
+priv fn conn_details_field(details: str, mode: i32) -> str {
+    let n = details.len()
+    let i: u64 = 0u64
+    let seg_idx: i32 = 0
+    while i < n {
+        let start = i
+        let end = n
+        let k = i
+        let found_sep = false
+        while k < n && !found_sep {
+            if k + 3u64 < n
+                && details.byte(k) == 32u8
+                && details.byte(k + 1u64) == 0xC2u8
+                && details.byte(k + 2u64) == 0xB7u8
+                && details.byte(k + 3u64) == 32u8
+            {
+                end = k
+                found_sep = true
+            } else {
+                k += 1u64
+            }
+        }
+        let seg = details[start..end].clone()
+        if mode == 0 && seg_idx == 0 {
+            return seg
+        }
+        if mode == 1 && conn_has_prefix(seg, "GW ") {
+            return seg[3u64..seg.len()].clone()
+        }
+        if mode == 2 && conn_has_prefix(seg, "DNS ") {
+            return seg[4u64..seg.len()].clone()
+        }
+        if mode == 3 && conn_contains(seg, "Mbps") {
+            return seg
+        }
+        if mode == 4 && conn_contains(seg, "dBm") {
+            return seg
+        }
+        seg_idx = seg_idx + 1
+        if found_sep {
+            i = end + 4u64
+        } else {
+            i = n
+        }
+    }
+    ""
+}
+
+priv fn sv_or_dash(value: str) -> str {
+    if value.len() > 0u64 { value.clone() } else { "—" }
+}
+
+priv fn bt_device_display_name(name: str) -> str {
+    if name.len() > 0u64 { name.clone() } else { "Bluetooth device" }
+}
+
+priv fn sv_toggle_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    value: bool,
+    msg: Option<Msg>,
+    divider: bool,
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+    let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: sv_row_height(detail) }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+    sv_draw_copy(mut v, label, detail)
+    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+    match msg {
+        .Some(m) => graphite.toggle(mut v, "sw", value, m)
+        .None => {}
+    }
+    v.end(move end_g)
+    v.end(move r)
+    sv_draw_divider(mut v, divider)
+}
+
+priv fn sv_button_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    btn_key: str,
+    btn_label: str,
+    tone: graphite.CompactTone,
+    msg: Option<Msg>,
+    divider: bool,
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+    let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: sv_row_height(detail) }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+    sv_draw_copy(mut v, label, detail)
+    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+    match msg {
+        .Some(m) => graphite.compact_button(mut v, btn_key, btn_label, tone, false, 0.0, false, m)
+        .None => {}
+    }
+    v.end(move end_g)
+    v.end(move r)
+    sv_draw_divider(mut v, divider)
+}
+
+priv fn sv_value_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    value: str,
+    divider: bool,
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+    let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: sv_row_height(detail) }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+    sv_draw_copy(mut v, label, detail)
+    let val_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+    v.text("val", value, val_st)
+    v.end(move end_g)
+    v.end(move r)
+    sv_draw_divider(mut v, divider)
+}
+
 priv fn draw_connections_overview<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
@@ -710,44 +1446,23 @@ priv fn draw_connections_overview<Msg: std.Clone>(
     on_toggle_preferred: |i32| -> Msg,
     on_forget_phone: |i32| -> Msg,
 ) {
-    let wifi_value = if !props.wifi_enabled {
-        "Off"
-    } else if props.wifi_connected {
-        if props.wifi_network.len() > 0u64 { props.wifi_network } else { "Connected" }
+    let wifi_value = if props.wifi_enabled && props.wifi_connected && props.wifi_network.len() > 0u64 {
+        props.wifi_network
     } else {
-        "Disconnected"
+        "Off"
     }
-    let phone_count: i32 = props.phones.len().to_i32()
-    let scanned_count_raw = props.bt_discovered.len().to_i32()
-    let scanned_count = if scanned_count_raw > 16 { 16 } else if scanned_count_raw < 0 { 0 } else { scanned_count_raw }
+    let phone_count_raw = props.phones.len().to_i32()
+    let phone_count = if phone_count_raw > 4 { 4 } else if phone_count_raw < 0 { 0 } else { phone_count_raw }
+    let bt_settings_msg = match cb.on_open_bt_settings.clone() {
+        .Some(m) => m
+        .None => cb.on_edit_bt_name.clone()
+    }
+
     let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill })
     defer v.end(move root)
     let content = v.open_col("content", ui.Box { w: .Fill, h: .Hug, gap: 16.0 })
     defer v.end(move content)
-
     let card_st = sv_group_style(mut v)
-    let badge_on_st = v.style(ui.Style {
-        bg: .Some(graphite.c_active_soft())
-        border_w: 1.0
-        border: .Some(graphite.c_active())
-        radius: 8.0
-    })
-    let badge_off_st = v.style(ui.Style {
-        bg: .Some(graphite.c_raised())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
-        radius: 8.0
-    })
-    let badge_on_txt = v.style(ui.Style {
-        color: .Some(graphite.c_hero_badge())
-        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-        text_trim: ui.TextTrim.Cap
-    })
-    let badge_off_txt = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-        text_trim: ui.TextTrim.Cap
-    })
 
     // Group: Bluetooth
     {
@@ -757,254 +1472,34 @@ priv fn draw_connections_overview<Msg: std.Clone>(
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
 
-        {
-            let outer = v.open_col("bt_power", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            let detail = if props.bt_enabled { "On" } else { "Off" }
-            sv_draw_copy(mut v, "Bluetooth", detail)
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            match cb.on_toggle_bt_power.clone() {
-                .Some(m) => graphite.toggle(mut v, "sw", props.bt_enabled, m)
-                .None => {}
-            }
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-
-        {
-            let outer = v.open_col("bt_auto_answer", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Auto-answer calls", "Answer incoming calls automatically")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            match cb.on_toggle_bt_auto_answer.clone() {
-                .Some(m) => graphite.toggle(mut v, "sw", props.bt_auto_answer, m)
-                .None => {}
-            }
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-
-        graphite.preference_nav(
-            mut v,
-            "bt_name",
-            "Bluetooth name",
-            "Shown to phones when pairing",
-            props.bt_name,
-            true,
-            cb.on_edit_bt_name.clone(),
-        )
-
-        let pin_msg = match cb.on_edit_bt_pin.clone() {
-            .Some(m) => m
-            .None => cb.on_edit_bt_name.clone()
-        }
-        graphite.preference_nav(
-            mut v,
-            "bt_pin",
-            "Pairing PIN",
-            "4 to 8 digits",
-            conn_masked_pin(props.bt_pin),
-            phone_count > 0,
-            pin_msg,
-        )
-
         let i: i32 = 0
         while i < phone_count {
             let p = props.phones[i.to_u64()]
+            let detail = if p.connected { "Calls and audio" } else { "" }
             let status = if p.connected { "Connected" } else { "Paired" }
-            let status_detail = if p.mac.len() > 0u64 {
-                "${status} · ${p.mac}"
-            } else {
-                status
-            }
-            let open_msg = on_open_phone(i)
-            let pref_msg = on_toggle_preferred(i)
-            let conn_msg = if p.connected { on_disconnect_phone(i) } else { on_connect_phone(i) }
-            let conn_lbl = if p.connected { "Disconnect" } else { "Connect" }
-            let forget_msg = on_forget_phone(i)
-            let pref_lbl = if p.preferred { "Pinned" } else { "Pin" }
-            let pref_tone = if p.preferred { graphite.CompactTone.Primary } else { graphite.CompactTone.Normal }
-            let outer = v.open_col("phone_${i}", ui.Box { w: .Fill, h: .Hug })
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 10.0, align: .Center, justify: .SpaceBetween })
-            v.on_click(open_msg.clone())
-            sv_draw_copy(mut v, p.name, status_detail)
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center })
-            let badge_st = if p.connected { badge_on_st } else { badge_off_st }
-            let badge_txt = if p.connected { badge_on_txt } else { badge_off_txt }
-            let badge = v.open_row(
-                "badge",
-                ui.Box {
-                    w: .Hug
-                    h: .Fixed { pt: 26.0 }
-                    pad: ui.Insets.xy(8.0, 0.0)
-                    align: .Center
-                    justify: .Center
-                    style: badge_st
-                },
-            )
-            v.text("lbl", status, badge_txt)
-            v.end(move badge)
-            graphite.compact_button(
+            graphite.preference_nav(
                 mut v,
-                "pref_btn",
-                pref_lbl,
-                pref_tone,
-                false,
-                0.0,
-                p.preferred,
-                pref_msg,
+                "phone_${i}",
+                p.name,
+                detail,
+                status,
+                true,
+                on_open_phone(i),
             )
-            graphite.compact_button(
-                mut v,
-                "conn_btn",
-                conn_lbl,
-                graphite.CompactTone.Normal,
-                false,
-                0.0,
-                false,
-                conn_msg,
-            )
-            graphite.compact_button(
-                mut v,
-                "forget_btn",
-                "Forget",
-                graphite.CompactTone.Danger,
-                false,
-                0.0,
-                false,
-                forget_msg,
-            )
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, i + 1 < phone_count)
-            v.end(move outer)
             i = i + 1
         }
 
-        let outer = v.open_col("pair", ui.Box { w: .Fill, h: .Hug })
-        defer v.end(move outer)
-        let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-        sv_draw_copy(mut v, "Pair a phone", "")
-        let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-        graphite.compact_button(
+        sv_button_row(
             mut v,
+            "pair",
+            "Pair a phone",
+            "",
             "pair_btn",
             "Pair mode",
             graphite.CompactTone.Primary,
+            .Some(cb.on_open_pairing.clone()),
             false,
-            0.0,
-            false,
-            cb.on_open_pairing.clone(),
         )
-        v.end(move end_g)
-        v.end(move r)
-    }
-
-    // Group: Nearby / discovery
-    {
-        let grp = v.open_col("nearby_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-        defer v.end(move grp)
-        sv_group_header(mut v, "Nearby devices")
-        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-        defer v.end(move card)
-
-        let scan_msg = match cb.on_scan_bt.clone() {
-            .Some(m) => m
-            .None => cb.on_open_pairing.clone()
-        }
-        let scan_lbl = if props.bt_scanning { "Scanning..." } else { "Scan for devices" }
-        let scan_detail = if props.bt_scanning { "Scanning..." } else { "Find nearby phones" }
-        let scan_outer = v.open_col("scan", ui.Box { w: .Fill, h: .Hug })
-        let scan_r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-        sv_draw_copy(mut v, "Nearby devices", scan_detail)
-        let scan_end = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-        graphite.compact_button(
-            mut v,
-            "scan_btn",
-            scan_lbl,
-            if props.bt_scanning { graphite.CompactTone.Primary } else { graphite.CompactTone.Normal },
-            false,
-            0.0,
-            props.bt_scanning,
-            scan_msg,
-        )
-        v.end(move scan_end)
-        v.end(move scan_r)
-        v.end(move scan_outer)
-        sv_draw_divider(mut v, scanned_count > 0)
-
-        let di: i32 = 0
-        while di < scanned_count {
-            let dev = props.bt_discovered[di.to_u64()]
-            let pair_msg = match cb.on_pair_bt[di.to_u64()].clone() {
-                .Some(m) => m
-                .None => cb.on_open_pairing.clone()
-            }
-            let dev_outer = v.open_col("dev_${di}", ui.Box { w: .Fill, h: .Hug })
-            let dev_r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 62.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            let dev_name = if dev.name.len() > 0u64 { dev.name } else { dev.mac }
-            sv_draw_copy(mut v, dev_name, dev.mac)
-            let dev_end = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.compact_button(
-                mut v,
-                "pair_btn",
-                "Pair",
-                graphite.CompactTone.Primary,
-                false,
-                0.0,
-                false,
-                pair_msg,
-            )
-            v.end(move dev_end)
-            v.end(move dev_r)
-            sv_draw_divider(mut v, di + 1 < scanned_count)
-            v.end(move dev_outer)
-            di = di + 1
-        }
-    }
-
-    // Group: Quick actions
-    {
-        let grp = v.open_col("bt_actions_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-        defer v.end(move grp)
-        sv_group_header(mut v, "Quick actions")
-        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-        defer v.end(move card)
-
-        let redial_msg = match cb.on_redial.clone() {
-            .Some(m) => m
-            .None => cb.on_open_pairing.clone()
-        }
-        let reset_msg = match cb.on_reset_bt.clone() {
-            .Some(m) => m
-            .None => cb.on_open_pairing.clone()
-        }
-        let actions = v.open_row("actions", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center })
-        graphite.compact_button(
-            mut v,
-            "redial_btn",
-            "Redial last call",
-            graphite.CompactTone.Normal,
-            false,
-            0.0,
-            false,
-            redial_msg,
-        )
-        graphite.compact_button(
-            mut v,
-            "reset_bt_btn",
-            "Reset BT module",
-            graphite.CompactTone.Danger,
-            false,
-            0.0,
-            false,
-            reset_msg,
-        )
-        v.end(move actions)
     }
 
     // Group: Network & preferences
@@ -1024,17 +1519,24 @@ priv fn draw_connections_overview<Msg: std.Clone>(
             true,
             cb.on_open_wifi.clone(),
         )
-
-        {
-            let outer = v.open_col("auto_reconn", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Auto-reconnect on wake", "")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.auto_reconnect, cb.on_toggle_auto_reconnect.clone())
-            v.end(move end_g)
-            v.end(move r)
-        }
+        sv_toggle_row(
+            mut v,
+            "auto_reconn",
+            "Auto-reconnect on wake",
+            "",
+            props.auto_reconnect,
+            .Some(cb.on_toggle_auto_reconnect.clone()),
+            true,
+        )
+        graphite.preference_nav(
+            mut v,
+            "bt_settings",
+            "Bluetooth settings",
+            "",
+            props.bt_name,
+            false,
+            bt_settings_msg,
+        )
     }
 }
 
@@ -1065,7 +1567,6 @@ priv fn draw_phone_details<Msg: std.Clone>(
     defer v.end(move root)
     let content = v.open_col("content", ui.Box { w: .Fill, h: .Hug, gap: 16.0 })
     defer v.end(move content)
-
     let card_st = sv_group_style(mut v)
 
     // Group: selected phone
@@ -1076,56 +1577,37 @@ priv fn draw_phone_details<Msg: std.Clone>(
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
 
-        {
-            let outer = v.open_col("connection", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Connection", conn_detail)
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.compact_button(
-                mut v,
-                "conn_btn",
-                conn_label,
-                graphite.CompactTone.Normal,
-                false,
-                0.0,
-                false,
-                conn_msg,
-            )
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("preferred", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Preferred phone", "Connect to this phone first on wake.")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", preferred, pref_msg)
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("remove", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Remove pairing", "")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.compact_button(
-                mut v,
-                "forget_btn",
-                "Forget",
-                graphite.CompactTone.Danger,
-                false,
-                0.0,
-                false,
-                forget_msg,
-            )
-            v.end(move end_g)
-            v.end(move r)
-        }
+        sv_button_row(
+            mut v,
+            "connection",
+            "Connection",
+            conn_detail,
+            "conn_btn",
+            conn_label,
+            graphite.CompactTone.Normal,
+            .Some(conn_msg),
+            true,
+        )
+        sv_toggle_row(
+            mut v,
+            "preferred",
+            "Preferred phone",
+            "Connect to this phone first on wake.",
+            preferred,
+            .Some(pref_msg),
+            true,
+        )
+        sv_button_row(
+            mut v,
+            "remove",
+            "Remove pairing",
+            "",
+            "forget_btn",
+            "Forget",
+            graphite.CompactTone.Danger,
+            .Some(forget_msg),
+            false,
+        )
     }
 
     // Group: Other paired phones
@@ -1149,27 +1631,101 @@ priv fn draw_phone_details<Msg: std.Clone>(
                 } else {
                     on_connect_phone(i)
                 }
-                let outer = v.open_col("other_${i}", ui.Box { w: .Fill, h: .Hug })
-                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                sv_draw_copy(mut v, other.name, "")
-                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                graphite.compact_button(
+                sv_button_row(
                     mut v,
+                    "other_${i}",
+                    other.name,
+                    "",
                     "conn_btn",
                     btn_label,
                     graphite.CompactTone.Normal,
-                    false,
-                    0.0,
-                    false,
-                    btn_msg,
+                    .Some(btn_msg),
+                    has_div,
                 )
-                v.end(move end_g)
-                v.end(move r)
-                sv_draw_divider(mut v, has_div)
-                v.end(move outer)
             }
             i = i + 1
         }
+    }
+}
+
+priv fn draw_connections_bt_settings<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: ConnectionsSettingsProps,
+    cb: ConnectionsSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill })
+    defer v.end(move root)
+    let content = v.open_col("content", ui.Box { w: .Fill, h: .Hug, gap: 16.0 })
+    defer v.end(move content)
+    let card_st = sv_group_style(mut v)
+    let pin_msg = match cb.on_edit_bt_pin.clone() {
+        .Some(m) => m
+        .None => cb.on_edit_bt_name.clone()
+    }
+
+    {
+        let grp = v.open_col("bt_settings_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Bluetooth settings")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+
+        sv_toggle_row(
+            mut v,
+            "bt_power",
+            "Bluetooth",
+            "",
+            props.bt_enabled,
+            cb.on_toggle_bt_power.clone(),
+            true,
+        )
+        sv_toggle_row(
+            mut v,
+            "bt_auto_answer",
+            "Auto-answer calls",
+            "",
+            props.bt_auto_answer,
+            cb.on_toggle_bt_auto_answer.clone(),
+            true,
+        )
+        graphite.preference_nav(
+            mut v,
+            "bt_name",
+            "Device name",
+            "",
+            props.bt_name,
+            true,
+            cb.on_edit_bt_name.clone(),
+        )
+        graphite.preference_nav(
+            mut v,
+            "bt_pin",
+            "Pairing PIN",
+            "",
+            conn_masked_pin(props.bt_pin),
+            false,
+            pin_msg,
+        )
+    }
+
+    {
+        let grp = v.open_col("discovery_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Discovery")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_button_row(
+            mut v,
+            "nearby",
+            "Nearby phones",
+            "",
+            "scan_btn",
+            "Scan",
+            graphite.CompactTone.Normal,
+            .Some(cb.on_open_pairing.clone()),
+            false,
+        )
     }
 }
 
@@ -1179,24 +1735,18 @@ priv fn draw_connections_pairing<Msg: std.Clone>(
     props: ConnectionsSettingsProps,
     cb: ConnectionsSettingsCallbacks<Msg>,
 ) {
-    let val_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
-        text_trim: ui.TextTrim.Cap
-    })
-    let pin_st = v.style(ui.Style {
-        color: .Some(graphite.c_ink())
-        font: settings_font_sized(20.0, ui.FACE_SEMIBOLD)
-        text_trim: ui.TextTrim.Cap
-    })
-    let helper_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
-    })
-
-    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill })
     defer v.end(move root)
+    let content = v.open_col("content", ui.Box { w: .Fill, h: .Hug, gap: 16.0 })
+    defer v.end(move content)
     let card_st = sv_group_style(mut v)
+    let disc_count_raw = props.bt_discovered.len().to_i32()
+    let disc_count = if disc_count_raw > 16 { 16 } else if disc_count_raw < 0 { 0 } else { disc_count_raw }
+    let status_detail = if props.bt_scanning {
+        "Scanning for nearby phones…"
+    } else {
+        "Make ${props.bt_name} visible on your phone."
+    }
 
     {
         let grp = v.open_col("pair_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
@@ -1205,88 +1755,68 @@ priv fn draw_connections_pairing<Msg: std.Clone>(
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
 
-        {
-            let outer = v.open_col("bt_name", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Bluetooth name", "")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            let name_end = v.open_row("name_end", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center })
-            v.text("val", props.bt_name, val_st)
-            graphite.compact_button(
-                mut v,
-                "edit_btn",
-                "Edit",
-                graphite.CompactTone.Normal,
-                false,
-                0.0,
-                false,
-                cb.on_edit_bt_name.clone(),
-            )
-            v.end(move name_end)
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("pin", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "PIN, if requested", "")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            v.text("pin_val", props.bt_pin, pin_st)
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("waiting", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Waiting for a phone", "Select ${props.bt_name} on your phone.")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.compact_button(
-                mut v,
-                "cancel_btn",
-                "Cancel",
-                graphite.CompactTone.Normal,
-                false,
-                0.0,
-                false,
-                cb.on_cancel_pairing.clone(),
-            )
-            v.end(move end_g)
-            v.end(move r)
+        let status = v.open_col("waiting", ui.Box { w: .Fill, h: .Hug })
+        let sr = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+        sv_draw_copy(mut v, "Waiting for a phone", status_detail)
+        v.end(move sr)
+        sv_draw_divider(mut v, disc_count > 0)
+        v.end(move status)
+
+        if disc_count == 0 {
+            sv_draw_copy_row_placeholder(mut v)
+        } else {
+            let di: i32 = 0
+            while di < disc_count {
+                let dev = props.bt_discovered[di.to_u64()]
+                let pair_msg = match cb.on_pair_bt[di.to_u64()].clone() {
+                    .Some(m) => m
+                    .None => cb.on_open_pairing.clone()
+                }
+                let name = bt_device_display_name(dev.name)
+                let outer = v.open_col("dev_${di}", ui.Box { w: .Fill, h: .Hug })
+                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+                v.on_click(pair_msg.clone())
+                sv_draw_copy(mut v, name, "")
+                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+                graphite.compact_button(
+                    mut v,
+                    "pair_btn",
+                    "Pair",
+                    graphite.CompactTone.Normal,
+                    false,
+                    0.0,
+                    false,
+                    pair_msg,
+                )
+                v.end(move end_g)
+                v.end(move r)
+                sv_draw_divider(mut v, di + 1 < disc_count)
+                v.end(move outer)
+                di = di + 1
+            }
         }
     }
 
-    let hw = v.open_col("helper_wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(4.0, 0.0) })
-    defer v.end(move hw)
-    v.text_box(
-        "helper",
-        "Open Bluetooth settings on your phone and select ${props.bt_name}. Enter the PIN above if asked.",
-        .Fill,
-        .Hug,
-        helper_st,
+    let footer = v.open_row("pair_footer", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, align: .Center, justify: .End })
+    graphite.compact_button(
+        mut v,
+        "cancel_btn",
+        "Cancel",
+        graphite.CompactTone.Normal,
+        false,
+        0.0,
+        false,
+        cb.on_cancel_pairing.clone(),
     )
+    v.end(move footer)
 }
 
-priv fn draw_wifi_signal_bars<Msg>(
-    mut v: ui.View<Msg>,
-    key: str,
-    signal: i32,
-    on_st: ui.StyleId,
-    off_st: ui.StyleId,
-) {
-    let bars = v.open_row(key, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, gap: 2.0, align: .Center })
-    defer v.end(move bars)
-    let i: i32 = 0
-    while i < 4 {
-        let h = 5.0 + i.to_f32() * 4.0
-        let st = if i < signal { on_st } else { off_st }
-        v.rect("b_${i}", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: h }, style: st })
-        i = i + 1
-    }
+priv fn sv_draw_copy_row_placeholder<Msg>(mut v: ui.View<Msg>) {
+    let outer = v.open_col("empty", ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+    let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center })
+    sv_draw_copy(mut v, "No nearby phones", "Open Bluetooth on your phone to be discoverable.")
+    v.end(move r)
 }
 
 priv fn draw_connections_wifi<Msg: std.Clone>(
@@ -1294,185 +1824,33 @@ priv fn draw_connections_wifi<Msg: std.Clone>(
     key: str,
     props: ConnectionsSettingsProps,
     cb: ConnectionsSettingsCallbacks<Msg>,
-    on_saved_connect: |i32| -> Msg,
-    on_saved_forget: |i32| -> Msg,
 ) {
-    let ssid_label = if !props.wifi_enabled {
-        "Wi-Fi off"
-    } else if props.wifi_network.len() > 0u64 {
-        props.wifi_network
-    } else {
-        "Not connected"
-    }
-    let ssid_detail = if !props.wifi_enabled {
-        "Turn on Wi-Fi to scan"
-    } else if props.wifi_connected {
-        "Connected"
-    } else {
-        "Disconnected"
-    }
-    let toggle_msg = match cb.on_toggle_wifi {
-        .Some(m) => m.clone()
+    let toggle_msg = match cb.on_toggle_wifi.clone() {
+        .Some(m) => m
         .None => cb.on_choose_wifi.clone()
     }
-    let scan_msg = match cb.on_scan_wifi {
-        .Some(m) => m.clone()
+    let scan_msg = match cb.on_scan_wifi.clone() {
+        .Some(m) => m
         .None => cb.on_choose_wifi.clone()
     }
     let saved_count_raw = props.wifi_saved.len().to_i32()
     let saved_count = if saved_count_raw > 24 { 24 } else if saved_count_raw < 0 { 0 } else { saved_count_raw }
-    let saved_value = if saved_count <= 0 {
-        "None"
-    } else if props.wifi_saved_open {
-        "Hide"
-    } else {
-        "${saved_count} saved"
+    let details_msg = match cb.on_open_wifi_details.clone() {
+        .Some(m) => m
+        .None => cb.on_open_wifi.clone()
     }
-    let hidden_msg = match cb.on_add_hidden_wifi {
-        .Some(m) => m.clone()
-        .None => cb.on_choose_wifi.clone()
+    let saved_msg = match cb.on_open_wifi_saved.clone() {
+        .Some(m) => m
+        .None => cb.on_open_saved_networks.clone()
     }
 
-    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 12.0 })
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill })
     defer v.end(move root)
+    let content = v.open_col("content", ui.Box { w: .Fill, h: .Hug, gap: 16.0 })
+    defer v.end(move content)
     let card_st = sv_group_style(mut v)
 
-    let name_st = v.style(ui.Style {
-        color: .Some(graphite.c_ink())
-        font: ui.Font.sized(19.0, ui.FACE_MEDIUM)
-        text_trim: ui.TextTrim.Cap
-    })
-    let connected_name_st = v.style(ui.Style {
-        color: .Some(graphite.c_ink())
-        font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
-        text_trim: ui.TextTrim.Cap
-    })
-    let detail_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: graphite.font_mono(12.0)
-        text_trim: ui.TextTrim.Cap
-    })
-    let sub_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
-        text_trim: ui.TextTrim.Cap
-    })
-    let badge_sec_st = v.style(ui.Style {
-        bg: .Some(graphite.c_active_soft())
-        border_w: 1.0
-        border: .Some(graphite.c_active())
-        radius: 8.0
-    })
-    let badge_open_st = v.style(ui.Style {
-        bg: .Some(graphite.c_raised())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
-        radius: 8.0
-    })
-    let badge_sec_txt = v.style(ui.Style {
-        color: .Some(graphite.c_hero_badge())
-        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-        text_trim: ui.TextTrim.Cap
-    })
-    let badge_open_txt = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-        text_trim: ui.TextTrim.Cap
-    })
-    let bar_on_st = v.style(ui.Style { bg: .Some(graphite.c_ink()), radius: 2.0 })
-    let bar_off_st = v.style(ui.Style { bg: .Some(graphite.c_line()), radius: 2.0 })
-    let row_pressed_st = v.style(ui.Style {
-        bg: .Some(ui.Color.clear())
-        pressed_bg: .Some(graphite.c_raised())
-        radius: 10.0
-        pad: ui.Insets.xy(4.0, 0.0)
-    })
-    let note_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
-    })
-
-    if props.wifi_enabled && props.wifi_connected {
-        let cgrp = v.open_col("connected_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-        defer v.end(move cgrp)
-        sv_group_header(mut v, "Connected")
-        let ccard = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-        defer v.end(move ccard)
-
-        let connected_name = if props.wifi_network.len() > 0u64 { props.wifi_network } else { "Connected" }
-        let detail_line = if props.wifi_details.len() > 0u64 {
-            props.wifi_details
-        } else {
-            "Connected"
-        }
-
-        let crow = v.open_row(
-            "row",
-            ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween },
-        )
-        let info = v.open_col("info", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } })
-        v.text("ssid", connected_name, connected_name_st)
-        v.end(move info)
-
-        let has_disc = match cb.on_disconnect_wifi {
-            .Some(_) => true
-            .None => false
-        }
-        let has_forget = match cb.on_forget_wifi {
-            .Some(_) => true
-            .None => false
-        }
-        if has_disc || has_forget {
-            let actions = v.open_row(
-                "actions",
-                ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center },
-            )
-            match cb.on_disconnect_wifi.clone() {
-                .Some(m) => {
-                    graphite.compact_button(
-                        mut v,
-                        "disconnect_btn",
-                        "Disconnect",
-                        graphite.CompactTone.Normal,
-                        false,
-                        0.0,
-                        false,
-                        m,
-                    )
-                }
-                .None => {}
-            }
-            match cb.on_forget_wifi.clone() {
-                .Some(m) => {
-                    graphite.compact_button(
-                        mut v,
-                        "forget_btn",
-                        "Forget",
-                        graphite.CompactTone.Danger,
-                        false,
-                        0.0,
-                        false,
-                        m,
-                    )
-                }
-                .None => {}
-            }
-            v.end(move actions)
-        }
-        v.end(move crow)
-
-        let detail_row = v.open_row(
-            "detail_row",
-            ui.Box {
-                w: .Fill
-                h: .Hug
-                pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 12.0 }
-            },
-        )
-        v.text("detail", detail_line, detail_st)
-        v.end(move detail_row)
-    }
-
+    // Group: Wi-Fi
     {
         let grp = v.open_col("wifi_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
@@ -1480,182 +1858,105 @@ priv fn draw_connections_wifi<Msg: std.Clone>(
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
 
-        {
-            let outer = v.open_col("current", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, ssid_label, ssid_detail)
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center })
-            graphite.toggle(mut v, "wifi_sw", props.wifi_enabled, toggle_msg)
-            graphite.compact_button(
-                mut v,
-                "choose_btn",
-                "Scan",
-                graphite.CompactTone.Normal,
-                false,
-                0.0,
-                false,
-                scan_msg,
-            )
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        let saved_outer = v.open_col("saved", ui.Box { w: .Fill, h: .Hug })
-        let saved_r = v.open_row(
-            "row",
-            ui.Box {
-                w: .Fill
-                h: .Fixed { pt: 56.0 }
-                gap: 12.0
-                align: .Center
-                justify: .SpaceBetween
-                style: row_pressed_st
-            },
-        )
-        v.on_click(cb.on_open_saved_networks.clone())
-        let saved_left = v.open_row("left", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center })
-        v.text("lbl", "Saved networks", connected_name_st)
-        v.text("val", saved_value, sub_st)
-        v.end(move saved_left)
-        let saved_end = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-        graphite.compact_button(
+        sv_toggle_row(
             mut v,
-            "add_hidden_btn",
-            "Add hidden",
-            graphite.CompactTone.Normal,
-            false,
-            0.0,
-            false,
-            hidden_msg.clone(),
+            "wireless",
+            "Wireless networking",
+            "",
+            props.wifi_enabled,
+            .Some(toggle_msg),
+            true,
         )
-        v.end(move saved_end)
-        v.end(move saved_r)
-        v.end(move saved_outer)
-    }
-
-    if props.wifi_saved_open {
-        let sgrp = v.open_col("saved_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-        defer v.end(move sgrp)
-        sv_group_header(mut v, "Saved networks")
-        let scard = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-        defer v.end(move scard)
-
-        if saved_count <= 0 {
-            let empty = v.open_row("empty", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, pad: ui.Insets.xy(4.0, 0.0), align: .Center })
-            v.text("lbl", "No saved networks", sub_st)
-            v.end(move empty)
-        } else {
-            let si: i32 = 0
-            while si < saved_count {
-                let ssid = props.wifi_saved[si.to_u64()].clone()
-                let outer = v.open_col("saved_${si}", ui.Box { w: .Fill, h: .Hug })
-                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                sv_draw_copy(mut v, ssid, "")
-                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                graphite.compact_button(
-                    mut v,
-                    "connect_btn",
-                    "Connect",
-                    graphite.CompactTone.Normal,
-                    false,
-                    0.0,
-                    false,
-                    on_saved_connect(si),
-                )
-                graphite.compact_button(
-                    mut v,
-                    "forget_btn",
-                    "Forget",
-                    graphite.CompactTone.Danger,
-                    false,
-                    0.0,
-                    false,
-                    on_saved_forget(si),
-                )
-                v.end(move end_g)
-                v.end(move r)
-                sv_draw_divider(mut v, si + 1 < saved_count)
-                v.end(move outer)
-                si = si + 1
-            }
+        if props.wifi_connected && props.wifi_network.len() > 0u64 {
+            graphite.preference_nav(
+                mut v,
+                "connected",
+                props.wifi_network,
+                "",
+                "Connected",
+                true,
+                details_msg,
+            )
         }
+        graphite.preference_nav(
+            mut v,
+            "saved",
+            "Saved networks",
+            "",
+            "${saved_count} saved",
+            false,
+            saved_msg,
+        )
     }
 
-    if props.wifi_enabled && props.wifi_networks.len() > 0u64 {
-        let count: i32 = if props.wifi_networks.len() > 4u64 { 4 } else { props.wifi_networks.len().to_i32() }
-        let ngrp = v.open_col("networks_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-        defer v.end(move ngrp)
-        sv_group_header(mut v, "Networks")
-        let ncard = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-        defer v.end(move ncard)
+    // Group: Available networks
+    if props.wifi_enabled {
+        let available_indices: Vec<i32> = Vec.with_capacity<i32>(4u64)
+        let net_count_raw = props.wifi_networks.len().to_i32()
+        let net_count = if net_count_raw > 4 { 4 } else if net_count_raw < 0 { 0 } else { net_count_raw }
+        let ni: i32 = 0
+        while ni < net_count {
+            let net = props.wifi_networks[ni.to_u64()]
+            let is_current = net.connected
+                || (props.wifi_connected && props.wifi_network.len() > 0u64 && net.ssid == props.wifi_network)
+            if net.ssid.len() > 0u64 && !is_current {
+                available_indices.push(ni)
+            }
+            ni = ni + 1
+        }
+        let avail_count = available_indices.len().to_i32()
 
-        let i: i32 = 0
-        while i < count {
-            let net = props.wifi_networks[i.to_u64()]
-            let conn_msg = match cb.on_connect_wifi[i.to_u64()] {
-                .Some(m) => m.clone()
+        let grp = v.open_col("networks_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Available networks")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+
+        let ai: i32 = 0
+        while ai < avail_count {
+            let idx = available_indices[ai.to_u64()]
+            let net = props.wifi_networks[idx.to_u64()]
+            let conn_msg = match cb.on_connect_wifi[idx.to_u64()].clone() {
+                .Some(m) => m
                 .None => cb.on_choose_wifi.clone()
             }
-            let outer = v.open_col("net_${i}", ui.Box { w: .Fill, h: .Hug })
-            let r = v.open_row(
-                "row",
-                ui.Box {
-                    w: .Fill
-                    h: .Fixed { pt: 56.0 }
-                    gap: 12.0
-                    align: .Center
-                    justify: .SpaceBetween
-                    style: row_pressed_st
-                },
-            )
-            v.on_click(conn_msg.clone())
-            let copy = v.open_col("copy", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
-            v.text("name", net.ssid, name_st)
-            let status = if net.connected {
-                "Connected"
-            } else if net.saved {
+            let val = if net.saved {
                 "Saved"
             } else if net.secured {
-                "Tap to enter password"
+                "Secured"
             } else {
-                "Tap to connect"
+                "Open"
             }
-            let status_line = if net.dbm > -100 {
-                "${status} · ${net.dbm} dBm"
-            } else {
-                status
-            }
-            v.text("detail", status_line, sub_st)
-            v.end(move copy)
-
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center })
-            let badge_st = if net.secured { badge_sec_st } else { badge_open_st }
-            let badge_txt = if net.secured { badge_sec_txt } else { badge_open_txt }
-            let badge = v.open_row(
-                "badge",
-                ui.Box {
-                    w: .Hug
-                    h: .Fixed { pt: 26.0 }
-                    pad: ui.Insets.xy(8.0, 0.0)
-                    align: .Center
-                    justify: .Center
-                    style: badge_st
-                },
+            graphite.preference_nav(
+                mut v,
+                "net_${idx}",
+                net.ssid,
+                "",
+                val,
+                true,
+                conn_msg,
             )
-            v.text("lbl", wifi_security_badge(net.secured), badge_txt)
-            v.end(move badge)
-            let sig = clamp_i32(net.signal, 0, 4)
-            draw_wifi_signal_bars(mut v, "bars", sig, bar_on_st, bar_off_st)
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, i + 1 < count)
-            v.end(move outer)
-            i = i + 1
+            ai = ai + 1
         }
+
+        sv_button_row(
+            mut v,
+            "find_networks",
+            "Find networks",
+            "",
+            "scan_btn",
+            "Scan",
+            graphite.CompactTone.Normal,
+            .Some(scan_msg),
+            false,
+        )
     }
 
     if props.wifi_carplay_conflict {
+        let note_st = v.style(ui.Style {
+            color: .Some(graphite.c_quiet())
+            font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+        })
         let note_wrap = v.open_col("radio_note_wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(4.0, 4.0) })
         v.text_box(
             "radio_note",
@@ -1668,7 +1969,213 @@ priv fn draw_connections_wifi<Msg: std.Clone>(
     }
 }
 
-/// Renders the Connections settings pane and all sub-views (03B, 03C, 03E).
+priv fn draw_wifi_details<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: ConnectionsSettingsProps,
+    cb: ConnectionsSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill })
+    defer v.end(move root)
+    let content = v.open_col("content", ui.Box { w: .Fill, h: .Hug, gap: 16.0 })
+    defer v.end(move content)
+    let card_st = sv_group_style(mut v)
+    let header = if props.wifi_network.len() > 0u64 { props.wifi_network } else { "Network" }
+    let tech_msg = match cb.on_open_wifi_technical.clone() {
+        .Some(m) => m
+        .None => cb.on_open_wifi.clone()
+    }
+
+    let grp = v.open_col("detail_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, header)
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+
+    sv_button_row(
+        mut v,
+        "connection",
+        "Connection",
+        "",
+        "disconnect_btn",
+        "Disconnect",
+        graphite.CompactTone.Normal,
+        cb.on_disconnect_wifi.clone(),
+        true,
+    )
+    sv_value_row(
+        mut v,
+        "signal",
+        "Signal strength",
+        "",
+        wifi_signal_label(props.wifi_signal),
+        true,
+    )
+    sv_value_row(
+        mut v,
+        "security",
+        "Security",
+        "",
+        wifi_security_label(props.wifi_current_secured),
+        true,
+    )
+    graphite.preference_nav(
+        mut v,
+        "technical",
+        "Technical details",
+        "",
+        "",
+        true,
+        tech_msg,
+    )
+    sv_button_row(
+        mut v,
+        "remove",
+        "Remove network",
+        "",
+        "forget_btn",
+        "Forget",
+        graphite.CompactTone.Danger,
+        cb.on_forget_wifi.clone(),
+        false,
+    )
+}
+
+priv fn draw_wifi_technical<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: ConnectionsSettingsProps,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill })
+    defer v.end(move root)
+    let content = v.open_col("content", ui.Box { w: .Fill, h: .Hug, gap: 16.0 })
+    defer v.end(move content)
+    let card_st = sv_group_style(mut v)
+
+    let grp = v.open_col("technical_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, "Technical details")
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+
+    sv_value_row(mut v, "ip", "IP address", "", sv_or_dash(conn_details_field(props.wifi_details, 0)), true)
+    sv_value_row(mut v, "gateway", "Gateway", "", sv_or_dash(conn_details_field(props.wifi_details, 1)), true)
+    sv_value_row(mut v, "dns", "DNS", "", sv_or_dash(conn_details_field(props.wifi_details, 2)), true)
+    sv_value_row(mut v, "link_speed", "Link speed", "", sv_or_dash(conn_details_field(props.wifi_details, 3)), true)
+    sv_value_row(mut v, "rssi", "RSSI", "", sv_or_dash(conn_details_field(props.wifi_details, 4)), false)
+}
+
+priv fn draw_wifi_saved<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: ConnectionsSettingsProps,
+    cb: ConnectionsSettingsCallbacks<Msg>,
+    on_saved_open: |i32| -> Msg,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill })
+    defer v.end(move root)
+    let content = v.open_col("content", ui.Box { w: .Fill, h: .Hug, gap: 16.0 })
+    defer v.end(move content)
+    let card_st = sv_group_style(mut v)
+    let saved_count_raw = props.wifi_saved.len().to_i32()
+    let saved_count = if saved_count_raw > 24 { 24 } else if saved_count_raw < 0 { 0 } else { saved_count_raw }
+    let hidden_msg = match cb.on_add_hidden_wifi.clone() {
+        .Some(m) => m
+        .None => cb.on_choose_wifi.clone()
+    }
+
+    let grp = v.open_col("saved_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, "Saved networks")
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+
+    if saved_count == 0 {
+        let empty = v.open_row("empty", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, pad: ui.Insets.xy(4.0, 0.0), align: .Center })
+        sv_draw_copy(mut v, "No saved networks", "")
+        v.end(move empty)
+        sv_draw_divider(mut v, true)
+    } else {
+        let si: i32 = 0
+        while si < saved_count {
+            let ssid = props.wifi_saved[si.to_u64()].clone()
+            let val = if props.wifi_connected && ssid == props.wifi_network { "Connected" } else { "" }
+            graphite.preference_nav(
+                mut v,
+                "saved_${si}",
+                ssid,
+                "",
+                val,
+                true,
+                on_saved_open(si),
+            )
+            si = si + 1
+        }
+    }
+    graphite.preference_nav(
+        mut v,
+        "add_hidden",
+        "Add hidden network",
+        "",
+        "",
+        false,
+        hidden_msg,
+    )
+}
+
+priv fn draw_wifi_saved_detail<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    idx: i32,
+    props: ConnectionsSettingsProps,
+    on_saved_connect: |i32| -> Msg,
+    on_saved_forget: |i32| -> Msg,
+) {
+    let saved_count_raw = props.wifi_saved.len().to_i32()
+    let saved_count = if saved_count_raw > 24 { 24 } else if saved_count_raw < 0 { 0 } else { saved_count_raw }
+    let safe_idx = if saved_count > 0 && idx >= 0 && idx < saved_count { idx } else { 0 }
+    let has_saved = saved_count > 0
+    let ssid = if has_saved { props.wifi_saved[safe_idx.to_u64()].clone() } else { "Saved network" }
+    let connect_msg: Option<Msg> = if has_saved { .Some(on_saved_connect(safe_idx)) } else { .None }
+    let forget_msg: Option<Msg> = if has_saved { .Some(on_saved_forget(safe_idx)) } else { .None }
+
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill })
+    defer v.end(move root)
+    let content = v.open_col("content", ui.Box { w: .Fill, h: .Hug, gap: 16.0 })
+    defer v.end(move content)
+    let card_st = sv_group_style(mut v)
+
+    let grp = v.open_col("saved_detail_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, ssid)
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+
+    sv_button_row(
+        mut v,
+        "connect",
+        "Connect",
+        "",
+        "connect_btn",
+        "Connect",
+        graphite.CompactTone.Primary,
+        connect_msg,
+        true,
+    )
+    sv_button_row(
+        mut v,
+        "forget",
+        "Forget network",
+        "",
+        "forget_btn",
+        "Forget",
+        graphite.CompactTone.Danger,
+        forget_msg,
+        false,
+    )
+}
+
+/// Renders the Connections settings pane and all sub-views.
 pub fn draw_connections_settings<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
@@ -1681,6 +2188,7 @@ pub fn draw_connections_settings<Msg: std.Clone>(
     on_forget_phone: |i32| -> Msg,
     on_saved_connect: |i32| -> Msg,
     on_saved_forget: |i32| -> Msg,
+    on_saved_open: |i32| -> Msg,
 ) {
     match props.sub_view {
         ConnectionsSubView.Overview => {
@@ -1702,18 +2210,42 @@ pub fn draw_connections_settings<Msg: std.Clone>(
         ConnectionsSubView.Pairing => {
             draw_connections_pairing(mut v, key, props, cb)
         }
+        ConnectionsSubView.BtSettings => {
+            draw_connections_bt_settings(mut v, key, props, cb)
+        }
         ConnectionsSubView.Wifi => {
-            draw_connections_wifi(mut v, key, props, cb, on_saved_connect, on_saved_forget)
+            draw_connections_wifi(mut v, key, props, cb)
+        }
+        ConnectionsSubView.WifiDetails => {
+            draw_wifi_details(mut v, key, props, cb)
+        }
+        ConnectionsSubView.WifiTechnical => {
+            draw_wifi_technical(mut v, key, props)
+        }
+        ConnectionsSubView.WifiSaved => {
+            draw_wifi_saved(mut v, key, props, cb, on_saved_open)
+        }
+        ConnectionsSubView.WifiSavedDetail { idx } => {
+            draw_wifi_saved_detail(mut v, key, idx, props, on_saved_connect, on_saved_forget)
         }
     }
 }
 
 // ---------- 3. Sound & EQ ----------
 
+@derive(Copy, Eq)
+pub enum SoundSub {
+    Main
+    AudioSource
+    ScvPicker
+}
+
 pub struct SoundSettingsProps {
+    pub sub_view: SoundSub = SoundSub.Main
     pub tab: graphite.SoundTab = graphite.SoundTab.Eq
     pub preset_name: str = "Custom"
     pub loudness: bool = true
+    pub bt_auto_resume: bool = true
     pub eq_bass: i32 = 0
     pub eq_mid: i32 = 0
     pub eq_treble: i32 = 0
@@ -1738,9 +2270,12 @@ pub struct SoundSettingsCallbacks<Msg> {
     pub on_center_stage: Msg
     pub on_scv_level: [Option<Msg>; 4] = [.None, .None, .None, .None]
     pub on_audio_source: [Option<Msg>; 5] = [.None, .None, .None, .None, .None]
+    pub on_toggle_bt_auto_resume: Option<Msg> = .None
+    pub on_open_audio_source: Option<Msg> = .None
+    pub on_open_scv_picker: Option<Msg> = .None
 }
 
-/// Renders the `Sound & EQ` settings pane across `EQ`, `Volume`, and `Balance` tabs.
+/// Renders the sound settings pane across EQ, Volume, Balance and picker sub-screens.
 pub fn draw_sound_settings<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
@@ -1754,36 +2289,90 @@ pub fn draw_sound_settings<Msg: std.Clone>(
     on_reverse_audio: |i32| -> Msg,
     on_stage: |i32, i32| -> Msg,
 ) {
-    match props.tab {
-        graphite.SoundTab.Eq => {
-            let hdr_st = v.style(ui.Style {
-                color: .Some(graphite.c_ink())
-                font: graphite.font_title()
-                text_trim: ui.TextTrim.Cap
-            })
-            let lbl_st = v.style(ui.Style {
-                color: .Some(graphite.c_quiet())
-                font: graphite.font_meta()
-                text_trim: ui.TextTrim.Cap
-            })
-            let name = if props.preset_name.len() > 0u64 { props.preset_name } else { "Custom" }
-            let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, gap: 10.0 })
-            defer v.end(move root)
-
-            {
-                let top = v.open_row("eq_top", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .SpaceBetween })
-                defer v.end(move top)
-                let pgrp = v.open_row("preset_grp", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center })
-                v.text("preset_name", name, hdr_st)
-                presets_picker_button(mut v, "presets_btn", "Presets", cb.on_open_presets.clone())
-                v.end(move pgrp)
-                let lgrp = v.open_row("loud_grp", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center })
-                v.text("loud_lbl", "Loudness", lbl_st)
-                graphite.toggle(mut v, "loudness", props.loudness, cb.on_toggle_loudness.clone())
-                v.end(move lgrp)
+    match props.sub_view {
+        SoundSub.AudioSource => draw_sound_audio_source(mut v, key, props, cb)
+        SoundSub.ScvPicker => draw_sound_scv_picker(mut v, key, props, cb)
+        SoundSub.Main => {
+            match props.tab {
+                graphite.SoundTab.Eq => draw_sound_eq(mut v, key, props, cb, on_eq_band)
+                graphite.SoundTab.Volume => draw_sound_volume(mut v, key, props, cb, on_vol_media, on_vol_nav, on_vol_calls, on_vol_wake, on_reverse_audio)
+                graphite.SoundTab.Balance => draw_sound_balance(mut v, key, props, cb, on_stage)
             }
+        }
+    }
+}
 
-            graphite.eq_curve_pad(
+priv fn draw_sound_eq<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: SoundSettingsProps,
+    cb: SoundSettingsCallbacks<Msg>,
+    on_eq_band: |i32, i32| -> Msg,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let name = if props.preset_name.len() > 0u64 { props.preset_name } else { "Custom" }
+
+    // Group: Playback
+    {
+        let grp = v.open_col("playback", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Playback")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        let src_value = audio_source_short_label(props.audio_source)
+        sv_nav_row(
+            mut v,
+            "audio_source",
+            "Audio source",
+            "",
+            src_value,
+            graphite.c_quiet(),
+            cb.on_open_audio_source.clone(),
+            true,
+        )
+        sv_toggle_row(
+            mut v,
+            "loudness",
+            "Loudness",
+            "",
+            props.loudness,
+            .Some(cb.on_toggle_loudness.clone()),
+            true,
+        )
+        sv_toggle_row(
+            mut v,
+            "bt_auto_resume",
+            "Auto-resume Bluetooth music",
+            "",
+            props.bt_auto_resume,
+            cb.on_toggle_bt_auto_resume.clone(),
+            false,
+        )
+    }
+
+    // Equalizer section (group + footer reset)
+    {
+        let section = v.open_col("equalizer_section", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
+        defer v.end(move section)
+        {
+            let grp = v.open_col("equalizer", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+            defer v.end(move grp)
+            sv_group_header(mut v, "Equalizer")
+            let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+            defer v.end(move card)
+            sv_nav_row(
+                mut v,
+                "preset",
+                "Preset",
+                "",
+                name,
+                graphite.c_quiet(),
+                .Some(cb.on_open_presets.clone()),
+                true,
+            )
+            graphite.eq_curve_compact(
                 mut v,
                 "eq_pad",
                 props.eq_bass,
@@ -1791,233 +2380,219 @@ pub fn draw_sound_settings<Msg: std.Clone>(
                 props.eq_treble,
                 on_eq_band,
             )
-
-            {
-                let foot = v.open_row("eq_foot", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .SpaceBetween })
-                defer v.end(move foot)
-                v.text("hint", "Drag a point to adjust its gain.", lbl_st)
-                graphite.compact_button(
-                    mut v,
-                    "reset_eq",
-                    "Reset to flat",
-                    graphite.CompactTone.Normal,
-                    false,
-                    0.0,
-                    false,
-                    cb.on_reset_eq.clone(),
-                )
-            }
         }
-        graphite.SoundTab.Volume => {
-            let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
-            defer v.end(move root)
-            let card_st = sv_group_style(mut v)
 
-            let has_audio_source = match (
-                cb.on_audio_source[0u64].clone(),
-                cb.on_audio_source[1u64].clone(),
-                cb.on_audio_source[2u64].clone(),
-                cb.on_audio_source[3u64].clone(),
-                cb.on_audio_source[4u64].clone(),
-            ) {
-                (.Some(_), .Some(_), .Some(_), .Some(_), .Some(_)) => true
-                _ => false
-            }
-            if has_audio_source {
-                let outer = v.open_col("audio_source", ui.Box { w: .Fill, h: .Hug })
-                defer v.end(move outer)
-                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                sv_draw_copy(mut v, "Audio source", "")
-                let tray_st = v.style(ui.Style {
-                    bg: .Some(graphite.c_base())
-                    radius: 12.0
-                    pad: ui.Insets.all(3.0)
-                })
-                let sel_st = v.style(ui.Style {
-                    bg: .Some(graphite.c_line())
-                    radius: 9.0
-                })
-                let unsel_st = v.style(ui.Style {
-                    pressed_bg: .Some(graphite.c_raised())
-                    radius: 9.0
-                })
-                let sel_txt_st = v.style(ui.Style {
-                    color: .Some(graphite.c_ink())
-                    font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
-                    text_trim: ui.TextTrim.Cap
-                })
-                let unsel_txt_st = v.style(ui.Style {
-                    color: .Some(graphite.c_quiet())
-                    font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
-                    text_trim: ui.TextTrim.Cap
-                })
-                let selected = clamp_i32_local(props.audio_source, 0, 4)
-                let tray = v.open_row("ch", ui.Box { w: .Hug, h: .Hug, style: tray_st })
-                let si: i32 = 0
-                while si < 5 {
-                    let active = si == selected
-                    let item_st = if active { sel_st } else { unsel_st }
-                    let txt_st = if active { sel_txt_st } else { unsel_txt_st }
-                    match cb.on_audio_source[si.to_u64()].clone() {
-                        .Some(msg) => {
-                            v.row_ix(
-                                si.to_u64(),
-                                ui.Box {
-                                    w: .Fixed { pt: 96.0 }
-                                    h: .Fixed { pt: 40.0 }
-                                    align: .Center
-                                    justify: .Center
-                                    style: item_st
-                                },
-                            ) { mut v =>
-                                v.on_click(msg)
-                                v.text("lbl", audio_source_short_label(si), txt_st)
-                            }
-                        }
-                        .None => {}
-                    }
-                    si = si + 1
-                }
-                v.end(move tray)
-                v.end(move r)
-            }
+        let footer = v.open_row("eq_footer", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .End })
+        graphite.compact_button(
+            mut v,
+            "reset_eq",
+            "Reset to flat",
+            graphite.CompactTone.Normal,
+            false,
+            0.0,
+            false,
+            cb.on_reset_eq.clone(),
+        )
+        v.end(move footer)
+    }
+}
 
-            {
-                let grp = v.open_col("vol_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-                defer v.end(move grp)
-                sv_group_header(mut v, "Volume")
-                let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-                defer v.end(move card)
-                graphite.range(mut v, "media", "Media", props.vol_media, true, SETTINGS_CARD_INNER_W, on_vol_media)
-                graphite.range(mut v, "nav", "Navigation", props.vol_nav, true, SETTINGS_CARD_INNER_W, on_vol_nav)
-                graphite.range(mut v, "calls", "Bluetooth calls", props.vol_calls, true, SETTINGS_CARD_INNER_W, on_vol_calls)
-                graphite.range(mut v, "wake", "Wake volume", props.vol_wake, false, SETTINGS_CARD_INNER_W, on_vol_wake)
-            }
+priv fn draw_sound_volume<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: SoundSettingsProps,
+    cb: SoundSettingsCallbacks<Msg>,
+    on_vol_media: |i32| -> Msg,
+    on_vol_nav: |i32| -> Msg,
+    on_vol_calls: |i32| -> Msg,
+    on_vol_wake: |i32| -> Msg,
+    on_reverse_audio: |i32| -> Msg,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
 
-            {
-                let grp = v.open_col("rev_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-                defer v.end(move grp)
-                sv_group_header(mut v, "Reverse camera")
-                let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-                defer v.end(move card)
-                let outer = v.open_col("rev_audio", ui.Box { w: .Fill, h: .Hug })
-                defer v.end(move outer)
-                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                sv_draw_copy(mut v, "Reverse audio", "")
-                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                graphite.choice(mut v, "ch", reverse_audio_choices(), props.reverse_audio, on_reverse_audio)
-                v.end(move end_g)
-                v.end(move r)
-            }
+    {
+        let grp = v.open_col("vol_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Volume")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        graphite.range(mut v, "media", "Media", props.vol_media, true, SETTINGS_CARD_INNER_W, on_vol_media)
+        graphite.range(mut v, "nav", "Navigation", props.vol_nav, true, SETTINGS_CARD_INNER_W, on_vol_nav)
+        graphite.range(mut v, "calls", "Bluetooth calls", props.vol_calls, true, SETTINGS_CARD_INNER_W, on_vol_calls)
+        graphite.range(mut v, "wake", "Wake volume", props.vol_wake, false, SETTINGS_CARD_INNER_W, on_vol_wake)
+    }
 
-            // Group: Speed-compensated volume (optional; supplied by app wiring)
-            match (
-                cb.on_scv_level[0u64].clone(),
-                cb.on_scv_level[1u64].clone(),
-                cb.on_scv_level[2u64].clone(),
-                cb.on_scv_level[3u64].clone(),
-            ) {
-                (.Some(m0), .Some(m1), .Some(m2), .Some(m3)) => {
-                    let grp = v.open_col("scv_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-                    defer v.end(move grp)
-                    sv_group_header(mut v, "Speed-compensated volume")
-                    let scv_card_st = v.style(ui.Style {
-                        bg: .Some(graphite.c_panel())
-                        border_w: 1.0
-                        border: .Some(graphite.c_line_subtle())
-                        radius: 16.0
-                        pad: ui.Insets { left: 12.0, top: 14.0, right: 12.0, bottom: 14.0 }
-                    })
-                    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: scv_card_st })
-                    defer v.end(move card)
-                    let outer = v.open_col("scv", ui.Box { w: .Fill, h: .Hug })
-                    defer v.end(move outer)
-                    let head = v.open_row("head", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                    let scv_detail = if props.unit_imperial {
-                        "Raises volume with speed above 22 mph"
-                    } else {
-                        "Raises volume with speed above 35 km/h"
-                    }
-                    sv_draw_copy(mut v, "Speed-compensated volume", scv_detail)
-                    if props.scv_boost_active && props.scv_boost_label.len() > 0u64 {
-                        let badge_st = v.style(ui.Style {
-                            color: .Some(graphite.c_active())
-                            font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
-                            text_trim: ui.TextTrim.Cap
-                        })
-                        v.text("badge", props.scv_boost_label.clone(), badge_st)
-                    }
-                    v.end(move head)
-                    let choice_row = v.open_row("choice_row", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, justify: .End })
-                    draw_choice_four(
-                        mut v,
-                        "ch",
-                        ["Off", "Low", "Med", "High"],
-                        clamp_i32_local(props.scv_level, 0, 3),
-                        m0,
-                        m1,
-                        m2,
-                        m3,
-                    )
-                    v.end(move choice_row)
-                }
-                _ => {}
-            }
-        }
-        graphite.SoundTab.Balance => {
-            let lbl_st = v.style(ui.Style {
-                color: .Some(graphite.c_quiet())
-                font: graphite.font_meta()
-                text_trim: ui.TextTrim.Cap
-            })
-            let val_st = v.style(ui.Style {
-                color: .Some(graphite.c_ink())
-                font: graphite.font_title()
-                text_trim: ui.TextTrim.Cap
-            })
-            let root = v.open_row(
-                key,
-                ui.Box {
-                    w: .Fill
-                    h: .Fill
-                    gap: 28.0
-                    align: .Center
-                    justify: .Center
-                },
-            )
-            defer v.end(move root)
-            graphite.sound_stage_pad(mut v, "stage", props.balance, props.fader, on_stage)
-            let readouts = v.open_col("readouts", ui.Box { w: .Fixed { pt: 176.0 }, h: .Hug, gap: 18.0 })
-            defer v.end(move readouts)
-            {
-                let bg = v.open_col("bal_grp", ui.Box { w: .Fill, h: .Hug, gap: 6.0 })
-                defer v.end(move bg)
-                v.text("lbl", "Balance", lbl_st)
-                v.text("val", graphite.format_balance(props.balance), val_st)
-            }
-            {
-                let fg = v.open_col("fad_grp", ui.Box { w: .Fill, h: .Hug, gap: 6.0 })
-                defer v.end(move fg)
-                v.text("lbl", "Fader", lbl_st)
-                v.text("val", graphite.format_fader(props.fader), val_st)
-            }
-            graphite.compact_button(
+    {
+        let grp = v.open_col("driving_audio_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Driving audio")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_choice_row(
+            mut v,
+            "rev_audio",
+            "Reverse audio",
+            "",
+            reverse_audio_choices(),
+            clamp_i32_local(props.reverse_audio, 0, 2),
+            true,
+            on_reverse_audio,
+        )
+        let scv_val = scv_level_label(props.scv_level)
+        sv_nav_row(
+            mut v,
+            "speed_comp",
+            "Speed compensation",
+            "",
+            scv_val,
+            graphite.c_quiet(),
+            cb.on_open_scv_picker.clone(),
+            false,
+        )
+    }
+}
+
+priv fn draw_sound_balance<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: SoundSettingsProps,
+    cb: SoundSettingsCallbacks<Msg>,
+    on_stage: |i32, i32| -> Msg,
+) {
+    let lbl_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: graphite.font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: graphite.font_title()
+        text_trim: ui.TextTrim.Cap
+    })
+    let root = v.open_row(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fill
+            gap: 28.0
+            align: .Center
+            justify: .Center
+        },
+    )
+    defer v.end(move root)
+    graphite.sound_stage_pad(mut v, "stage", props.balance, props.fader, on_stage)
+    let readouts = v.open_col("readouts", ui.Box { w: .Fixed { pt: 176.0 }, h: .Hug, gap: 18.0 })
+    defer v.end(move readouts)
+    {
+        let bg = v.open_col("bal_grp", ui.Box { w: .Fill, h: .Hug, gap: 6.0 })
+        defer v.end(move bg)
+        v.text("lbl", "Balance", lbl_st)
+        v.text("val", graphite.format_balance(props.balance), val_st)
+    }
+    {
+        let fg = v.open_col("fad_grp", ui.Box { w: .Fill, h: .Hug, gap: 6.0 })
+        defer v.end(move fg)
+        v.text("lbl", "Fader", lbl_st)
+        v.text("val", graphite.format_fader(props.fader), val_st)
+    }
+    graphite.compact_button(
+        mut v,
+        "center_btn",
+        "Center",
+        graphite.CompactTone.Normal,
+        false,
+        112.0,
+        false,
+        cb.on_center_stage.clone(),
+    )
+}
+
+priv fn draw_sound_audio_source<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: SoundSettingsProps,
+    cb: SoundSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let grp = v.open_col("audio_source_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, "Audio source")
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+    let selected = clamp_i32_local(props.audio_source, 0, 4)
+    let i: i32 = 0
+    while i < 5 {
+        let idx = i.to_u64()
+        let row_key = "source_${i}"
+        sv_picker_row(
+            mut v,
+            row_key,
+            audio_source_short_label(i),
+            "",
+            i == selected,
+            cb.on_audio_source[idx].clone(),
+            i < 4,
+        )
+        i = i + 1
+    }
+}
+
+priv fn draw_sound_scv_picker<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: SoundSettingsProps,
+    cb: SoundSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let selected = clamp_i32_local(props.scv_level, 0, 3)
+    {
+        let grp = v.open_col("scv_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Speed compensation")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        let i: i32 = 0
+        while i < 4 {
+            let idx = i.to_u64()
+            let row_key = "scv_${i}"
+            sv_picker_row(
                 mut v,
-                "center_btn",
-                "Center",
-                graphite.CompactTone.Normal,
-                false,
-                112.0,
-                false,
-                cb.on_center_stage.clone(),
+                row_key,
+                scv_level_label(i),
+                "",
+                i == selected,
+                cb.on_scv_level[idx].clone(),
+                i < 3,
             )
+            i = i + 1
         }
     }
+    let desc_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let desc = scv_level_description(props.scv_level, props.unit_imperial)
+    v.text_box("scv_desc", desc, .Fill, .Hug, desc_st)
 }
 
 // ---------- 4. Display ----------
 
+@derive(Copy, Eq)
+pub enum DisplaySub {
+    Overview
+    DockShortcuts
+    ShadeShortcuts
+}
+
 pub struct DisplaySettingsProps {
+    pub sub_view: DisplaySub = DisplaySub.Overview
     pub day_brightness: i32 = 85
     pub night_brightness: i32 = 35
     pub dim_with_headlights: bool = true
@@ -2046,10 +2621,30 @@ pub struct DisplaySettingsCallbacks<Msg> {
     pub on_cycle_dock_slot: [Option<Msg>; 5] = [.None, .None, .None, .None, .None]
     pub on_cycle_shade_slot: [Option<Msg>; 4] = [.None, .None, .None, .None]
     pub on_reset_shortcuts: Option<Msg> = .None
+    pub on_open_dock_shortcuts: Option<Msg> = .None
+    pub on_open_shade_shortcuts: Option<Msg> = .None
 }
 
-/// Renders the `Display` settings pane.
+/// Renders the Display settings pane and shortcut sub-screens.
 pub fn draw_display_settings<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DisplaySettingsProps,
+    cb: DisplaySettingsCallbacks<Msg>,
+    on_day_brightness: |i32| -> Msg,
+    on_night_brightness: |i32| -> Msg,
+    on_preset: |i32| -> Msg,
+    on_contrast: |i32| -> Msg,
+    on_saturation: |i32| -> Msg,
+) {
+    match props.sub_view {
+        DisplaySub.Overview => draw_display_overview(mut v, key, props, cb, on_day_brightness, on_night_brightness, on_preset, on_contrast, on_saturation)
+        DisplaySub.DockShortcuts => draw_display_dock_shortcuts(mut v, key, props, cb)
+        DisplaySub.ShadeShortcuts => draw_display_shade_shortcuts(mut v, key, props, cb)
+    }
+}
+
+priv fn draw_display_overview<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
     props: DisplaySettingsProps,
@@ -2071,127 +2666,115 @@ pub fn draw_display_settings<Msg: std.Clone>(
         sv_group_header(mut v, "Backlight")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
-
         graphite.range(mut v, "day_bright", "Day brightness", props.day_brightness, true, SETTINGS_CARD_INNER_W, on_day_brightness)
         graphite.range(mut v, "night_bright", "Night brightness", props.night_brightness, true, SETTINGS_CARD_INNER_W, on_night_brightness)
-
-        let outer = v.open_col("dim_headlights", ui.Box { w: .Fill, h: .Hug })
-        defer v.end(move outer)
-        let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-        sv_draw_copy(mut v, "Dim with headlights", "")
-        let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-        graphite.toggle(mut v, "sw", props.dim_with_headlights, cb.on_toggle_dim_headlights.clone())
-        v.end(move end_g)
-        v.end(move r)
+        sv_toggle_row(
+            mut v,
+            "dim_headlights",
+            "Dim with headlights",
+            "",
+            props.dim_with_headlights,
+            .Some(cb.on_toggle_dim_headlights.clone()),
+            false,
+        )
     }
 
-    // Group: Auto night dimming
+    // Group: Night mode
     {
-        let grp = v.open_col("auto_night", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        let grp = v.open_col("night_mode", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
-        sv_group_header(mut v, "Auto night dimming")
+        sv_group_header(mut v, "Night mode")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
         match (cb.on_auto_night[0u64].clone(), cb.on_auto_night[1u64].clone(), cb.on_auto_night[2u64].clone()) {
             (.Some(m0), .Some(m1), .Some(m2)) => {
-                let outer = v.open_col("mode", ui.Box { w: .Fill, h: .Hug })
-                defer v.end(move outer)
-                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 78.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                let copy = v.open_col("copy", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
-                sv_draw_copy(mut v, "Auto night dimming", props.solar_subtitle.clone())
-                v.end(move copy)
-                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                draw_choice_three(mut v, "ch", auto_night_mode_choices(), clamp_i32_local(props.auto_night_mode, 0, 2), m0, m1, m2)
-                v.end(move end_g)
-                v.end(move r)
+                let detail = if props.auto_night_mode == 1 { props.solar_subtitle.clone() } else { "" }
+                sv_choice_row_three(
+                    mut v,
+                    "auto_night",
+                    "Automatic dimming",
+                    detail,
+                    auto_night_mode_choices(),
+                    clamp_i32_local(props.auto_night_mode, 0, 2),
+                    true,
+                    m0,
+                    m1,
+                    m2,
+                )
             }
             _ => {}
         }
-    }
-
-    // Group: Night color tint
-    {
-        let grp = v.open_col("night_tint", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-        defer v.end(move grp)
-        sv_group_header(mut v, "Night color tint")
-        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-        defer v.end(move card)
         match (cb.on_night_tint[0u64].clone(), cb.on_night_tint[1u64].clone(), cb.on_night_tint[2u64].clone()) {
             (.Some(m0), .Some(m1), .Some(m2)) => {
-                let outer = v.open_col("mode", ui.Box { w: .Fill, h: .Hug })
-                defer v.end(move outer)
-                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                sv_draw_copy(mut v, "Color tint", "")
-                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                draw_choice_three(mut v, "ch", night_tint_mode_choices(), clamp_i32_local(props.night_tint_mode, 0, 2), m0, m1, m2)
-                v.end(move end_g)
-                v.end(move r)
-                sv_draw_divider(mut v, true)
+                sv_choice_row_three(
+                    mut v,
+                    "night_tint",
+                    "Color tint",
+                    "",
+                    night_tint_mode_choices(),
+                    clamp_i32_local(props.night_tint_mode, 0, 2),
+                    true,
+                    m0,
+                    m1,
+                    m2,
+                )
             }
             _ => {}
         }
-        match cb.on_toggle_night_tint_auto[0u64].clone() {
-            .Some(msg) => {
-                let outer = v.open_col("tint_auto", ui.Box { w: .Fill, h: .Hug })
-                defer v.end(move outer)
-                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                sv_draw_copy(mut v, "Only when night dim is active", "Otherwise tint stays on for preview")
-                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                graphite.toggle(mut v, "sw", props.night_tint_auto, msg)
-                v.end(move end_g)
-                v.end(move r)
-            }
-            .None => {}
+        sv_button_row(
+            mut v,
+            "night_panel",
+            "Night Panel",
+            "",
+            "enter_btn",
+            "Enter",
+            graphite.CompactTone.Normal,
+            cb.on_open_night_panel[0u64].clone(),
+            true,
+        )
+        let pill_detail = if props.return_pill_enabled && props.return_pill_status == "Permission needed" {
+            "Permission needed"
+        } else {
+            ""
         }
+        sv_toggle_row(
+            mut v,
+            "return_pill",
+            "Return to Dash button",
+            pill_detail,
+            props.return_pill_enabled,
+            cb.on_toggle_return_pill.clone(),
+            false,
+        )
     }
 
-    // Group: Night Panel
-    match cb.on_open_night_panel[0u64].clone() {
-        .Some(msg) => {
-            let grp = v.open_col("night_panel", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-            defer v.end(move grp)
-            sv_group_header(mut v, "Night Panel")
-            let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-            defer v.end(move card)
-            let outer = v.open_col("row_wrap", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Night Panel", "Minimal clock + speed for highway night driving")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.compact_button(
-                mut v,
-                "enter_btn",
-                "Enter",
-                graphite.CompactTone.Normal,
-                false,
-                0.0,
-                false,
-                msg,
-            )
-            v.end(move end_g)
-            v.end(move r)
-        }
-        .None => {}
-    }
-
-    // Group: Floating Return to Dash pill
-    match cb.on_toggle_return_pill.clone() {
-        .Some(msg) => {
-            let grp = v.open_col("return_pill", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-            defer v.end(move grp)
-            sv_group_header(mut v, "Floating Return Pill")
-            let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-            defer v.end(move card)
-            let outer = v.open_col("row_wrap", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Floating 'Return to Dash' pill", props.return_pill_status.clone())
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.return_pill_enabled, msg)
-            v.end(move end_g)
-            v.end(move r)
-        }
-        .None => {}
+    // Group: Shortcuts
+    {
+        let grp = v.open_col("shortcuts", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Shortcuts")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_nav_row(
+            mut v,
+            "dock",
+            "Dock",
+            "",
+            "5 shortcuts",
+            graphite.c_quiet(),
+            cb.on_open_dock_shortcuts.clone(),
+            true,
+        )
+        sv_nav_row(
+            mut v,
+            "shade",
+            "Quick Shade",
+            "",
+            "4 shortcuts",
+            graphite.c_quiet(),
+            cb.on_open_shade_shortcuts.clone(),
+            false,
+        )
     }
 
     // Group: Picture
@@ -2201,23 +2784,21 @@ pub fn draw_display_settings<Msg: std.Clone>(
         sv_group_header(mut v, "Picture")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
-
-        {
-            let outer = v.open_col("preset", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Preset", "")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.choice(mut v, "ch", picture_preset_choices(), props.preset, on_preset)
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
+        sv_choice_row(
+            mut v,
+            "preset",
+            "Preset",
+            "",
+            picture_preset_choices(),
+            clamp_i32_local(props.preset, 0, 2),
+            true,
+            on_preset,
+        )
         graphite.range(mut v, "contrast", "Contrast", props.contrast, true, SETTINGS_CARD_INNER_W, on_contrast)
         graphite.range(mut v, "saturation", "Saturation", props.saturation, false, SETTINGS_CARD_INNER_W, on_saturation)
     }
 
-    // Group: Volume HUD
+    // Group: Volume HUD (kept clean without explainer copy)
     match (cb.on_volume_hud_pos[0u64].clone(), cb.on_volume_hud_pos[1u64].clone(), cb.on_volume_hud_pos[2u64].clone()) {
         (.Some(m_top), .Some(m_left), .Some(m_right)) => {
             let grp = v.open_col("volume_hud", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
@@ -2225,241 +2806,154 @@ pub fn draw_display_settings<Msg: std.Clone>(
             sv_group_header(mut v, "Volume HUD")
             let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
             defer v.end(move card)
-            let outer = v.open_col("pos", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Position", "Where the volume bar appears")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            draw_choice_three(
+            sv_choice_row_three(
                 mut v,
-                "ch",
+                "pos",
+                "Position",
+                "",
                 volume_hud_pos_choices(),
-                props.volume_hud_pos,
+                clamp_i32_local(props.volume_hud_pos, 0, 2),
+                false,
                 m_top,
                 m_left,
                 m_right,
             )
-            v.end(move end_g)
-            v.end(move r)
         }
         _ => {}
     }
+}
 
-    // Group: Shortcuts (Dock & Quick Shade)
-    let has_shortcuts = match cb.on_reset_shortcuts.clone() {
-        .Some(_) => true
-        .None => false
-    }
-    if has_shortcuts {
-        let grp = v.open_col("shortcuts", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+priv fn sv_choice_row_three<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    detail: str,
+    items: [str; 3],
+    selected: i32,
+    divider: bool,
+    m0: Msg,
+    m1: Msg,
+    m2: Msg,
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+    let r = v.open_row(
+        "row",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: sv_row_height(detail) }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+        },
+    )
+    sv_draw_copy(mut v, label, detail)
+    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+    draw_choice_three(mut v, "ch", items, selected, m0, m1, m2)
+    v.end(move end_g)
+    v.end(move r)
+    sv_draw_divider(mut v, divider)
+}
+
+priv fn draw_display_dock_shortcuts<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DisplaySettingsProps,
+    cb: DisplaySettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    {
+        let grp = v.open_col("dock_shortcuts", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
-        sv_group_header(mut v, "Shortcuts (Dock & Quick Shade)")
+        sv_group_header(mut v, "Dock shortcuts")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
-
-        let di = 0u64
-        while di < 5u64 {
-            match cb.on_cycle_dock_slot[di].clone() {
-                .Some(msg) => {
-                    let outer = v.open_col("dock_${di}", ui.Box { w: .Fill, h: .Hug })
-                    defer v.end(move outer)
-                    let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 62.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                    sv_draw_copy(mut v, "Dock slot ${di + 1u64}", "Tap to cycle shortcut")
-                    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                    graphite.compact_button(
-                        mut v,
-                        "cycle_btn",
-                        dock_shortcut_label(props.dock_slots[di]),
-                        graphite.CompactTone.Normal,
-                        false,
-                        0.0,
-                        false,
-                        msg,
-                    )
-                    v.end(move end_g)
-                    v.end(move r)
-                    sv_draw_divider(mut v, true)
-                }
-                .None => {}
-            }
-            di += 1u64
+        let i: u64 = 0u64
+        while i < 5u64 {
+            let row_key = "dock_${i}"
+            let label = "Shortcut ${i + 1u64}"
+            sv_nav_row(
+                mut v,
+                row_key,
+                label,
+                "",
+                dock_shortcut_label(props.dock_slots[i]),
+                graphite.c_quiet(),
+                cb.on_cycle_dock_slot[i].clone(),
+                i < 4u64,
+            )
+            i += 1u64
         }
-        let si = 0u64
-        while si < 4u64 {
-            match cb.on_cycle_shade_slot[si].clone() {
-                .Some(msg) => {
-                    let outer = v.open_col("shade_${si}", ui.Box { w: .Fill, h: .Hug })
-                    defer v.end(move outer)
-                    let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 62.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                    sv_draw_copy(mut v, "Quick Shade tile ${si + 1u64}", "Tap to cycle shortcut")
-                    let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                    graphite.compact_button(
-                        mut v,
-                        "cycle_btn",
-                        shade_tile_label(props.shade_slots[si]),
-                        graphite.CompactTone.Normal,
-                        false,
-                        0.0,
-                        false,
-                        msg,
-                    )
-                    v.end(move end_g)
-                    v.end(move r)
-                    sv_draw_divider(mut v, true)
-                }
-                .None => {}
-            }
-            si += 1u64
-        }
-        match cb.on_reset_shortcuts.clone() {
-            .Some(msg) => {
-                let outer = v.open_col("reset_shortcuts", ui.Box { w: .Fill, h: .Hug })
-                defer v.end(move outer)
-                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-                sv_draw_copy(mut v, "Restore defaults", "CarPlay, Music, Video, Files, Settings")
-                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-                graphite.compact_button(
-                    mut v,
-                    "reset_btn",
-                    "Reset defaults",
-                    graphite.CompactTone.Normal,
-                    false,
-                    0.0,
-                    false,
-                    msg,
-                )
-                v.end(move end_g)
-                v.end(move r)
-            }
-            .None => {}
-        }
+    }
+    {
+        let rgrp = v.open_col("reset_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move rgrp)
+        let rcard = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move rcard)
+        sv_button_row(
+            mut v,
+            "reset_shortcuts",
+            "Restore defaults",
+            "",
+            "reset_btn",
+            "Reset defaults",
+            graphite.CompactTone.Normal,
+            cb.on_reset_shortcuts.clone(),
+            false,
+        )
     }
 }
 
-priv fn draw_choice_four<Msg: std.Clone>(
+priv fn draw_display_shade_shortcuts<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
-    items: [str; 4],
-    selected: i32,
-    m0: Msg,
-    m1: Msg,
-    m2: Msg,
-    m3: Msg,
+    props: DisplaySettingsProps,
+    cb: DisplaySettingsCallbacks<Msg>,
 ) {
-    let tray_st = v.style(ui.Style {
-        bg: .Some(graphite.c_base())
-        radius: 12.0
-        pad: ui.Insets.all(3.0)
-    })
-    let sel_st = v.style(ui.Style {
-        bg: .Some(graphite.c_line())
-        radius: 9.0
-    })
-    let unsel_st = v.style(ui.Style {
-        pressed_bg: .Some(graphite.c_raised())
-        radius: 9.0
-    })
-    let font = ui.Font.sized(17.0, ui.FACE_MEDIUM)
-    let sel_txt_st = v.style(ui.Style {
-        color: .Some(graphite.c_ink())
-        font
-        text_trim: ui.TextTrim.Cap
-    })
-    let unsel_txt_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font
-        text_trim: ui.TextTrim.Cap
-    })
-
-    let tray = v.open_row(key, ui.Box { w: .Hug, h: .Hug, style: tray_st })
-    defer v.end(move tray)
-
-    let i: i32 = 0
-    while i < 4 {
-        let active = i == selected
-        let item_st = if active { sel_st } else { unsel_st }
-        let txt_st = if active { sel_txt_st } else { unsel_txt_st }
-        let msg = if i == 0 { m0.clone() } else if i == 1 { m1.clone() } else if i == 2 { m2.clone() } else { m3.clone() }
-        let item = v.open_row_ix(
-            i.to_u64(),
-            ui.Box {
-                w: .Fixed { pt: 90.0 }
-                h: .Fixed { pt: 40.0 }
-                align: .Center
-                justify: .Center
-                style: item_st
-            },
-        )
-        v.on_click(move msg)
-        v.text("lbl", items[i.to_u64()], txt_st)
-        v.end(move item)
-        i += 1
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    {
+        let grp = v.open_col("shade_shortcuts", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Quick Shade shortcuts")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        let i: u64 = 0u64
+        while i < 4u64 {
+            let row_key = "shade_${i}"
+            let label = "Shortcut ${i + 1u64}"
+            sv_nav_row(
+                mut v,
+                row_key,
+                label,
+                "",
+                shade_tile_label(props.shade_slots[i]),
+                graphite.c_quiet(),
+                cb.on_cycle_shade_slot[i].clone(),
+                i < 3u64,
+            )
+            i += 1u64
+        }
     }
-}
-
-priv fn draw_choice_five<Msg: std.Clone>(
-    mut v: ui.View<Msg>,
-    key: str,
-    items: [str; 5],
-    selected: i32,
-    m0: Msg,
-    m1: Msg,
-    m2: Msg,
-    m3: Msg,
-    m4: Msg,
-) {
-    let tray_st = v.style(ui.Style {
-        bg: .Some(graphite.c_base())
-        radius: 12.0
-        pad: ui.Insets.all(3.0)
-    })
-    let sel_st = v.style(ui.Style {
-        bg: .Some(graphite.c_line())
-        radius: 9.0
-    })
-    let unsel_st = v.style(ui.Style {
-        pressed_bg: .Some(graphite.c_raised())
-        radius: 9.0
-    })
-    let font = ui.Font.sized(16.0, ui.FACE_MEDIUM)
-    let sel_txt_st = v.style(ui.Style {
-        color: .Some(graphite.c_ink())
-        font
-        text_trim: ui.TextTrim.Cap
-    })
-    let unsel_txt_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font
-        text_trim: ui.TextTrim.Cap
-    })
-
-    let tray = v.open_row(key, ui.Box { w: .Hug, h: .Hug, style: tray_st })
-    defer v.end(move tray)
-
-    let i: i32 = 0
-    while i < 5 {
-        let active = i == selected
-        let item_st = if active { sel_st } else { unsel_st }
-        let txt_st = if active { sel_txt_st } else { unsel_txt_st }
-        let msg = if i == 0 { m0.clone() }
-            else if i == 1 { m1.clone() }
-            else if i == 2 { m2.clone() }
-            else if i == 3 { m3.clone() }
-            else { m4.clone() }
-        let item = v.open_row_ix(
-            i.to_u64(),
-            ui.Box {
-                w: .Fixed { pt: 100.0 }
-                h: .Fixed { pt: 40.0 }
-                align: .Center
-                justify: .Center
-                style: item_st
-            },
+    {
+        let rgrp = v.open_col("reset_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move rgrp)
+        let rcard = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move rcard)
+        sv_button_row(
+            mut v,
+            "reset_shortcuts",
+            "Restore defaults",
+            "",
+            "reset_btn",
+            "Reset defaults",
+            graphite.CompactTone.Normal,
+            cb.on_reset_shortcuts.clone(),
+            false,
         )
-        v.on_click(move msg)
-        v.text("lbl", items[i.to_u64()], txt_st)
-        v.end(move item)
-        i += 1
     }
 }
 
@@ -2535,6 +3029,7 @@ pub struct SystemSettingsCallbacks<Msg> {
     pub on_restart_carplay: Msg
     pub on_restart_bt: Msg
     pub on_restart_unit: Msg
+    pub on_reset_bt: Option<Msg> = .None
     pub on_toggle_quick_wake: Msg
     pub on_toggle_touch_beep: Msg
     pub on_open_android_settings: Msg
@@ -2547,6 +3042,9 @@ priv fn draw_recovery_row<Msg: std.Clone>(
     label: str,
     icon: graphite.GraphiteIcon,
     divider: bool,
+    btn_key: str,
+    btn_label: str,
+    tone: graphite.CompactTone,
     on_restart: Msg,
 ) {
     let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
@@ -2559,9 +3057,9 @@ priv fn draw_recovery_row<Msg: std.Clone>(
     let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
     graphite.compact_button(
         mut v,
-        "restart_btn",
-        "Restart",
-        graphite.CompactTone.Normal,
+        btn_key,
+        btn_label,
+        tone,
         false,
         0.0,
         false,
@@ -2590,9 +3088,13 @@ pub fn draw_system_settings<Msg: std.Clone>(
         sv_group_header(mut v, "Recovery")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
-        draw_recovery_row(mut v, "carplay", "CarPlay", graphite.GraphiteIcon.CarPlay, true, cb.on_restart_carplay.clone())
-        draw_recovery_row(mut v, "bluetooth", "Bluetooth", graphite.GraphiteIcon.Bluetooth, true, cb.on_restart_bt.clone())
-        draw_recovery_row(mut v, "head_unit", "Head unit", graphite.GraphiteIcon.Restart, false, cb.on_restart_unit.clone())
+        draw_recovery_row(mut v, "carplay", "CarPlay", graphite.GraphiteIcon.CarPlay, true, "restart_btn", "Restart", graphite.CompactTone.Normal, cb.on_restart_carplay.clone())
+        draw_recovery_row(mut v, "bluetooth", "Bluetooth", graphite.GraphiteIcon.Bluetooth, true, "restart_btn", "Restart", graphite.CompactTone.Normal, cb.on_restart_bt.clone())
+        match cb.on_reset_bt.clone() {
+            .Some(msg) => draw_recovery_row(mut v, "reset_bt", "Reset Bluetooth", graphite.GraphiteIcon.Bluetooth, true, "reset_btn", "Reset", graphite.CompactTone.Danger, msg)
+            .None => {}
+        }
+        draw_recovery_row(mut v, "head_unit", "Head unit", graphite.GraphiteIcon.Restart, false, "restart_btn", "Restart", graphite.CompactTone.Normal, cb.on_restart_unit.clone())
     }
 
     // Group: Startup & controls
@@ -2714,10 +3216,12 @@ priv fn system_tabs_inner<Msg: std.Clone>(
     let selected_st = v.style(ui.Style {
         bg: .Some(graphite.c_line())
         radius: 9.0
+        pad: ui.Insets.xy(18.0, 0.0)
     })
     let unselected_st = v.style(ui.Style {
         pressed_bg: .Some(graphite.c_panel())
         radius: 9.0
+        pad: ui.Insets.xy(18.0, 0.0)
     })
     let tab_font = ui.Font.sized(17.0, ui.FACE_MEDIUM)
     let selected_txt_st = v.style(ui.Style {
@@ -2742,9 +3246,10 @@ priv fn system_tabs_inner<Msg: std.Clone>(
         text_trim: ui.TextTrim.Cap
     })
 
+    let _ = carplay_connected
+    let _ = on_carplay
     let tabs: [SystemTab; 3] = [SystemTab.General, SystemTab.DateTime, SystemTab.Health]
-    let row_gap = if carplay_connected { 14.0 } else { 24.0 }
-    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: row_gap, align: .Center }) { mut v =>
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 24.0, align: .Center }) { mut v =>
         v.row("tray", ui.Box { w: .Hug, h: .Hug, align: .Center, style: tray_st }) { mut v =>
             let i: u64 = 0u64
             while i < 3u64 {
@@ -2758,7 +3263,8 @@ priv fn system_tabs_inner<Msg: std.Clone>(
                 v.row(
                     tkey,
                     ui.Box {
-                        w: .Fixed { pt: 104.0 }
+                        w: .Hug
+                        min_w: 104.0
                         h: .Fixed { pt: 40.0 }
                         align: .Center
                         justify: .Center
@@ -2771,17 +3277,22 @@ priv fn system_tabs_inner<Msg: std.Clone>(
                 i += 1u64
             }
         }
-        if carplay_connected {
-            match on_carplay.clone() {
-                .Some(cp_msg) => graphite.carplay_return_pill(mut v, "carplay_return", true, cp_msg)
-                .None => {}
-            }
-        }
         v.text("clock", clock, clock_st)
     }
 }
 
+@derive(Copy, Eq)
+pub enum SystemSub {
+    Main
+    ManualDateTime
+    HealthDetails
+    BackupRestore
+    AdvancedTools
+    Developer
+}
+
 pub struct DateTimeSettingsProps {
+    pub sub_view: SystemSub = SystemSub.Main
     pub clock_24h: bool = true
     pub unit_imperial: bool = false
     pub temp_fahrenheit: bool = false
@@ -2810,6 +3321,7 @@ pub struct DateTimeSettingsCallbacks<Msg> {
     pub on_toggle_auto_timezone: Msg
     pub on_apply_datetime: Msg
     pub on_open_timezone: Msg
+    pub on_open_manual_datetime: Option<Msg> = .None
 }
 
 priv fn dt_stepper_row<Msg: std.Clone>(
@@ -2848,7 +3360,7 @@ priv fn dt_stepper_row<Msg: std.Clone>(
         key,
         ui.Box {
             w: .Fill
-            h: .Fixed { pt: 54.0 }
+            h: .Fixed { pt: 68.0 }
             gap: 12.0
             align: .Center
             justify: .SpaceBetween
@@ -2913,20 +3425,20 @@ priv fn dt_apply_button<Msg: std.Clone>(
     msg: Msg,
 ) {
     let body_st = v.style(ui.Style {
-        bg: .Some(graphite.c_active())
-        pressed_bg: .Some(graphite.c_active_tint_pressed())
+        bg: .Some(if enabled { graphite.c_ink() } else { graphite.c_raised() })
+        pressed_bg: .Some(graphite.c_white_pressed())
         radius: 12.0
         pad: ui.Insets.xy(18.0, 0.0)
         opacity: if enabled { 1.0 } else { 0.38 }
     })
     let txt_st = v.style(ui.Style {
-        color: .Some(graphite.c_ink())
+        color: .Some(if enabled { graphite.c_base() } else { graphite.c_muted() })
         font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
         text_trim: ui.TextTrim.Cap
     })
     v.row(
         key,
-        ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .End },
+        ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, align: .Center, justify: .End },
     ) { mut v =>
         let body = v.open_row(
             "body",
@@ -2947,6 +3459,7 @@ priv fn dt_apply_button<Msg: std.Clone>(
 }
 
 /// Renders the `System` Date & Time & Units pane.
+/// Renders the System Date & Time pane and its manual date & time sub-screen.
 pub fn draw_datetime_settings<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
@@ -2956,198 +3469,146 @@ pub fn draw_datetime_settings<Msg: std.Clone>(
     on_temp: |i32| -> Msg,
     on_step: |i32, i32| -> Msg,
 ) {
+    match props.sub_view {
+        SystemSub.ManualDateTime => draw_manual_datetime(mut v, key, props, cb, on_step)
+        _ => draw_datetime_overview(mut v, key, props, cb, on_unit, on_temp)
+    }
+}
+
+priv fn draw_datetime_overview<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DateTimeSettingsProps,
+    cb: DateTimeSettingsCallbacks<Msg>,
+    on_unit: |i32| -> Msg,
+    on_temp: |i32| -> Msg,
+) {
     let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
     defer v.end(move root)
     let card_st = sv_group_style(mut v)
 
-    // Group: Clock & units
+    // Group: Clock
     {
-        let grp = v.open_col("clock_units", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        let grp = v.open_col("clock", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
-        sv_group_header(mut v, "Clock & units")
+        sv_group_header(mut v, "Clock")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
-
-        {
-            let outer = v.open_col("clock24h", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            let fmt_detail = if props.clock_24h { "24-hour time (14:30)" } else { "12-hour time (2:30 PM)" }
-            sv_draw_copy(mut v, "24-hour clock", fmt_detail)
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.clock_24h, cb.on_toggle_clock_24h.clone())
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("units", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            let unit_detail = if props.unit_imperial { "Miles per hour and miles" } else { "Kilometres per hour and kilometres" }
-            sv_draw_copy(mut v, "Speed & distance units", unit_detail)
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.choice(
+        sv_toggle_row(
+            mut v,
+            "clock24h",
+            "24-hour clock",
+            "",
+            props.clock_24h,
+            .Some(cb.on_toggle_clock_24h.clone()),
+            true,
+        )
+        sv_toggle_row(
+            mut v,
+            "auto_time",
+            "Automatic time",
+            "",
+            props.auto_time,
+            .Some(cb.on_toggle_auto_time.clone()),
+            true,
+        )
+        sv_toggle_row(
+            mut v,
+            "gps_rtc",
+            "Offline GPS sync",
+            "",
+            props.gps_rtc_sync,
+            .Some(cb.on_toggle_gps_rtc.clone()),
+            true,
+        )
+        let tz_city = format_tz_city(props.timezone_id.clone())
+        let has_manual = !props.auto_time
+        sv_nav_row(
+            mut v,
+            "tz_row",
+            "Timezone",
+            "",
+            tz_city,
+            graphite.c_quiet(),
+            .Some(cb.on_open_timezone.clone()),
+            has_manual,
+        )
+        if has_manual {
+            sv_nav_row(
                 mut v,
-                "ch",
-                ["km/h · km", "mph · mi"],
-                if props.unit_imperial { 1 } else { 0 },
-                on_unit,
-            )
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("temp", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Temperature units", "Coolant and cabin readouts")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.choice(
-                mut v,
-                "ch",
-                ["°C", "°F"],
-                if props.temp_fahrenheit { 1 } else { 0 },
-                on_temp,
-            )
-            v.end(move end_g)
-            v.end(move r)
-        }
-    }
-
-    // Group: Time sync
-    {
-        let grp = v.open_col("time_sync", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-        defer v.end(move grp)
-        sv_group_header(mut v, "Time sync")
-        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-        defer v.end(move card)
-
-        {
-            let outer = v.open_col("auto_time", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Automatic time", "Use network and GPS time")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.auto_time, cb.on_toggle_auto_time.clone())
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("gps_rtc", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Offline GPS clock sync", "Syncs system clock when GPS locks offline")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.gps_rtc_sync, cb.on_toggle_gps_rtc.clone())
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("auto_tz", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Automatic timezone", "Follow the system timezone")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.auto_timezone, cb.on_toggle_auto_timezone.clone())
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("tz_row", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Timezone", props.timezone_id.clone())
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.compact_button(
-                mut v,
-                "change_btn",
-                "Change timezone",
-                graphite.CompactTone.Normal,
+                "manual_time",
+                "Set date & time",
+                "",
+                "",
+                graphite.c_quiet(),
+                cb.on_open_manual_datetime.clone(),
                 false,
-                0.0,
-                false,
-                cb.on_open_timezone.clone(),
             )
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-
-        let live_st = v.style(ui.Style {
-            bg: .Some(graphite.c_base())
-            border_w: 1.0
-            border: .Some(graphite.c_line_subtle())
-            radius: 12.0
-            pad: ui.Insets.xy(16.0, 12.0)
-        })
-        let live_date_st = v.style(ui.Style {
-            color: .Some(graphite.c_ink())
-            font: ui.Font.sized(18.0, ui.FACE_MEDIUM)
-            text_trim: ui.TextTrim.Cap
-        })
-        let live_time_st = v.style(ui.Style {
-            color: .Some(graphite.c_ink())
-            font: graphite.font_mono(24.0)
-            text_trim: ui.TextTrim.Cap
-        })
-        let live_meta_st = v.style(ui.Style {
-            color: .Some(graphite.c_quiet())
-            font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
-            text_trim: ui.TextTrim.Cap
-        })
-        v.col(
-            "live_status",
-            ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: live_st },
-        ) { mut v =>
-            v.text("status_date", format_full_date(props.date_year, props.weekday, props.date_month, props.date_day), live_date_st)
-            v.row("status_time_row", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Baseline }) { mut v =>
-                v.text("status_time", format_clock(props.clock_hour, props.clock_minute, props.clock_24h), live_time_st)
-                v.text("status_sync", "Sync: ${props.sync_label}", live_meta_st)
-            }
-            v.text("status_tz", props.timezone_id.clone(), live_meta_st)
         }
     }
 
-    // Group: Manual date & time
+    // Group: Units
     {
-        let grp = v.open_col("manual", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        let grp = v.open_col("units_group", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
-        sv_group_header(mut v, "Manual date & time")
+        sv_group_header(mut v, "Units")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
-
-        let enabled = !props.auto_time
-        if !enabled {
-            let note_st = v.style(ui.Style {
-                color: .Some(graphite.c_muted())
-                font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
-                text_trim: ui.TextTrim.Cap
-            })
-            v.row("hint", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
-                v.text("lbl", "Turn off Automatic time to edit", note_st)
-            }
-        }
-        dt_stepper_row(mut v, "stepper_year", "Year", format_year4(props.manual_year), enabled, DT_FIELD_YEAR, on_step)
-        sv_draw_divider(mut v, true)
-        dt_stepper_row(mut v, "stepper_month", "Month", format_two_digits(props.manual_month), enabled, DT_FIELD_MONTH, on_step)
-        sv_draw_divider(mut v, true)
-        dt_stepper_row(mut v, "stepper_day", "Day", format_two_digits(props.manual_day), enabled, DT_FIELD_DAY, on_step)
-        sv_draw_divider(mut v, true)
-        dt_stepper_row(mut v, "stepper_hour", "Hour", format_two_digits(props.manual_hour), enabled, DT_FIELD_HOUR, on_step)
-        sv_draw_divider(mut v, true)
-        dt_stepper_row(mut v, "stepper_minute", "Minute", format_two_digits(props.manual_minute), enabled, DT_FIELD_MINUTE, on_step)
-        dt_apply_button(mut v, "apply_btn", "Apply date & time", enabled, cb.on_apply_datetime.clone())
+        sv_choice_row(
+            mut v,
+            "units",
+            "Speed & distance",
+            "",
+            ["km/h · km", "mph · mi"],
+            if props.unit_imperial { 1 } else { 0 },
+            true,
+            on_unit,
+        )
+        sv_choice_row(
+            mut v,
+            "temp",
+            "Temperature",
+            "",
+            ["°C", "°F"],
+            if props.temp_fahrenheit { 1 } else { 0 },
+            false,
+            on_temp,
+        )
     }
+}
+
+priv fn draw_manual_datetime<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: DateTimeSettingsProps,
+    cb: DateTimeSettingsCallbacks<Msg>,
+    on_step: |i32, i32| -> Msg,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let grp = v.open_col("manual", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, "Manual date & time")
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+    let enabled = !props.auto_time
+    dt_stepper_row(mut v, "stepper_year", "Year", format_year4(props.manual_year), enabled, DT_FIELD_YEAR, on_step)
+    sv_draw_divider(mut v, true)
+    dt_stepper_row(mut v, "stepper_month", "Month", format_two_digits(props.manual_month), enabled, DT_FIELD_MONTH, on_step)
+    sv_draw_divider(mut v, true)
+    dt_stepper_row(mut v, "stepper_day", "Day", format_two_digits(props.manual_day), enabled, DT_FIELD_DAY, on_step)
+    sv_draw_divider(mut v, true)
+    dt_stepper_row(mut v, "stepper_hour", "Hour", format_two_digits(props.manual_hour), enabled, DT_FIELD_HOUR, on_step)
+    sv_draw_divider(mut v, true)
+    dt_stepper_row(mut v, "stepper_minute", "Minute", format_two_digits(props.manual_minute), enabled, DT_FIELD_MINUTE, on_step)
+    dt_apply_button(mut v, "apply_btn", "Apply date & time", enabled, cb.on_apply_datetime.clone())
 }
 
 // ---------- 5C. System Health & Tools ----------
 
 pub struct HealthSettingsProps {
+    pub sub_view: SystemSub = SystemSub.Main
     pub ram_used_mb: i32 = 612
     pub ram_total_mb: i32 = 1024
     pub zram_mb: i32 = 512
@@ -3168,15 +3629,21 @@ pub struct HealthSettingsCallbacks<Msg> {
     pub on_export_diagnostics: Msg
     pub on_backup_settings: Msg
     pub on_restore_settings: Msg
+    pub on_open_details: Option<Msg> = .None
+    pub on_open_backup_restore: Option<Msg> = .None
+    pub on_open_advanced_tools: Option<Msg> = .None
+    pub on_open_developer: Option<Msg> = .None
 }
 
 priv fn health_temp_color(temp_c: i32) -> ui.Color {
-    if temp_c >= 85 {
+    if temp_c < 0 {
+        graphite.c_quiet()
+    } else if temp_c >= 85 {
         graphite.c_danger()
     } else if temp_c >= 78 {
         ui.Color.srgb(0xF2u8, 0xB8u8, 0x5Cu8, 1.0)
     } else {
-        graphite.c_ink()
+        graphite.c_ok()
     }
 }
 
@@ -3194,7 +3661,13 @@ priv fn health_value_row<Msg: std.Clone>(
     sv_draw_copy(mut v, label, "")
     let val_st = v.style(ui.Style {
         color: .Some(value_color)
-        font: graphite.font_mono(18.0)
+        font: ui.Font {
+            scale: 18.0 / 13.0
+            size_pt: 18.0
+            face: ui.FACE_MEDIUM
+            explicit_face: true
+            tabular_digits: true
+        }
         text_trim: ui.TextTrim.Cap
     })
     v.text("val", value, val_st)
@@ -3202,8 +3675,23 @@ priv fn health_value_row<Msg: std.Clone>(
     sv_draw_divider(mut v, divider)
 }
 
-/// Renders the scrollable `Health` live telemetry, memory and diagnostics pane.
+/// Renders the System Health overview, detailed readings, maintenance and developer sub-screens.
 pub fn draw_health_settings<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: HealthSettingsProps,
+    cb: HealthSettingsCallbacks<Msg>,
+) {
+    match props.sub_view {
+        SystemSub.HealthDetails => draw_health_details(mut v, key, props),
+        SystemSub.BackupRestore => draw_health_backup_restore(mut v, key, cb),
+        SystemSub.AdvancedTools => draw_health_advanced(mut v, key, props, cb),
+        SystemSub.Developer => draw_health_developer(mut v, key, props, cb),
+        _ => draw_health_overview(mut v, key, props, cb),
+    }
+}
+
+priv fn draw_health_overview<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
     props: HealthSettingsProps,
@@ -3212,201 +3700,250 @@ pub fn draw_health_settings<Msg: std.Clone>(
     let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
     defer v.end(move root)
     let card_st = sv_group_style(mut v)
-    let note_st = v.style(ui.Style {
-        color: .Some(graphite.c_muted())
-        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
-        text_trim: ui.TextTrim.Cap
-    })
 
-    // Group: Live health
+    // Group: System health
     {
-        let grp = v.open_col("live", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        let grp = v.open_col("system_health", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
-        sv_group_header(mut v, "Live health")
+        sv_group_header(mut v, "System health")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
-
-        {
-            let ram = v.open_col("ram", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 10.0 } })
-            let ram_hdr = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "RAM", "")
-            let ram_val_st = v.style(ui.Style {
-                color: .Some(graphite.c_ink())
-                font: graphite.font_mono(18.0)
-                text_trim: ui.TextTrim.Cap
-            })
-            v.text("val", format_health_ram(props.ram_used_mb, props.ram_total_mb), ram_val_st)
-            v.end(move ram_hdr)
-            let track_st = v.style(ui.Style {
-                bg: .Some(graphite.c_progress_track())
-                corners: ui.CornerShape.Capsule
-            })
-            let fill_st = v.style(ui.Style {
-                bg: .Some(graphite.c_progress_fill())
-                corners: ui.CornerShape.Capsule
-            })
-            let total_mb = if props.ram_total_mb <= 0 { 1 } else { props.ram_total_mb }
-            let used_mb = clamp_i32_local(props.ram_used_mb, 0, total_mb)
-            let fill_w = 684.0 * used_mb.to_f32() / total_mb.to_f32()
-            if fill_w < 0.0 { fill_w = 0.0 }
-            let track = v.open_row("track", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, style: track_st })
-            if fill_w > 0.0 {
-                v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 8.0 }, style: fill_st })
-            }
-            v.end(move track)
-            v.end(move ram)
-            sv_draw_divider(mut v, true)
-        }
-
-        health_value_row(mut v, "zram", "ZRAM", format_health_zram(props.zram_mb), graphite.c_ink(), true)
+        health_value_row(
+            mut v,
+            "memory",
+            "Memory",
+            format_health_ram_pct(props.ram_used_mb, props.ram_total_mb),
+            graphite.c_quiet(),
+            true,
+        )
         health_value_row(
             mut v,
             "storage",
-            "Internal storage",
-            format_health_storage(props.storage_free_tenths, props.storage_total_tenths),
-            graphite.c_ink(),
+            "Storage",
+            format_health_storage_used(props.storage_free_tenths, props.storage_total_tenths),
+            graphite.c_quiet(),
             true,
         )
         health_value_row(
             mut v,
             "temp",
-            "SoC temperature",
+            "Temperature",
             format_health_temp(props.cpu_temp_c, props.temp_fahrenheit),
             health_temp_color(props.cpu_temp_c),
             true,
         )
-        health_value_row(
+        sv_nav_row(
             mut v,
-            "cpu",
-            "CPU frequency",
-            format_health_cpu_freq(props.cpu_freq_mhz),
-            graphite.c_ink(),
+            "details",
+            "Detailed readings",
+            "",
+            "",
+            graphite.c_quiet(),
+            cb.on_open_details.clone(),
             false,
         )
-        let note_row = v.open_row("note_row", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center })
-        v.text("note", "Live while foregrounded · refreshes every 5 s", note_st)
-        v.end(move note_row)
     }
 
-    // Group: Memory & stability
+    // Group: Maintenance
     {
-        let grp = v.open_col("memory", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        let grp = v.open_col("maintenance", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
-        sv_group_header(mut v, "Memory & stability")
+        sv_group_header(mut v, "Maintenance")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
-        {
-            let outer = v.open_col("auto_zram", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Auto-ZRAM & OOM guard", "Configure 512 MB ZRAM and protect from OOM on boot")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.auto_zram_enabled, cb.on_toggle_auto_zram.clone())
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("apply_zram", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Apply ZRAM now", "Runs in background · reports root status")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.compact_button(
-                mut v,
-                "apply_btn",
-                "Apply now",
-                graphite.CompactTone.Primary,
-                false,
-                0.0,
-                false,
-                cb.on_apply_zram.clone(),
-            )
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, false)
-        }
+        sv_nav_row(
+            mut v,
+            "backup_restore",
+            "Backup & restore",
+            "",
+            "",
+            graphite.c_quiet(),
+            cb.on_open_backup_restore.clone(),
+            true,
+        )
+        sv_nav_row(
+            mut v,
+            "advanced_tools",
+            "Advanced tools",
+            "",
+            "",
+            graphite.c_quiet(),
+            cb.on_open_advanced_tools.clone(),
+            false,
+        )
+    }
+}
+
+priv fn draw_health_details<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: HealthSettingsProps,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let grp = v.open_col("details", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, "Detailed readings")
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+    health_value_row(mut v, "ram", "RAM", format_health_ram(props.ram_used_mb, props.ram_total_mb), graphite.c_ink(), true)
+    health_value_row(mut v, "zram", "ZRAM", format_health_zram(props.zram_mb), graphite.c_ink(), true)
+    health_value_row(
+        mut v,
+        "storage",
+        "Storage",
+        format_health_storage(props.storage_free_tenths, props.storage_total_tenths),
+        graphite.c_ink(),
+        true,
+    )
+    health_value_row(mut v, "cpu", "CPU frequency", format_health_cpu_freq(props.cpu_freq_mhz), graphite.c_ink(), true)
+    health_value_row(
+        mut v,
+        "temp",
+        "SoC temperature",
+        format_health_temp(props.cpu_temp_c, props.temp_fahrenheit),
+        health_temp_color(props.cpu_temp_c),
+        false,
+    )
+}
+
+priv fn draw_health_backup_restore<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    cb: HealthSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let grp = v.open_col("backup_restore", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, "Backup & restore")
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+    sv_button_row(
+        mut v,
+        "backup",
+        "Backup settings",
+        "",
+        "backup_btn",
+        "Back up",
+        graphite.CompactTone.Normal,
+        .Some(cb.on_backup_settings.clone()),
+        true,
+    )
+    sv_button_row(
+        mut v,
+        "restore",
+        "Restore settings",
+        "",
+        "restore_btn",
+        "Restore",
+        graphite.CompactTone.Normal,
+        .Some(cb.on_restore_settings.clone()),
+        false,
+    )
+}
+
+priv fn draw_health_advanced<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: HealthSettingsProps,
+    cb: HealthSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+
+    {
+        let grp = v.open_col("memory_tools", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Memory")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_toggle_row(
+            mut v,
+            "auto_zram",
+            "Automatic memory optimization",
+            "",
+            props.auto_zram_enabled,
+            .Some(cb.on_toggle_auto_zram.clone()),
+            true,
+        )
+        sv_button_row(
+            mut v,
+            "apply_zram",
+            "Apply optimization",
+            "",
+            "apply_btn",
+            "Apply now",
+            graphite.CompactTone.Primary,
+            .Some(cb.on_apply_zram.clone()),
+            false,
+        )
     }
 
-    // Group: Developer & diagnostics
     {
-        let grp = v.open_col("dev", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        let grp = v.open_col("diagnostics", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
         defer v.end(move grp)
-        sv_group_header(mut v, "Developer & diagnostics")
+        sv_group_header(mut v, "Diagnostics")
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
-        {
-            let outer = v.open_col("adb_wifi", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "ADB over Wi-Fi", props.adb_wifi_endpoint.clone())
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.toggle(mut v, "sw", props.adb_wifi_enabled, cb.on_toggle_adb_wifi.clone())
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("export_diag", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Diagnostics bundle", "Device, memory, thermal snapshot and scrubbed logs")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.compact_button(
-                mut v,
-                "export_btn",
-                "Export",
-                graphite.CompactTone.Normal,
-                false,
-                0.0,
-                false,
-                cb.on_export_diagnostics.clone(),
-            )
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("backup", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Backup settings", "Save non-secret settings to USB or Downloads")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.compact_button(
-                mut v,
-                "backup_btn",
-                "Back up",
-                graphite.CompactTone.Normal,
-                false,
-                0.0,
-                false,
-                cb.on_backup_settings.clone(),
-            )
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, true)
-        }
-        {
-            let outer = v.open_col("restore", ui.Box { w: .Fill, h: .Hug })
-            defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-            sv_draw_copy(mut v, "Restore settings", "Load blood-dash-settings.json (confirm required)")
-            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-            graphite.compact_button(
-                mut v,
-                "restore_btn",
-                "Restore",
-                graphite.CompactTone.Normal,
-                false,
-                0.0,
-                false,
-                cb.on_restore_settings.clone(),
-            )
-            v.end(move end_g)
-            v.end(move r)
-            sv_draw_divider(mut v, false)
-        }
+        sv_button_row(
+            mut v,
+            "export_diag",
+            "Diagnostics",
+            "",
+            "export_btn",
+            "Export",
+            graphite.CompactTone.Normal,
+            .Some(cb.on_export_diagnostics.clone()),
+            false,
+        )
     }
+
+    {
+        let grp = v.open_col("developer_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Developer")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        sv_nav_row(
+            mut v,
+            "developer_settings",
+            "Developer settings",
+            "",
+            "",
+            graphite.c_quiet(),
+            cb.on_open_developer.clone(),
+            false,
+        )
+    }
+}
+
+priv fn draw_health_developer<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: HealthSettingsProps,
+    cb: HealthSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let grp = v.open_col("developer", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+    defer v.end(move grp)
+    sv_group_header(mut v, "Developer")
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    defer v.end(move card)
+    sv_toggle_row(
+        mut v,
+        "adb_wifi",
+        "ADB over Wi-Fi",
+        props.adb_wifi_endpoint.clone(),
+        props.adb_wifi_enabled,
+        .Some(cb.on_toggle_adb_wifi.clone()),
+        false,
+    )
 }
 
 // ---------- 6. About ----------

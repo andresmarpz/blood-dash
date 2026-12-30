@@ -138,65 +138,6 @@ pub fn fit_call_caller(caller: str) -> str {
     "${prefix}…"
 }
 
-priv fn call_pill_bg(tone: graphite.CompactTone, pressed: bool) -> ui.Color {
-    if tone is .Primary {
-        return if pressed { graphite.c_white_pressed() } else { graphite.c_ink() }
-    }
-    if tone is .Danger {
-        return if pressed {
-            ui.Color.srgb(0x88u8, 0x3Bu8, 0x3Cu8, 1.0)
-        } else {
-            ui.Color.srgb(0x70u8, 0x2Fu8, 0x30u8, 1.0)
-        }
-    }
-    return if pressed { graphite.c_line() } else { graphite.c_raised() }
-}
-
-priv fn call_pill_fg(tone: graphite.CompactTone) -> ui.Color {
-    if tone is .Primary {
-        return graphite.c_base()
-    }
-    if tone is .Danger {
-        return ui.Color.srgb(0xFFu8, 0xFFu8, 0xFFu8, 1.0)
-    }
-    return graphite.c_ink()
-}
-
-/// Compact 56px automotive call action pill with 16px label and fixed width.
-priv fn call_pill_text<Msg: std.Clone>(
-    mut v: ui.View<Msg>,
-    key: str,
-    label: str,
-    tone: graphite.CompactTone,
-    width: f32,
-    msg: Msg,
-) {
-    let st = v.style(ui.Style {
-        bg: .Some(call_pill_bg(tone, false))
-        pressed_bg: .Some(call_pill_bg(tone, true))
-        radius: 12.0
-        pad: ui.Insets.xy(6.0, 0.0)
-    })
-    let txt_st = v.style(ui.Style {
-        color: .Some(call_pill_fg(tone))
-        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
-        text_trim: ui.TextTrim.Cap
-    })
-    v.row(
-        key,
-        ui.Box {
-            w: .Fixed { pt: width }
-            h: .Fixed { pt: 56.0 }
-            align: .Center
-            justify: .Center
-            style: st
-        },
-    ) { mut v =>
-        v.on_click(msg.clone())
-        v.text("lbl", label, txt_st)
-    }
-}
-
 /// Top-bar Bluetooth call banner (`56px` height) occupying the left portion of the Home top bar.
 /// Renders nothing when `props.state` is `CallState.None`.
 pub fn call_topbar_banner<Msg: std.Clone>(
@@ -211,8 +152,6 @@ pub fn call_topbar_banner<Msg: std.Clone>(
     let is_incoming = props.state is .Incoming
     let bar_st = v.style(ui.Style {
         bg: .Some(graphite.c_panel())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         radius: 16.0
         pad: ui.Insets.xy(16.0, 0.0)
     })
@@ -276,7 +215,7 @@ pub fn call_topbar_banner<Msg: std.Clone>(
                         } else {
                             graphite.CompactTone.Normal
                         }
-                        call_pill_text(mut v, "route", route_lbl, route_tone, 68.0, route_msg)
+                        graphite.compact_button(mut v, "route", route_lbl, route_tone, true, 68.0, false, route_msg)
                     }
                     .None => {}
                 }
@@ -287,25 +226,29 @@ pub fn call_topbar_banner<Msg: std.Clone>(
                         } else {
                             graphite.CompactTone.Normal
                         }
-                        call_pill_text(mut v, "keypad", "#", kp_tone, 52.0, kp_msg)
+                        graphite.compact_button(mut v, "keypad", "#", kp_tone, true, 52.0, false, kp_msg)
                     }
                     .None => {}
                 }
                 let mute_lbl = if props.call_muted { "Unmute" } else { "Mute" }
-                call_pill_text(
+                graphite.compact_button(
                     mut v,
                     "mute",
                     mute_lbl,
                     graphite.CompactTone.Normal,
+                    true,
                     78.0,
+                    false,
                     props.on_mute.clone(),
                 )
-                call_pill_text(
+                graphite.compact_button(
                     mut v,
                     "hangup",
                     "Hang up",
                     graphite.CompactTone.Danger,
+                    true,
                     84.0,
+                    false,
                     props.on_hangup.clone(),
                 )
             }
@@ -351,6 +294,7 @@ pub enum ConfirmKind {
     EjectUsb
     RestoreSettings
     ClearObdDtcs
+    ClearTrips
 }
 
 pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
@@ -367,6 +311,7 @@ pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
         ConfirmKind.EjectUsb => "Eject USB drive?"
         ConfirmKind.RestoreSettings => "Restore settings?"
         ConfirmKind.ClearObdDtcs => "Clear OBD-II fault codes?"
+        ConfirmKind.ClearTrips => "Clear trip history?"
     }
 }
 
@@ -384,6 +329,7 @@ pub fn confirm_body(kind: ConfirmKind) -> str {
         ConfirmKind.EjectUsb => "USB storage will be unmounted. Close open files before removing the drive."
         ConfirmKind.RestoreSettings => "Settings from blood-dash-settings.json will replace current audio, display and system preferences."
         ConfirmKind.ClearObdDtcs => "Stored emissions fault codes will be erased from the engine control unit. Only do this when parked."
+        ConfirmKind.ClearTrips => "All archived trips will be permanently removed."
     }
 }
 
@@ -401,12 +347,13 @@ pub fn confirm_button_label(kind: ConfirmKind) -> str {
         ConfirmKind.EjectUsb => "Eject"
         ConfirmKind.RestoreSettings => "Restore"
         ConfirmKind.ClearObdDtcs => "Clear codes"
+        ConfirmKind.ClearTrips => "Clear history"
     }
 }
 
 pub fn confirm_button_tone(kind: ConfirmKind) -> graphite.CompactTone {
     match kind {
-        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule | ConfirmKind.EjectUsb | ConfirmKind.RestoreSettings | ConfirmKind.ClearObdDtcs => graphite.CompactTone.Danger
+        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule | ConfirmKind.EjectUsb | ConfirmKind.RestoreSettings | ConfirmKind.ClearObdDtcs | ConfirmKind.ClearTrips => graphite.CompactTone.Danger
         ConfirmKind.MotionLockOverride => graphite.CompactTone.Primary
         _ => graphite.CompactTone.Primary
     }
@@ -676,7 +623,6 @@ pub fn volume_hud_pos_to_i32(pos: VolumeHudPosition) -> i32 {
     }
 }
 
-priv fn c_volume_hud_border() -> ui.Color { ui.Color.srgb(0x38u8, 0x38u8, 0x38u8, 1.0) }
 
 priv fn clamp_volume_pct(v: i32) -> i32 {
     if v < 0 { 0 } else if v > 100 { 100 } else { v }
@@ -710,8 +656,6 @@ pub fn volume_hud_overlay<Msg: std.Clone>(
     })
     let pill_st = v.style(ui.Style {
         bg: .Some(graphite.c_panel())
-        border_w: 1.0
-        border: .Some(c_volume_hud_border())
         radius: 20.0
         pad: if is_top { ui.Insets.xy(16.0, 0.0) } else { ui.Insets.xy(0.0, 14.0) }
         shadow_blur: 16.0
@@ -950,8 +894,6 @@ priv fn shade_tile<Msg: std.Clone>(
     let tile_st = v.style(ui.Style {
         bg: .Some(bg)
         pressed_bg: .Some(pressed_bg)
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         radius: 16.0
         pad: ui.Insets.xy(16.0, 0.0)
     })
@@ -1048,8 +990,6 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     })
     let card_st = v.style(ui.Style {
         bg: .Some(graphite.c_panel())
-        border_w: 1.0
-        border: .Some(c_overlay_border())
         radius: graphite.RADIUS_PANEL
         pad: ui.Insets.all(16.0)
         shadow_blur: 20.0
@@ -1068,8 +1008,6 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     })
     let solar_pill_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         corners: ui.CornerShape.Capsule
         pad: ui.Insets.xy(12.0, 0.0)
     })
@@ -1243,8 +1181,6 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     })
     let notif_row_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         radius: 14.0
         pad: ui.Insets.xy(12.0, 0.0)
     })
@@ -1285,8 +1221,6 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     let access_st = v.style(ui.Style {
         bg: .Some(graphite.c_active_tint())
         pressed_bg: .Some(graphite.c_active_tint_pressed())
-        border_w: 1.0
-        border: .Some(graphite.c_active_soft())
         radius: 12.0
     })
     let access_txt_st = v.style(ui.Style {
@@ -1431,9 +1365,11 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
 pub struct TimezonePickerProps {
     pub query: str = ""
     pub current: str = ""
+    pub auto_timezone: bool = true
 }
 
-/// Modal IANA timezone picker with live Blood-side filtering and Graphite search keyboard trigger.
+/// Modal IANA timezone picker with readable city/country rows, an embedded clear button,
+/// and a Graphite search keyboard trigger.
 pub fn timezone_picker_overlay<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
@@ -1442,6 +1378,7 @@ pub fn timezone_picker_overlay<Msg: std.Clone>(
     on_close: Msg,
     on_search: Msg,
     on_clear: Msg,
+    on_toggle_auto_timezone: Msg,
 ) {
     let backdrop_st = v.style(ui.Style {
         bg: .Some(c_overlay_backdrop())
@@ -1455,55 +1392,73 @@ pub fn timezone_picker_overlay<Msg: std.Clone>(
         border_w: 1.0
         border: .Some(c_overlay_border())
         radius: graphite.RADIUS_PANEL
-        pad: ui.Insets.all(20.0)
+        pad: ui.Insets.all(22.0)
     })
     let title_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
         font: font_overlay_dialog_title()
         text_trim: ui.TextTrim.Cap
     })
-    let meta_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+    let label_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(19.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
-    })
-    let query_box_st = v.style(ui.Style {
-        bg: .Some(graphite.c_base())
-        border_w: 1.0
-        border: .Some(graphite.c_line())
-        radius: 10.0
-        pad: ui.Insets.xy(14.0, 0.0)
     })
     let query_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
-        font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
+        font: ui.Font.sized(18.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
     })
-    let row_st = v.style(ui.Style {
-        bg: .Some(graphite.c_base())
-        pressed_bg: .Some(graphite.c_raised())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
-        radius: 10.0
-        pad: ui.Insets.xy(14.0, 0.0)
+    let placeholder_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(18.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
     })
-    let row_sel_st = v.style(ui.Style {
-        bg: .Some(graphite.c_active_tint())
-        pressed_bg: .Some(graphite.c_active_tint_pressed())
-        border_w: 1.0
-        border: .Some(graphite.c_active())
-        radius: 10.0
-        pad: ui.Insets.xy(14.0, 0.0)
+    let clear_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(22.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let row_sel_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
     })
     let row_txt_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
-        font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
+        font: ui.Font.sized(19.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
     })
-    let cur_st = v.style(ui.Style {
-        color: .Some(graphite.c_active())
-        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+    let off_sel_st = v.style(ui.Style {
+        color: .Some(graphite.c_silver())
+        font: graphite.font_mono(16.0)
         text_trim: ui.TextTrim.Cap
+    })
+    let off_unsel_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: graphite.font_mono(16.0)
+        text_trim: ui.TextTrim.Cap
+    })
+    let empty_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let auto_row_st = v.style(ui.Style {
+        pad: ui.Insets.xy(4.0, 0.0)
+    })
+    let div_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0x36u8, 0x36u8, 0x36u8, 1.0))
+    })
+    let search_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        radius: 12.0
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    let clear_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pressed_bg: .Some(graphite.c_raised())
+        radius: 16.0
     })
 
     let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
@@ -1517,67 +1472,79 @@ pub fn timezone_picker_overlay<Msg: std.Clone>(
     let card = v.open_col(
         "card",
         ui.Box {
-            w: .Fixed { pt: 760.0 }
-            h: .Fixed { pt: 472.0 }
-            gap: 14.0
+            w: .Fixed { pt: 680.0 }
+            h: .Fixed { pt: 520.0 }
+            gap: 10.0
             style: card_st
         },
     )
 
-    let hdr = v.open_row("header", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, justify: .SpaceBetween })
+    let hdr = v.open_row("header", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 14.0, align: .Center, justify: .SpaceBetween })
     v.text("title", "Timezone", title_st)
-    graphite.compact_button(mut v, "close_btn", "Close", graphite.CompactTone.Normal, false, 0.0, false, on_close.clone())
+    graphite.compact_button(mut v, "close_btn", "Close", graphite.CompactTone.Normal, false, 112.0, false, on_close.clone())
     v.end(move hdr)
 
-    let search_row = v.open_row("search_row", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, gap: 10.0, align: .Center })
+    let auto_wrap = v.open_col("auto_tz", ui.Box { w: .Fill, h: .Hug })
+    let auto_row = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 60.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween, style: auto_row_st })
+    v.text("lbl", "Automatic timezone", label_st)
+    let auto_end = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+    graphite.toggle(mut v, "sw", props.auto_timezone, on_toggle_auto_timezone.clone())
+    v.end(move auto_end)
+    v.end(move auto_row)
+    v.rect("div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
+    v.end(move auto_wrap)
 
-    let q_label = if props.query.len() > 0u64 { props.query.clone() } else { "All timezones" }
-    let q_g = v.open_row(
-        "query",
-        ui.Box {
-            w: .Fill
-            h: .Fixed { pt: 44.0 }
-            align: .Center
-            style: query_box_st
-        },
-    )
-    v.text("lbl", q_label, query_st)
-    v.end(move q_g)
-
-    graphite.compact_button(mut v, "search_btn", "Search", graphite.CompactTone.Primary, false, 0.0, false, on_search.clone())
+    let search_row = v.open_row("search_row", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, justify: .SpaceBetween, style: search_st })
+    let q_g = v.open_row("query", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center })
+    v.on_click(on_search.clone())
+    graphite.phosphor_icon(mut v, "icon", graphite.PhosphorIcon.MagnifyingGlass, 20.0, graphite.c_quiet())
     if props.query.len() > 0u64 {
-        graphite.compact_button(mut v, "clear_btn", "Clear", graphite.CompactTone.Normal, false, 0.0, false, on_clear.clone())
+        v.text("lbl", props.query.clone(), query_st)
+    } else {
+        v.text("lbl", "Search timezones", placeholder_st)
+    }
+    v.end(move q_g)
+    if props.query.len() > 0u64 {
+        let clr = v.open_row("clear_btn", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: clear_st })
+        v.on_click(on_clear.clone())
+        v.text("lbl", "×", clear_txt_st)
+        v.end(move clr)
     }
     v.end(move search_row)
 
-    let list_g = v.open_scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 6.0 })
+    let list_g = v.open_scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 8.0 })
     let matched = filtered_timezones(props.query.clone())
     if matched.len() == 0u64 {
         v.row("empty", ui.Box { w: .Fill, h: .Fixed { pt: 80.0 }, align: .Center, justify: .Center }) { mut v =>
-            v.text("lbl", "No matching timezones", meta_st)
+            v.text("lbl", "No matching timezones", empty_st)
         }
     } else {
         let i: u64 = 0u64
         while i < matched.len() {
             let tz = matched[i].clone()
             let is_cur = tz == props.current
-            let st = if is_cur { row_sel_st } else { row_st }
+            let row_bg = if is_cur { graphite.c_active_tint() } else { graphite.c_base() }
+            let pressed_bg = if is_cur { graphite.c_active_tint_pressed() } else { graphite.c_raised() }
+            let row_st = v.style(ui.Style {
+                bg: .Some(row_bg)
+                pressed_bg: .Some(pressed_bg)
+                radius: 14.0
+                pad: ui.Insets.xy(18.0, 0.0)
+            })
             let msg = on_select(tz.clone())
             let row = v.open_row_ix(
                 i,
                 ui.Box {
                     w: .Fill
-                    h: .Fixed { pt: 46.0 }
+                    h: .Fixed { pt: 68.0 }
                     align: .Center
                     justify: .SpaceBetween
-                    style: st
+                    style: row_st
                 },
             )
             v.on_click(msg.clone())
-            v.text("name", tz.clone(), row_txt_st)
-            if is_cur {
-                v.text("cur", "Current", cur_st)
-            }
+            v.text("name", format_tz_display(tz.clone()), if is_cur { row_sel_txt_st } else { row_txt_st })
+            v.text("offset", format_tz_offset(tz.clone()), if is_cur { off_sel_st } else { off_unsel_st })
             v.end(move row)
             i += 1u64
         }
@@ -1673,8 +1640,6 @@ pub fn night_panel_overlay_with_source<Msg: std.Clone>(
     let pill_st = v.style(ui.Style {
         bg: .Some(ui.Color.srgb(0x16u8, 0x14u8, 0x12u8, 1.0))
         pressed_bg: .Some(ui.Color.srgb(0x24u8, 0x20u8, 0x1Cu8, 1.0))
-        border_w: 1.0
-        border: .Some(ui.Color.srgb(0x3Au8, 0x33u8, 0x2Au8, 1.0))
         corners: ui.CornerShape.Capsule
         pad: ui.Insets.xy(24.0, 0.0)
     })
@@ -1814,8 +1779,6 @@ pub fn call_dtmf_keypad<Msg: std.Clone>(
     })
     let sent_box_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
-        border_w: 1.0
-        border: .Some(graphite.c_line())
         radius: 10.0
         pad: ui.Insets.xy(12.0, 0.0)
     })
@@ -1966,8 +1929,6 @@ pub fn trips_modal_overlay<Msg: std.Clone>(
     })
     let subcard_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         radius: 14.0
         pad: ui.Insets.all(14.0)
     })
@@ -2003,8 +1964,6 @@ pub fn trips_modal_overlay<Msg: std.Clone>(
     })
     let row_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
-        border_w: 1.0
-        border: .Some(graphite.c_line_subtle())
         radius: 12.0
         pad: ui.Insets.xy(14.0, 0.0)
     })
