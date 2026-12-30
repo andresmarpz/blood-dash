@@ -25,7 +25,9 @@ import android.view.WindowManager;
 
 import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.text.SimpleDateFormat;
 import java.util.Calendar;
+import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
 
@@ -52,6 +54,9 @@ public class HardwareControl {
         void onBrightnessChanged(int pct);
         void onClockStateChanged();
         void onHeadlightsChanged(boolean on);
+        void onTripDataChanged();
+        void onAccOn(boolean resumeBluetooth);
+        void onAccOff();
     }
 
     private static final String TAG = "BloodDash";
@@ -131,6 +136,22 @@ public class HardwareControl {
     private static final String PREF_AUTO_TIMEZONE = "auto_timezone";
     private static final String PREF_GPS_RTC_SYNC = "gps_rtc_sync";
     private static final String PREF_TIMEZONE_OVERRIDE = "timezone_override";
+    private static final String PREF_SCV_LEVEL = "scv_level";
+    private static final String PREF_BT_AUTO_RESUME = "bt_auto_resume";
+    private static final String PREF_ACC_OFF_EPOCH_MS = "acc_off_epoch_ms";
+    private static final String PREF_ACC_OFF_WAS_PLAYING = "acc_off_was_playing";
+    private static final String PREF_ACTIVE_TRIP_KM = "active_trip_km";
+    private static final String PREF_ACTIVE_TRIP_MIN = "active_trip_min";
+    private static final String PREF_ACTIVE_TRIP_AVG = "active_trip_avg";
+    private static final String PREF_ACTIVE_TRIP_MAX = "active_trip_max";
+    private static final String PREF_ACTIVE_TRIP_START_EPOCH_SEC = "active_trip_start_epoch_sec";
+    private static final String PREF_TRIP_HISTORY = "trip_history";
+    private static final String PREF_TRIP_NEXT_ID = "trip_next_id";
+    private static final String PREF_PARKED_VALID = "parked_valid";
+    private static final String PREF_PARKED_LAT_E5 = "parked_lat_e5";
+    private static final String PREF_PARKED_LON_E5 = "parked_lon_e5";
+    private static final String PREF_PARKED_EPOCH_SEC = "parked_epoch_sec";
+    private static final String PREF_PARKED_TIME_LABEL = "parked_time_label";
 
     private static final float GPS_SYNC_MAX_ACCURACY_M = 50f;
     private static final long GPS_SYNC_MIN_VALID_UTC_MS = 1700000000000L;
@@ -158,6 +179,10 @@ public class HardwareControl {
     private static final int STAGE_MIN = -7;
     private static final int STAGE_MAX = 7;
     private static final int MAX_CLAMP_STEPS = 40;
+    private static final long ACC_TRIP_CONTINUITY_MS = 30L * 60L * 1000L;
+    private static final float TRIP_ARCHIVE_MIN_KM = 0.2f;
+    private static final int TRIP_ARCHIVE_MIN_MINUTES = 2;
+    private static final int TRIP_HISTORY_MAX = 15;
 
     // Defaults mirror Blood `DashModel` so fresh installs never clobber UI defaults.
     private static final int[] DEFAULT_EQ_BANDS = {6, -3, 3};
@@ -200,6 +225,10 @@ public class HardwareControl {
     private boolean gpsSyncSucceeded = false;
     private long lastGpsSyncAttemptElapsed = -1L;
     private ContentObserver headlightObserver;
+    private GpsMonitor gpsMonitor;
+    private BluetoothBridge bluetoothBridge;
+    private int scvAppliedPct = -1;
+    private boolean scvApplying = false;
 
     private Object settingFeature = null;
     private boolean settingServiceBound = false;
@@ -249,8 +278,10 @@ public class HardwareControl {
                         setScreenOff(false);
                     }
                     enforceWakeVolumeCap();
+                    handleAccOn(false);
                 } else if (state == 3) {
                     cancelVolumeClamp();
+                    handleAccOff();
                     flushPrefsAndBlackout();
                 }
             } else if (ACTION_BACKCAR_STATE_CHANGE.equals(action)) {
@@ -443,6 +474,7 @@ public class HardwareControl {
     public void setChannelVolume(int channel, float pct) {
         if (channel < CHANNEL_MEDIA || channel > CHANNEL_WAKE) return;
         float fraction = clamp01(pct);
+        if (channel == CHANNEL_MEDIA) scvAppliedPct = -1;
         prefs.edit().putFloat(PREF_VOL_PREFIX + channel, fraction).apply();
 
         int nwdValue = Math.round(fraction * NWD_MAX_VOLUME);
@@ -506,11 +538,44 @@ public class HardwareControl {
         }
     }
 
+    /**
+     * Applies a Blood-computed SCV output level to the media channel without
+     * touching the driver's persisted base volume or showing the Volume HUD.
+     */
+    public void applyScvVolume(int pct) {
+        int target = clamp(pct, 0, 100);
+        scvApplying = true;
+        try {
+            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                int level = clamp(Math.round(max * target / 100f), 0, max);
+                try {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0);
+                } catch (Throwable ignored) {
+                }
+            }
+            applyNwdVolume(Math.round(target * NWD_MAX_VOLUME / 100f));
+        } catch (Throwable t) {
+            Log.w(TAG, "SCV volume apply failed: " + t.getMessage());
+        } finally {
+            scvApplying = false;
+        }
+        scvAppliedPct = target;
+        lastSyncedVolumePct = target;
+        lastSyncedMuted = isMuted();
+    }
+
     public float getChannelVolume(int channel) {
         float fallback = (channel >= CHANNEL_MEDIA && channel <= CHANNEL_WAKE)
                 ? DEFAULT_CHANNEL_VOLUMES[channel]
                 : DEFAULT_CHANNEL_VOLUMES[CHANNEL_MEDIA];
         return prefs.getFloat(PREF_VOL_PREFIX + channel, fallback);
+    }
+
+    /** Driver's persisted base media volume (without SCV boost). */
+    public int getBaseMediaVolumePct() {
+        return clamp(Math.round(getChannelVolume(CHANNEL_MEDIA) * 100f), 0, 100);
     }
 
     public int getMediaVolumePct() {
@@ -1095,17 +1160,19 @@ public class HardwareControl {
             } catch (Throwable ignored) {
             }
         }
-        int pct = getMediaVolumePct();
+        int pct = scvAppliedPct >= 0 ? getBaseMediaVolumePct() : getMediaVolumePct();
         if (pct == lastSyncedVolumePct && muted == lastSyncedMuted) return;
         notifyBloodVolume(pct, muted);
     }
 
     private void syncExternalVolume() {
-        if (released || reverseActive) return;
+        if (released || reverseActive || scvApplying) return;
         AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
         if (am == null) return;
         int pct = getMediaVolumePct();
         boolean muted = isMuted();
+        if (scvAppliedPct >= 0 && pct == scvAppliedPct) return;
+        scvAppliedPct = -1;
         float fraction = pct / 100f;
         prefs.edit().putFloat(PREF_VOL_PREFIX + CHANNEL_MEDIA, fraction).apply();
         lastNwdVolume = clamp(Math.round(fraction * NWD_MAX_VOLUME), 0, NWD_MAX_VOLUME);
@@ -1207,7 +1274,8 @@ public class HardwareControl {
         if (l != null) {
             l.onReverseStateChanged(false);
             if (changedVolume) {
-                l.onVolumeChanged(lastSyncedVolumePct, lastSyncedMuted);
+                int reportPct = scvAppliedPct >= 0 ? getBaseMediaVolumePct() : lastSyncedVolumePct;
+                l.onVolumeChanged(reportPct, lastSyncedMuted);
             }
         }
     }
@@ -1362,7 +1430,262 @@ public class HardwareControl {
         return clamp(prefs.getInt(PREF_VOLUME_HUD_POS, VOLUME_HUD_TOP), VOLUME_HUD_TOP, VOLUME_HUD_RIGHT);
     }
 
-    /** Returns all 36 persisted settings in Blood `apply_persisted_settings` slot order. */
+    /** Persists speed-compensated volume level: 0=Off, 1=Low, 2=Med, 3=High. */
+    public void setScvLevel(int level) {
+        prefs.edit().putInt(PREF_SCV_LEVEL, clamp(level, 0, 3)).apply();
+    }
+
+    public int getScvLevel() {
+        return clamp(prefs.getInt(PREF_SCV_LEVEL, 0), 0, 3);
+    }
+
+    /** Persists smart Bluetooth auto-resume on ACC wake. */
+    public void setBtAutoResume(boolean enabled) {
+        prefs.edit().putBoolean(PREF_BT_AUTO_RESUME, enabled).apply();
+    }
+
+    public boolean isBtAutoResumeEnabled() {
+        return prefs.getBoolean(PREF_BT_AUTO_RESUME, true);
+    }
+
+    public void setAccContext(GpsMonitor gps, BluetoothBridge bt) {
+        this.gpsMonitor = gps;
+        this.bluetoothBridge = bt;
+    }
+
+    public void handleColdBootAcc() {
+        handleAccOn(true);
+    }
+
+    private void handleAccOff() {
+        long nowMs = System.currentTimeMillis();
+        int latE5 = gpsMonitor != null ? gpsMonitor.getLatE5() : 0;
+        int lonE5 = gpsMonitor != null ? gpsMonitor.getLonE5() : 0;
+        float tripKm = gpsMonitor != null ? gpsMonitor.getTripKm() : prefs.getFloat(PREF_ACTIVE_TRIP_KM, 0f);
+        int tripMin = gpsMonitor != null ? gpsMonitor.getTripMinutes() : prefs.getInt(PREF_ACTIVE_TRIP_MIN, 0);
+        int tripAvg = gpsMonitor != null ? gpsMonitor.getAvgSpeedKmh() : prefs.getInt(PREF_ACTIVE_TRIP_AVG, 0);
+        int tripMax = gpsMonitor != null ? gpsMonitor.getMaxSpeedKmh() : prefs.getInt(PREF_ACTIVE_TRIP_MAX, 0);
+        long tripStartSec = gpsMonitor != null ? gpsMonitor.getTripStartEpochSec()
+                : prefs.getLong(PREF_ACTIVE_TRIP_START_EPOCH_SEC, 0L);
+        boolean wasPlaying = bluetoothBridge != null && bluetoothBridge.isPlaying();
+
+        SharedPreferences.Editor ed = prefs.edit()
+                .putLong(PREF_ACC_OFF_EPOCH_MS, nowMs)
+                .putBoolean(PREF_ACC_OFF_WAS_PLAYING, wasPlaying)
+                .putFloat(PREF_ACTIVE_TRIP_KM, tripKm)
+                .putInt(PREF_ACTIVE_TRIP_MIN, tripMin)
+                .putInt(PREF_ACTIVE_TRIP_AVG, tripAvg)
+                .putInt(PREF_ACTIVE_TRIP_MAX, tripMax)
+                .putLong(PREF_ACTIVE_TRIP_START_EPOCH_SEC, tripStartSec);
+        if (latE5 != 0 || lonE5 != 0) {
+            ed.putBoolean(PREF_PARKED_VALID, true)
+                    .putInt(PREF_PARKED_LAT_E5, latE5)
+                    .putInt(PREF_PARKED_LON_E5, lonE5)
+                    .putLong(PREF_PARKED_EPOCH_SEC, nowMs / 1000L)
+                    .putString(PREF_PARKED_TIME_LABEL, formatAccClock(nowMs));
+        }
+        try {
+            ed.commit();
+        } catch (Throwable ignored) {
+            ed.apply();
+        }
+        Listener l = listener;
+        if (l != null) l.onAccOff();
+    }
+
+    private void handleAccOn(boolean coldBoot) {
+        long offMs = prefs.getLong(PREF_ACC_OFF_EPOCH_MS, 0L);
+        if (offMs <= 0L) return;
+        long nowMs = System.currentTimeMillis();
+        long elapsedMs = Math.max(0L, nowMs - offMs);
+        boolean wasPlaying = prefs.getBoolean(PREF_ACC_OFF_WAS_PLAYING, false);
+        SharedPreferences.Editor ed = prefs.edit()
+                .remove(PREF_ACC_OFF_EPOCH_MS)
+                .remove(PREF_ACC_OFF_WAS_PLAYING);
+        boolean dataChanged = false;
+        if (elapsedMs < ACC_TRIP_CONTINUITY_MS) {
+            if (coldBoot && gpsMonitor != null) {
+                float km = prefs.getFloat(PREF_ACTIVE_TRIP_KM, 0f);
+                int avg = prefs.getInt(PREF_ACTIVE_TRIP_AVG, 0);
+                int max = prefs.getInt(PREF_ACTIVE_TRIP_MAX, 0);
+                long startSec = prefs.getLong(PREF_ACTIVE_TRIP_START_EPOCH_SEC, 0L);
+                gpsMonitor.restoreTripState(km, avg, max, startSec);
+                dataChanged = true;
+            }
+        } else {
+            float km = prefs.getFloat(PREF_ACTIVE_TRIP_KM, 0f);
+            int mins = prefs.getInt(PREF_ACTIVE_TRIP_MIN, 0);
+            int avg = prefs.getInt(PREF_ACTIVE_TRIP_AVG, 0);
+            int max = prefs.getInt(PREF_ACTIVE_TRIP_MAX, 0);
+            if (km >= TRIP_ARCHIVE_MIN_KM || mins >= TRIP_ARCHIVE_MIN_MINUTES) {
+                appendTripRecord(km, mins, avg, max, nowMs);
+                dataChanged = true;
+            }
+            ed.remove(PREF_ACTIVE_TRIP_KM)
+                    .remove(PREF_ACTIVE_TRIP_MIN)
+                    .remove(PREF_ACTIVE_TRIP_AVG)
+                    .remove(PREF_ACTIVE_TRIP_MAX)
+                    .remove(PREF_ACTIVE_TRIP_START_EPOCH_SEC);
+            if (gpsMonitor != null) gpsMonitor.resetTrip();
+        }
+        try {
+            ed.commit();
+        } catch (Throwable ignored) {
+            ed.apply();
+        }
+        if (dataChanged) notifyTripDataChanged();
+        boolean resume = wasPlaying && isBtAutoResumeEnabled();
+        Listener l = listener;
+        if (l != null) l.onAccOn(resume);
+    }
+
+    public void clearSavedActiveTrip() {
+        prefs.edit()
+                .remove(PREF_ACTIVE_TRIP_KM)
+                .remove(PREF_ACTIVE_TRIP_MIN)
+                .remove(PREF_ACTIVE_TRIP_AVG)
+                .remove(PREF_ACTIVE_TRIP_MAX)
+                .remove(PREF_ACTIVE_TRIP_START_EPOCH_SEC)
+                .apply();
+    }
+
+    public void archiveCurrentTripAndReset(GpsMonitor gps) {
+        if (gps == null) return;
+        float km = gps.getTripKm();
+        int mins = gps.getTripMinutes();
+        int avg = gps.getAvgSpeedKmh();
+        int max = gps.getMaxSpeedKmh();
+        if (km > 0f || mins > 0 || max > 0) {
+            appendTripRecord(km, mins, avg, max, System.currentTimeMillis());
+        }
+        clearSavedActiveTrip();
+        gps.resetTrip();
+        notifyTripDataChanged();
+        Listener l = listener;
+        if (l != null) l.onStatusMessage("Trip archived");
+    }
+
+    private void appendTripRecord(float km, int mins, int avg, int max, long nowMs) {
+        int id = prefs.getInt(PREF_TRIP_NEXT_ID, 1);
+        int tenths = Math.max(0, Math.round(km * 10f));
+        String label = formatTripDate(nowMs);
+        String line = id + "\t" + label + "\t" + tenths + "\t" + Math.max(0, mins)
+                + "\t" + Math.max(0, avg) + "\t" + Math.max(0, max);
+        String existing = prefs.getString(PREF_TRIP_HISTORY, "");
+        String combined = existing == null || existing.length() == 0 ? line : line + "\n" + existing;
+        String capped = capTripHistory(combined, TRIP_HISTORY_MAX);
+        prefs.edit()
+                .putString(PREF_TRIP_HISTORY, capped)
+                .putInt(PREF_TRIP_NEXT_ID, id + 1)
+                .apply();
+    }
+
+    private static String capTripHistory(String history, int maxLines) {
+        if (history == null || history.length() == 0) return "";
+        String[] raw = history.split("\n");
+        StringBuilder sb = new StringBuilder();
+        int kept = 0;
+        for (String part : raw) {
+            if (part == null || part.trim().length() == 0) continue;
+            if (kept >= maxLines) break;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(part);
+            kept++;
+        }
+        return sb.toString();
+    }
+
+    public String getTripHistorySerialized() {
+        String h = prefs.getString(PREF_TRIP_HISTORY, "");
+        return h == null ? "" : h;
+    }
+
+    public void deleteTripAtIndex(int idx) {
+        String history = getTripHistorySerialized();
+        if (history.length() == 0 || idx < 0) return;
+        String[] raw = history.split("\n");
+        StringBuilder sb = new StringBuilder();
+        int seen = 0;
+        for (String part : raw) {
+            if (part == null || part.length() == 0) continue;
+            if (seen == idx) {
+                seen++;
+                continue;
+            }
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(part);
+            seen++;
+        }
+        prefs.edit().putString(PREF_TRIP_HISTORY, sb.toString()).apply();
+        notifyTripDataChanged();
+    }
+
+    public void clearTripHistory() {
+        prefs.edit().remove(PREF_TRIP_HISTORY).apply();
+        notifyTripDataChanged();
+    }
+
+    public String getParkedEncoded() {
+        if (!prefs.getBoolean(PREF_PARKED_VALID, false)) return "";
+        int lat = prefs.getInt(PREF_PARKED_LAT_E5, 0);
+        int lon = prefs.getInt(PREF_PARKED_LON_E5, 0);
+        if (lat == 0 && lon == 0) return "";
+        long epoch = prefs.getLong(PREF_PARKED_EPOCH_SEC, 0L);
+        String label = prefs.getString(PREF_PARKED_TIME_LABEL, "");
+        if (label == null) label = "";
+        return lat + "\t" + lon + "\t" + epoch + "\t" + label;
+    }
+
+    public void markParkedNow(GpsMonitor gps) {
+        int lat = gps != null ? gps.getLatE5() : 0;
+        int lon = gps != null ? gps.getLonE5() : 0;
+        if (lat == 0 && lon == 0) {
+            Listener l = listener;
+            if (l != null) l.onStatusMessage("No GPS fix to save parked spot");
+            return;
+        }
+        long nowMs = System.currentTimeMillis();
+        prefs.edit()
+                .putBoolean(PREF_PARKED_VALID, true)
+                .putInt(PREF_PARKED_LAT_E5, lat)
+                .putInt(PREF_PARKED_LON_E5, lon)
+                .putLong(PREF_PARKED_EPOCH_SEC, nowMs / 1000L)
+                .putString(PREF_PARKED_TIME_LABEL, formatAccClock(nowMs))
+                .apply();
+        notifyTripDataChanged();
+        Listener l = listener;
+        if (l != null) l.onStatusMessage("Parked spot saved");
+    }
+
+    public void clearParked() {
+        prefs.edit()
+                .remove(PREF_PARKED_VALID)
+                .remove(PREF_PARKED_LAT_E5)
+                .remove(PREF_PARKED_LON_E5)
+                .remove(PREF_PARKED_EPOCH_SEC)
+                .remove(PREF_PARKED_TIME_LABEL)
+                .apply();
+        notifyTripDataChanged();
+    }
+
+    private void notifyTripDataChanged() {
+        Listener l = listener;
+        if (l != null) l.onTripDataChanged();
+    }
+
+    private String formatAccClock(long nowMs) {
+        SimpleDateFormat fmt = new SimpleDateFormat(isClock24hEnabled() ? "HH:mm" : "h:mm a", Locale.US);
+        fmt.setTimeZone(getDisplayTimeZone());
+        return fmt.format(new Date(nowMs));
+    }
+
+    private String formatTripDate(long nowMs) {
+        SimpleDateFormat fmt = new SimpleDateFormat("MMM d, HH:mm", Locale.US);
+        fmt.setTimeZone(getDisplayTimeZone());
+        return fmt.format(new Date(nowMs));
+    }
+
+    /** Returns all 38 persisted settings in Blood `apply_persisted_settings` slot order. */
     public int[] snapshotSettings() {
         return new int[]{
                 getEqPreset(),
@@ -1400,7 +1723,9 @@ public class HardwareControl {
                 isGpsRtcSyncEnabled() ? 1 : 0,
                 getAutoNightMode(),
                 getNightTintMode(),
-                isNightTintAutoEnabled() ? 1 : 0
+                isNightTintAutoEnabled() ? 1 : 0,
+                getScvLevel(),
+                isBtAutoResumeEnabled() ? 1 : 0
         };
     }
 

@@ -56,6 +56,7 @@ public class GpsMonitor {
     private int state = STATE_GPS_OFF;
     private float speedKmh = 0f;
     private float tripKm = 0f;
+    private float maxSpeedKmh = 0f;
     private long tripStartElapsedMs = -1L;
     private long lastFixElapsedMs = -1L;
     private Location lastLocation = null;
@@ -273,6 +274,9 @@ public class GpsMonitor {
         } else {
             speedKmh = kmh;
             state = STATE_DRIVING;
+            if (kmh > maxSpeedKmh) {
+                maxSpeedKmh = kmh;
+            }
             if (tripStartElapsedMs < 0L) {
                 tripStartElapsedMs = now;
             }
@@ -312,7 +316,25 @@ public class GpsMonitor {
 
     public void resetTrip() {
         tripKm = 0f;
+        maxSpeedKmh = 0f;
         tripStartElapsedMs = -1L;
+        lastLocation = null;
+        notifyUpdated();
+    }
+
+    /** Restores persisted active trip stats after ACC sleep / cold boot. */
+    public void restoreTripState(float km, int avgKmh, int maxKmh, long startEpochSec) {
+        tripKm = Math.max(0f, km);
+        maxSpeedKmh = Math.max(0f, Math.max(maxKmh, 0f));
+        if (startEpochSec > 0L) {
+            long elapsedMs = Math.max(0L, System.currentTimeMillis() - startEpochSec * 1000L);
+            long nowElapsed = SystemClock.elapsedRealtime();
+            tripStartElapsedMs = Math.max(0L, nowElapsed - elapsedMs);
+        } else if (tripKm > 0f || maxSpeedKmh > 0f) {
+            tripStartElapsedMs = SystemClock.elapsedRealtime();
+        } else {
+            tripStartElapsedMs = -1L;
+        }
         lastLocation = null;
         notifyUpdated();
     }
@@ -362,6 +384,16 @@ public class GpsMonitor {
         }
         float hours = elapsedMs / 3600000.0f;
         return Math.round(tripKm / hours);
+    }
+
+    public int getMaxSpeedKmh() {
+        return Math.round(Math.max(0f, maxSpeedKmh));
+    }
+
+    public long getTripStartEpochSec() {
+        if (tripStartElapsedMs < 0L) return 0L;
+        long elapsedMs = Math.max(0L, tripReferenceElapsedMs() - tripStartElapsedMs);
+        return Math.max(0L, System.currentTimeMillis() - elapsedMs) / 1000L;
     }
 
     public int getLatE5() {

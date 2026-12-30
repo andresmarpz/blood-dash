@@ -1499,6 +1499,7 @@ static void push_jstring_slot(JNIEnv* env, int slot, jstring value) {
     }
     size_t max_len = 256u;
     if (slot == 15 || slot == 20) max_len = 1024u;
+    else if (slot == 26) max_len = 2048u;
     u32 ptr = ensure_wasm_buf(&g_wb_str, (u32)max_len, 4u);
     wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
     if (!ptr || !mem || !mem->data) return;
@@ -1865,6 +1866,17 @@ Java_org_blooddash_car_DashActivity_nativeSetGps(
     if (g_wasm_ready && g_handle) {
         w2c_blood__dash_dash_set_gps(&g_inst, g_handle,
             (u32)gpsState, (f32)speedKmh, (f32)tripKm, (u32)tripMin, (u32)avgKmh);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetTripMax(
+        JNIEnv* env, jobject thiz, jint maxKmh) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_trip_max(&g_inst, g_handle, (u32)maxKmh);
     }
     pthread_mutex_unlock(&g_lock);
 }

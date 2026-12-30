@@ -84,6 +84,14 @@ pub const ACTION_APP_CALENDAR: i32 = 7405
 pub const ACTION_APP_CLOCK: i32 = 7406
 pub const ACTION_APP_TERMINAL: i32 = 7407
 pub const ACTION_GPS_RESET_TRIP: i32 = 7501
+pub const ACTION_PARKED_MARK_NOW: i32 = 7530
+pub const ACTION_PARKED_CLEAR: i32 = 7531
+pub const ACTION_TRIP_ARCHIVE_RESET: i32 = 7532
+pub const ACTION_TRIP_CLEAR_ALL: i32 = 7533
+pub const ACTION_TRIP_DELETE_IDX: i32 = 7550
+pub const ACTION_SCV_APPLY_VOLUME: i32 = 7600
+pub const ACTION_SCV_LEVEL_BASE: i32 = 6930
+pub const ACTION_BT_AUTO_RESUME_BASE: i32 = 6940
 pub const ACTION_AUTO_NIGHT_MODE_BASE: i32 = 6900
 pub const ACTION_NIGHT_TINT_MODE_BASE: i32 = 6910
 pub const ACTION_NIGHT_TINT_AUTO_BASE: i32 = 6920
@@ -162,6 +170,16 @@ pub enum DashMsg {
     SetReverseAudio { mode: i32 }
     ToggleCameraReverse
     ToggleMirrorCamera
+    ToggleBtAutoResume
+
+    // Trips & parked modal
+    OpenTrips
+    CloseTrips
+    ArchiveTripReset
+    DeleteTrip { idx: i32 }
+    ClearTrips
+    MarkParkedNow
+    ClearParked
 
     // Connections settings & sub-views
     OpenPhoneDetails { idx: i32 }
@@ -183,6 +201,7 @@ pub enum DashMsg {
     OpenAndroidSettings
 
     // Sound & EQ settings
+    SetScvLevel { level: i32 }
     OpenEqPresets
     CloseEqPresets
     SelectEqPreset { idx: i32 }
@@ -352,6 +371,8 @@ pub struct DashModel {
     pub reverse_audio: i32 = 1
     pub switch_camera_reverse: bool = true
     pub mirror_camera: bool = true
+    pub bt_auto_resume: bool = true
+    pub reverse_active: bool = false
 
     // Connections
     pub auto_reconnect: bool = true
@@ -371,6 +392,8 @@ pub struct DashModel {
     // Sound & EQ
     pub eq_preset_idx: i32 = 0
     pub loudness: bool = true
+    pub scv_level: i32 = 0
+    pub scv: ScvController = ScvController {}
     pub eq_bass: i32 = 6
     pub eq_mid: i32 = -3
     pub eq_treble: i32 = 3
@@ -405,6 +428,13 @@ pub struct DashModel {
     pub trip_km: f32 = 18.4
     pub trip_min: i32 = 32
     pub avg_kmh: i32 = 34
+    pub trip_max_kmh: i32 = 52
+    pub trips_modal_open: bool = false
+    pub trips: Vec<TripRecord> = []
+    pub parked: ParkedLocation = ParkedLocation {}
+    pub next_trip_id: i32 = 4
+    pub host_trips_active: bool = false
+    pub host_parked_active: bool = false
     pub host_gps_active: bool = false
     pub host_bt_active: bool = false
     pub gps_lat_e5: i32 = 0
@@ -434,6 +464,8 @@ pub fn DashModel.new() -> DashModel {
     m.wifi_saved.push("Andrés’ iPhone")
     m.wifi_saved.push("Home-5G")
     m.wifi_saved.push("Lifan-Garage")
+    m.trips = demo_trips()
+    m.parked = demo_parked()
     m
 }
 
@@ -727,6 +759,153 @@ pub fn refresh_display_automation(mut s: DashModel) -> bool {
         true
     } else {
         false
+    }
+}
+
+// ---------- SCV & Offline Trips/Parked helpers ----------
+
+pub fn model_parked_summary(s: DashModel) -> str {
+    format_parked_summary(
+        s.parked.has_location,
+        s.parked.lat_e5,
+        s.parked.lon_e5,
+        s.parked.time_label.clone(),
+        s.gps_lat_e5,
+        s.gps_lon_e5,
+        s.unit_imperial,
+    )
+}
+
+pub fn model_scv_active(s: DashModel) -> bool {
+    s.scv.active
+        && s.scv.applied_boost_pct > 0
+        && s.scv_level > 0
+        && !s.muted
+        && !s.reverse_active
+        && !s.screen_off
+        && s.call_state == CallState.None
+        && (s.gps_state == graphite.GpsState.Driving || s.gps_state == graphite.GpsState.Parked)
+}
+
+pub fn model_scv_badge(s: DashModel) -> str {
+    if !model_scv_active(s) {
+        return ""
+    }
+    scv_format_badge(s.scv.applied_boost_pct, s.scv.filtered_speed_kmh, s.unit_imperial)
+}
+
+pub fn model_scv_step(mut s: DashModel, dt_s: f32) -> bool {
+    let gps_active = s.gps_state == graphite.GpsState.Driving || s.gps_state == graphite.GpsState.Parked
+    let prev_boost = s.scv.applied_boost_pct
+    let prev_active = s.scv.active
+    let call_active = s.call_state != CallState.None
+    let res = s.scv.step(
+        s.scv_level,
+        s.speed_kmh,
+        gps_active,
+        s.vol_media,
+        dt_s,
+        s.muted,
+        s.reverse_active,
+        call_active,
+        s.screen_off,
+    )
+    if res.changed {
+        s.pending_actions.push(ACTION_SCV_APPLY_VOLUME + res.output_pct)
+    }
+    res.changed || prev_boost != res.boost_pct || prev_active != res.active
+}
+
+pub fn clone_trip_at(s: DashModel, i: u64) -> TripRecord {
+    TripRecord {
+        id: s.trips[i].id
+        date_label: s.trips[i].date_label.clone()
+        distance_km: s.trips[i].distance_km
+        minutes: s.trips[i].minutes
+        avg_kmh: s.trips[i].avg_kmh
+        max_kmh: s.trips[i].max_kmh
+    }
+}
+
+pub fn clone_trips_for_model(s: DashModel) -> Vec<TripRecord> {
+    let out: Vec<TripRecord> = Vec.with_capacity<TripRecord>(TRIP_HISTORY_LIMIT)
+    let i = 0u64
+    while i < s.trips.len() && out.len() < TRIP_HISTORY_LIMIT {
+        out.push(clone_trip_at(s, i))
+        i += 1u64
+    }
+    move out
+}
+
+pub fn model_archive_current_trip(mut s: DashModel) {
+    let label = "${format_date(s.weekday, s.date_month, s.date_day)} · ${format_clock(s.clock_hour, s.clock_minute, s.clock_24h)}"
+    let rec = TripRecord {
+        id: s.next_trip_id
+        date_label: label
+        distance_km: if s.trip_km < 0.0 { 0.0 } else { s.trip_km }
+        minutes: if s.trip_min < 0 { 0 } else { s.trip_min }
+        avg_kmh: if s.avg_kmh < 0 { 0 } else { s.avg_kmh }
+        max_kmh: if s.trip_max_kmh < 0 { 0 } else { s.trip_max_kmh }
+    }
+    let next: Vec<TripRecord> = Vec.with_capacity<TripRecord>(TRIP_HISTORY_LIMIT)
+    next.push(rec)
+    let i = 0u64
+    while i < s.trips.len() && next.len() < TRIP_HISTORY_LIMIT {
+        next.push(clone_trip_at(s, i))
+        i += 1u64
+    }
+    s.trips = move next
+    s.next_trip_id = s.next_trip_id + 1
+    s.trip_km = 0.0
+    s.trip_min = 0
+    s.avg_kmh = 0
+    s.trip_max_kmh = 0
+}
+
+pub fn model_delete_trip(mut s: DashModel, idx: i32) {
+    if idx < 0 || idx.to_u64() >= s.trips.len() {
+        return
+    }
+    let drop_i = idx.to_u64()
+    let next: Vec<TripRecord> = Vec.with_capacity<TripRecord>(TRIP_HISTORY_LIMIT)
+    let i = 0u64
+    while i < s.trips.len() {
+        if i != drop_i {
+            next.push(clone_trip_at(s, i))
+        }
+        i += 1u64
+    }
+    s.trips = move next
+}
+
+pub fn model_mark_parked_now(mut s: DashModel) {
+    let time_label = format_clock(s.clock_hour, s.clock_minute, s.clock_24h)
+    if s.gps_lat_e5 != 0 || s.gps_lon_e5 != 0 {
+        s.parked = ParkedLocation {
+            has_location: true
+            lat_e5: s.gps_lat_e5
+            lon_e5: s.gps_lon_e5
+            epoch_sec: s.gps_utc_sec
+            time_label
+        }
+    } else if !s.host_gps_active {
+        let lat = if s.parked.has_location && (s.parked.lat_e5 != 0 || s.parked.lon_e5 != 0) {
+            s.parked.lat_e5
+        } else {
+            -3490100
+        }
+        let lon = if s.parked.has_location && (s.parked.lat_e5 != 0 || s.parked.lon_e5 != 0) {
+            s.parked.lon_e5
+        } else {
+            -5616500
+        }
+        s.parked = ParkedLocation {
+            has_location: true
+            lat_e5: lat
+            lon_e5: lon
+            epoch_sec: s.gps_utc_sec
+            time_label
+        }
     }
 }
 
@@ -1197,12 +1376,16 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     reverse_audio: s.reverse_audio
                     switch_camera_reverse: s.switch_camera_reverse
                     mirror_camera: s.mirror_camera
+                    bt_auto_resume: s.bt_auto_resume
+                    parked_summary: model_parked_summary(s)
                 },
                 DrivingSettingsCallbacks<DashMsg> {
                     on_toggle_auto_carplay: DashMsg.ToggleAutoCarPlay
                     on_toggle_video_driving: DashMsg.ToggleVideoDriving
                     on_toggle_camera_reverse: DashMsg.ToggleCameraReverse
                     on_toggle_mirror_camera: DashMsg.ToggleMirrorCamera
+                    on_toggle_bt_auto_resume: .Some(DashMsg.ToggleBtAutoResume)
+                    on_open_trips: .Some(DashMsg.OpenTrips)
                 },
                 |mode| DashMsg.SetReverseAudio { mode },
             )
@@ -1356,12 +1539,21 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     reverse_audio: s.reverse_audio
                     balance: s.balance
                     fader: s.fader
+                    scv_level: s.scv_level
+                    scv_boost_label: model_scv_badge(s)
+                    scv_boost_active: model_scv_active(s)
                 },
                 SoundSettingsCallbacks<DashMsg> {
                     on_open_presets: DashMsg.OpenEqPresets
                     on_toggle_loudness: DashMsg.ToggleLoudness
                     on_reset_eq: DashMsg.ResetEqFlat
                     on_center_stage: DashMsg.CenterSoundStage
+                    on_scv_level: [
+                        .Some(DashMsg.SetScvLevel { level: 0 }),
+                        .Some(DashMsg.SetScvLevel { level: 1 }),
+                        .Some(DashMsg.SetScvLevel { level: 2 }),
+                        .Some(DashMsg.SetScvLevel { level: 3 }),
+                    ]
                 },
                 |band, db| DashMsg.SetEqBand { band, db },
                 |pct| DashMsg.SetChannelVolume { channel: 0, pct },
@@ -1708,6 +1900,39 @@ priv fn draw_keyboard(s: DashModel, mut v: ui.View<DashMsg>) {
 
 /// Shared global overlay layer invoked from every screen stack (lowest to highest precedence):
 /// floating call banner, quick shade, power modal, confirm modal, toast, volume HUD, keyboard, wake shield.
+priv fn draw_trips_modal(s: DashModel, mut v: ui.View<DashMsg>) {
+    if !s.trips_modal_open {
+        return
+    }
+    let list = clone_trips_for_model(s)
+    trips_modal_overlay(
+        mut v,
+        "trips_modal",
+        true,
+        TripsModalProps {
+            parked_summary: model_parked_summary(s)
+            parked_has_location: s.parked.has_location
+            parked_lat_e5: s.parked.lat_e5
+            parked_lon_e5: s.parked.lon_e5
+            parked_time_label: s.parked.time_label.clone()
+            current_distance_km: s.trip_km
+            current_minutes: s.trip_min
+            current_avg_kmh: s.avg_kmh
+            current_max_kmh: s.trip_max_kmh
+            unit_imperial: s.unit_imperial
+            trips: list
+        },
+        TripsModalCallbacks<DashMsg> {
+            on_close: DashMsg.CloseTrips
+            on_mark_parked: DashMsg.MarkParkedNow
+            on_clear_parked: DashMsg.ClearParked
+            on_archive_reset: DashMsg.ArchiveTripReset
+            on_clear_all: DashMsg.ClearTrips
+        },
+        |idx| DashMsg.DeleteTrip { idx },
+    )
+}
+
 priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
     if s.screen != Screen.Home && s.call_state != CallState.None {
         draw_global_call_banner(s, mut v)
@@ -1746,6 +1971,7 @@ priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
         )
     }
 
+    draw_trips_modal(s, mut v)
     draw_status_toast(s, mut v)
     draw_volume_hud(s, mut v)
     draw_keyboard(s, mut v)
@@ -1894,10 +2120,10 @@ priv fn bt_guard_reset(mut s: DashModel) -> bool {
     false
 }
 
-pub const SETTINGS_COUNT: u64 = 36u64
+pub const SETTINGS_COUNT: u64 = 38u64
 
 /// Applies persisted head-unit settings in ABI slot order with full range clamping.
-pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 36]) {
+pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 38]) {
     m.eq_preset_idx = clamp_i32(vals[0u64], 0, 8)
     m.loudness = vals[1u64] != 0
     m.eq_bass = graphite.clamp_db(vals[2u64])
@@ -1939,6 +2165,8 @@ pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 36]) {
     m.auto_night_mode = clamp_i32(vals[33u64], 0, 2)
     m.night_tint_mode = clamp_i32(vals[34u64], 0, 2)
     m.night_tint_auto = vals[35u64] != 0
+    m.scv_level = clamp_scv_level(vals[36u64])
+    m.bt_auto_resume = vals[37u64] != 0
     if m.auto_time {
         sync_manual_from_live(mut m)
     }
@@ -1967,6 +2195,10 @@ pub fn nav_back(mut s: DashModel) -> bool {
     }
     if s.night_panel_open {
         s.night_panel_open = false
+        return true
+    }
+    if s.trips_modal_open {
+        s.trips_modal_open = false
         return true
     }
     if s.keyboard.open {
@@ -2049,7 +2281,9 @@ pub fn on_home_resume(mut s: DashModel) -> bool {
         || s.call_dtmf_open
         || s.call_dtmf_sent.len() > 0u64
         || s.night_panel_open
+        || s.trips_modal_open
     s.night_panel_open = false
+    s.trips_modal_open = false
     s.call_dtmf_open = false
     s.call_dtmf_sent = ""
     s.screen = Screen.Home
@@ -2111,6 +2345,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let p = clamp_pct(pct)
             s.vol_media = p
             if p > 0 { s.muted = false }
+            s.scv.rebase_to(p)
             s.pending_actions.push(4000 + p)
         }
         DashMsg.OpenSettings => {
@@ -2374,6 +2609,41 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.mirror_camera = !s.mirror_camera
             s.pending_actions.push(6500 + if s.mirror_camera { 1 } else { 0 })
         }
+        DashMsg.ToggleBtAutoResume => {
+            s.bt_auto_resume = !s.bt_auto_resume
+            s.pending_actions.push(ACTION_BT_AUTO_RESUME_BASE + if s.bt_auto_resume { 1 } else { 0 })
+        }
+
+        // Trips & parked
+        DashMsg.OpenTrips => {
+            s.dock_open = false
+            s.quick_shade_open = false
+            s.trips_modal_open = true
+        }
+        DashMsg.CloseTrips => s.trips_modal_open = false
+        DashMsg.ArchiveTripReset => {
+            model_archive_current_trip(mut s)
+            s.pending_actions.push(ACTION_TRIP_ARCHIVE_RESET)
+        }
+        DashMsg.DeleteTrip { idx } => {
+            let c = clamp_i32(idx, 0, 14)
+            if c >= 0 && c.to_u64() < s.trips.len() {
+                model_delete_trip(mut s, c)
+                s.pending_actions.push(ACTION_TRIP_DELETE_IDX + c)
+            }
+        }
+        DashMsg.ClearTrips => {
+            s.trips = []
+            s.pending_actions.push(ACTION_TRIP_CLEAR_ALL)
+        }
+        DashMsg.MarkParkedNow => {
+            model_mark_parked_now(mut s)
+            s.pending_actions.push(ACTION_PARKED_MARK_NOW)
+        }
+        DashMsg.ClearParked => {
+            s.parked = ParkedLocation {}
+            s.pending_actions.push(ACTION_PARKED_CLEAR)
+        }
 
         // Connections
         DashMsg.OpenPhoneDetails { idx } => s.connections_sub = ConnectionsSubView.PhoneDetails { idx }
@@ -2570,6 +2840,20 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.OpenAndroidSettings => s.pending_actions.push(ACTION_ANDROID_SETTINGS)
 
         // Sound & EQ
+        DashMsg.SetScvLevel { level } => {
+            let lvl = clamp_scv_level(level)
+            let was_boosted = s.scv.applied_boost_pct > 0
+                || (s.scv.last_output_pct >= 0 && s.scv.last_output_pct != s.vol_media)
+            s.scv_level = lvl
+            s.pending_actions.push(ACTION_SCV_LEVEL_BASE + lvl)
+            s.scv.applied_boost_pct = 0
+            s.scv.active = false
+            s.scv.anchor_speed_kmh = s.scv.filtered_speed_kmh - SCV_HYSTERESIS_KMH
+            s.scv.last_output_pct = s.vol_media
+            if lvl == 0 && was_boosted {
+                s.pending_actions.push(ACTION_SCV_APPLY_VOLUME + s.vol_media)
+            }
+        }
         DashMsg.OpenEqPresets => s.eq_presets_open = true
         DashMsg.CloseEqPresets => s.eq_presets_open = false
         DashMsg.SelectEqPreset { idx } => {
@@ -2623,7 +2907,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.SetChannelVolume { channel, pct } => {
             let p = clamp_pct(pct)
             let ch = if channel < 0 { 0 } else if channel > 3 { 3 } else { channel }
-            if ch == 0 { s.vol_media = p }
+            if ch == 0 {
+                s.vol_media = p
+                s.scv.rebase_to(p)
+            }
             else if ch == 1 { s.vol_nav = p }
             else if ch == 2 { s.vol_calls = p }
             else { s.vol_wake = p }
@@ -2682,6 +2969,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let p = clamp_pct(pct)
             s.vol_media = p
             if p > 0 { s.muted = false }
+            s.scv.rebase_to(p)
             s.volume_hud_visible = true
             s.volume_hud_remaining_ns = VOLUME_HUD_DURATION_NS
             s.pending_actions.push(4000 + p)

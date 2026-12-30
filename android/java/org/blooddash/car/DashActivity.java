@@ -162,6 +162,22 @@ public class DashActivity extends Activity {
     private int lastTrackDuration = -1;
     private boolean startupLocationRequested = false;
     private boolean reverseCameraActive = false;
+    private boolean btResumePending = false;
+    private String lastTripHistory = null;
+    private String lastParkedEncoded = null;
+
+    private final Runnable btResumeRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!btResumePending) return;
+            btResumePending = false;
+            if (bluetoothBridge != null && hardwareControl != null
+                    && hardwareControl.isBtAutoResumeEnabled()
+                    && bluetoothBridge.isConnected()) {
+                bluetoothBridge.resumeForAccWake();
+            }
+        }
+    };
 
     private final Runnable clearToastRunnable = new Runnable() {
         @Override
@@ -271,6 +287,8 @@ public class DashActivity extends Activity {
             int hour, int minute, int weekday, int year, int month, int day);
 
     private native void nativeSetGps(int gpsState, float speedKmh, float tripKm, int tripMin, int avgKmh);
+
+    private native void nativeSetTripMax(int maxKmh);
 
     private native void nativeSetGpsExtra(
             int latE5, int lonE5, int headingDeg,
@@ -392,6 +410,7 @@ public class DashActivity extends Activity {
                         pushClockInfo();
                         pushState();
                         pushGpsState();
+                        pushTripData();
                         if (hardwareControl != null) {
                             nativeSetHeadlights(hardwareControl.isHeadlightOn());
                         }
@@ -409,6 +428,16 @@ public class DashActivity extends Activity {
                 if (dt > 50_000_000L) dt = 50_000_000L;
 
                 int flags = nativeFrame(dt);
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    drainActions();
+                } else {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!destroyed && surfaceReady) drainActions();
+                        }
+                    });
+                }
                 if ((flags & 2) != 0) {
                     glView.requestRender();
                 } else {
@@ -635,6 +664,10 @@ public class DashActivity extends Activity {
                 if (carPlayWatchdog != null) {
                     carPlayWatchdog.onBluetoothStateChanged(bluetoothBridge.getBtState());
                 }
+                if (btResumePending && bluetoothBridge.isConnected()) {
+                    mainHandler.removeCallbacks(btResumeRunnable);
+                    mainHandler.postDelayed(btResumeRunnable, 3000L);
+                }
             }
         });
 
@@ -679,7 +712,7 @@ public class DashActivity extends Activity {
             @Override
             public void onMuteToggle() {
                 boolean muted = hardwareControl.toggleMute();
-                showVolumeHud(hardwareControl.getMediaVolumePct(), muted);
+                showVolumeHud(hardwareControl.getBaseMediaVolumePct(), muted);
             }
             @Override
             public void onVoiceDial() {
@@ -737,6 +770,23 @@ public class DashActivity extends Activity {
                     glView.requestRender();
                 }
             }
+            @Override
+            public void onTripDataChanged() {
+                pushTripData();
+            }
+            @Override
+            public void onAccOn(boolean resumeBluetooth) {
+                btResumePending = resumeBluetooth;
+                mainHandler.removeCallbacks(btResumeRunnable);
+                if (resumeBluetooth && bluetoothBridge != null && bluetoothBridge.isConnected()) {
+                    mainHandler.postDelayed(btResumeRunnable, 3000L);
+                }
+            }
+            @Override
+            public void onAccOff() {
+                btResumePending = false;
+                mainHandler.removeCallbacks(btResumeRunnable);
+            }
         });
 
         bluetoothBridge.start();
@@ -758,6 +808,8 @@ public class DashActivity extends Activity {
                 }
             }
         });
+        hardwareControl.setAccContext(gpsMonitor, bluetoothBridge);
+        hardwareControl.handleColdBootAcc();
         gpsMonitor.start();
 
         wifiBridge = new WifiBridge(this);
@@ -817,9 +869,25 @@ public class DashActivity extends Activity {
         float speed = st >= GpsMonitor.STATE_ACQUIRING ? 0f : gpsMonitor.getSpeedKmh();
         nativeSetGps(st, speed, gpsMonitor.getTripKm(),
                 gpsMonitor.getTripMinutes(), gpsMonitor.getAvgSpeedKmh());
+        nativeSetTripMax(gpsMonitor.getMaxSpeedKmh());
         nativeSetGpsExtra(gpsMonitor.getLatE5(), gpsMonitor.getLonE5(),
                 gpsMonitor.getHeadingDeg(), gpsMonitor.getAltitudeM(),
                 gpsMonitor.getSatellites(), gpsMonitor.getUtcEpochSec());
+        if (glView != null) glView.requestRender();
+    }
+
+    private void pushTripData() {
+        if (!surfaceReady || hardwareControl == null) return;
+        String history = hardwareControl.getTripHistorySerialized();
+        if (lastTripHistory == null || !history.equals(lastTripHistory)) {
+            lastTripHistory = history;
+            nativeSetString(26, history);
+        }
+        String parked = hardwareControl.getParkedEncoded();
+        if (lastParkedEncoded == null || !parked.equals(lastParkedEncoded)) {
+            lastParkedEncoded = parked;
+            nativeSetString(27, parked);
+        }
         if (glView != null) glView.requestRender();
     }
 
@@ -879,7 +947,7 @@ public class DashActivity extends Activity {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
             if (hardwareControl != null) {
                 boolean muted = hardwareControl.toggleMute();
-                showVolumeHud(hardwareControl.getMediaVolumePct(), muted);
+                showVolumeHud(hardwareControl.getBaseMediaVolumePct(), muted);
             }
             return true;
         }
@@ -1115,6 +1183,8 @@ public class DashActivity extends Activity {
     protected void onDestroy() {
         destroyed = true;
         surfaceReady = false;
+        btResumePending = false;
+        mainHandler.removeCallbacks(btResumeRunnable);
         mainHandler.removeCallbacks(clockTicker);
         mainHandler.removeCallbacks(clearToastRunnable);
         try {
@@ -1267,6 +1337,10 @@ public class DashActivity extends Activity {
                 if (hardwareControl != null) hardwareControl.setNightTintMode(code - 6910);
             } else if (code == 6920 || code == 6921) {
                 if (hardwareControl != null) hardwareControl.setNightTintAuto(code == 6921);
+            } else if (code >= 6930 && code <= 6933) {
+                if (hardwareControl != null) hardwareControl.setScvLevel(code - 6930);
+            } else if (code == 6940 || code == 6941) {
+                if (hardwareControl != null) hardwareControl.setBtAutoResume(code == 6941);
             } else if (code == 7001) {
                 if (bluetoothBridge != null) bluetoothBridge.answerCall();
             } else if (code == 7002) {
@@ -1331,6 +1405,7 @@ public class DashActivity extends Activity {
                 launchFirstAvailable(TERMINAL_PACKAGES, null, "Terminal");
             } else if (code == 7501) {
                 if (gpsMonitor != null) gpsMonitor.resetTrip();
+                if (hardwareControl != null) hardwareControl.clearSavedActiveTrip();
             } else if (code == 7502) {
                 if (gpsMonitor != null && !gpsMonitor.hasLocationPermission()) {
                     requestFineLocationPermission();
@@ -1347,6 +1422,18 @@ public class DashActivity extends Activity {
                     }
                     gpsMonitor.start();
                 }
+            } else if (code == 7530) {
+                if (hardwareControl != null) hardwareControl.markParkedNow(gpsMonitor);
+            } else if (code == 7531) {
+                if (hardwareControl != null) hardwareControl.clearParked();
+            } else if (code == 7532) {
+                if (hardwareControl != null) hardwareControl.archiveCurrentTripAndReset(gpsMonitor);
+            } else if (code == 7533) {
+                if (hardwareControl != null) hardwareControl.clearTripHistory();
+            } else if (code >= 7550 && code <= 7564) {
+                if (hardwareControl != null) hardwareControl.deleteTripAtIndex(code - 7550);
+            } else if (code >= 7600 && code <= 7700) {
+                if (hardwareControl != null) hardwareControl.applyScvVolume(code - 7600);
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to handle action " + code, e);

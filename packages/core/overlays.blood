@@ -1604,3 +1604,219 @@ pub fn call_dtmf_keypad<Msg: std.Clone>(
         r += 1u64
     }
 }
+
+// ---------- 5D. Offline Trips & Parked Modal ----------
+
+pub struct TripsModalProps {
+    pub parked_summary: str = "No parked spot saved"
+    pub parked_has_location: bool = false
+    pub parked_lat_e5: i32 = 0
+    pub parked_lon_e5: i32 = 0
+    pub parked_time_label: str = ""
+    pub current_distance_km: f32 = 0.0
+    pub current_minutes: i32 = 0
+    pub current_avg_kmh: i32 = 0
+    pub current_max_kmh: i32 = 0
+    pub unit_imperial: bool = false
+    pub trips: Vec<TripRecord> = []
+}
+
+pub struct TripsModalCallbacks<Msg> {
+    pub on_close: Msg
+    pub on_mark_parked: Msg
+    pub on_clear_parked: Msg
+    pub on_archive_reset: Msg
+    pub on_clear_all: Msg
+}
+
+/// Offline Trip History & "Where I Parked" modal. Zero network or map tiles.
+pub fn trips_modal_overlay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    props: TripsModalProps,
+    cb: TripsModalCallbacks<Msg>,
+    on_delete: |i32| -> Msg,
+) {
+    if !open {
+        return
+    }
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(c_overlay_backdrop())
+        overlay: true
+        blocks_input: true
+        fade_enter: true
+        fade_exit: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        border_w: 1.0
+        border: .Some(c_overlay_border())
+        radius: graphite.RADIUS_PANEL
+        pad: ui.Insets.all(20.0)
+    })
+    let subcard_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: 14.0
+        pad: ui.Insets.all(14.0)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: font_overlay_dialog_title()
+        text_trim: ui.TextTrim.Cap
+    })
+    let sec_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let stat_lbl_st = v.style(ui.Style {
+        color: .Some(graphite.c_muted())
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let stat_val_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let row_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: 12.0
+        pad: ui.Insets.xy(14.0, 0.0)
+    })
+
+    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    defer v.end(move root)
+
+    overlay_scrim_band(mut v, "scrim_top", cb.on_close.clone())
+
+    let mid = v.open_row("mid", ui.Box { w: .Fill, h: .Hug, align: .Center })
+    overlay_scrim_band(mut v, "scrim_left", cb.on_close.clone())
+
+    let card = v.open_col(
+        "card",
+        ui.Box {
+            w: .Fixed { pt: 880.0 }
+            h: .Fixed { pt: 500.0 }
+            gap: 12.0
+            style: card_st
+        },
+    )
+
+    // Header
+    let hdr = v.open_row("header", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 14.0, align: .Center, justify: .SpaceBetween })
+    v.text("title", "Trips & Parked", title_st)
+    graphite.compact_button(mut v, "close_btn", "Close", graphite.CompactTone.Normal, false, 0.0, false, cb.on_close.clone())
+    v.end(move hdr)
+
+    // Top cards: Where I Parked + Current trip
+    let top = v.open_row("top_cards", ui.Box { w: .Fill, h: .Fixed { pt: 148.0 }, gap: 12.0 })
+
+    // Where I Parked
+    let parked = v.open_col("parked_card", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: subcard_st })
+    v.text("title", "Where I Parked", sec_st)
+    v.text("summary", props.parked_summary.clone(), body_st)
+    let parked_actions = v.open_row("actions", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 8.0, align: .Center })
+    graphite.compact_button(mut v, "mark_here", "Mark here", graphite.CompactTone.Primary, false, 0.0, false, cb.on_mark_parked.clone())
+    graphite.compact_button(mut v, "clear_parked", "Clear", graphite.CompactTone.Normal, false, 0.0, false, cb.on_clear_parked.clone())
+    v.end(move parked_actions)
+    v.end(move parked)
+
+    // Current trip
+    let cur = v.open_col("current_card", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: subcard_st })
+    v.text("title", "Current trip", sec_st)
+    let stats = v.open_row("stats", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 12.0, align: .Center })
+    let stat_defs: [(str, str); 4] = [
+        ("Dist", format_trip_distance(props.current_distance_km, props.unit_imperial)),
+        ("Time", format_trip_duration(props.current_minutes)),
+        ("Avg", format_trip_speed(props.current_avg_kmh, props.unit_imperial)),
+        ("Max", format_trip_speed(props.current_max_kmh, props.unit_imperial)),
+    ]
+    let si = 0u64
+    while si < 4u64 {
+        let sg = v.open_col_ix(
+            si,
+            ui.Box { w: .Hug, h: .Hug, gap: 2.0 },
+        )
+        v.text("lbl", stat_defs[si].0, stat_lbl_st)
+        v.text("val", stat_defs[si].1.clone(), stat_val_st)
+        v.end(move sg)
+        si += 1u64
+    }
+    v.end(move stats)
+    let cur_actions = v.open_row("actions", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 8.0, align: .Center, justify: .End })
+    graphite.compact_button(mut v, "archive_reset", "Archive & reset", graphite.CompactTone.Normal, false, 0.0, false, cb.on_archive_reset.clone())
+    v.end(move cur_actions)
+    v.end(move cur)
+    v.end(move top)
+
+    // Recent trips header
+    let list_hdr = v.open_row("list_header", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+    v.text("title", "Recent Trips", sec_st)
+    graphite.compact_button(mut v, "clear_all", "Clear all", graphite.CompactTone.Normal, false, 0.0, false, cb.on_clear_all.clone())
+    v.end(move list_hdr)
+
+    // Scrollable Recent Trips list
+    let list = v.open_scroll("recent_list", ui.Box { w: .Fill, h: .Fill, gap: 6.0 })
+    let n: u64 = if props.trips.len() > TRIP_HISTORY_LIMIT { TRIP_HISTORY_LIMIT } else { props.trips.len() }
+    if n == 0u64 {
+        let empty = v.open_row("empty", ui.Box { w: .Fill, h: .Fixed { pt: 72.0 }, align: .Center, justify: .Center })
+        v.text("lbl", "No trips saved yet", meta_st)
+        v.end(move empty)
+    } else {
+        let i = 0u64
+        while i < n {
+            let row = v.open_row_ix(
+                i,
+                ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 64.0 }
+                    gap: 10.0
+                    align: .Center
+                    justify: .SpaceBetween
+                    style: row_st
+                },
+            )
+            let info = v.open_col("info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 })
+            v.text("date", if props.trips[i].date_label.len() > 0u64 { props.trips[i].date_label.clone() } else { "Trip ${props.trips[i].id}" }, body_st)
+            let meta = "${format_trip_distance(props.trips[i].distance_km, props.unit_imperial)} · ${format_trip_duration(props.trips[i].minutes)} · Avg ${format_trip_speed(props.trips[i].avg_kmh, props.unit_imperial)} · Max ${format_trip_speed(props.trips[i].max_kmh, props.unit_imperial)}"
+            v.text("meta", meta, meta_st)
+            v.end(move info)
+            graphite.compact_button(
+                mut v,
+                "delete",
+                "×",
+                graphite.CompactTone.Normal,
+                false,
+                0.0,
+                false,
+                on_delete(i.to_i32()),
+            )
+            v.end(move row)
+            i += 1u64
+        }
+    }
+    v.end(move list)
+
+    v.end(move card)
+
+    overlay_scrim_band(mut v, "scrim_right", cb.on_close.clone())
+    v.end(move mid)
+
+    overlay_scrim_band(mut v, "scrim_bottom", cb.on_close.clone())
+}

@@ -1,0 +1,208 @@
+/// GPS speed-compensated volume (SCV / GALA) math: 3s low-pass speed filter,
+/// speed boost curve with hysteresis, driver-override rebasing, and suppression.
+namespace core
+
+pub const SCV_OFF: i32 = 0
+pub const SCV_LOW: i32 = 1
+pub const SCV_MED: i32 = 2
+pub const SCV_HIGH: i32 = 3
+
+pub const SCV_FILTER_TAU_S: f32 = 3.0
+pub const SCV_BOOST_START_KMH: f32 = 35.0
+pub const SCV_BOOST_FULL_KMH: f32 = 120.0
+pub const SCV_HYSTERESIS_KMH: f32 = 5.0
+pub const SCV_STEP_DEADBAND_PCT: i32 = 2
+
+pub fn scv_level_label(level: i32) -> str {
+    match level {
+        0 => "Off"
+        1 => "Low"
+        2 => "Med"
+        _ => "High"
+    }
+}
+
+/// Maximum speed boost in percent for each SCV level (at or above 120 km/h).
+pub fn scv_max_boost_pct(level: i32) -> i32 {
+    match level {
+        1 => 4
+        2 => 8
+        3 => 14
+        _ => 0
+    }
+}
+
+/// Raw continuous boost percentage (before 2% step quantization) for a given
+/// speed and level. Zero at or below 35 km/h, max at or above 120 km/h.
+pub fn scv_raw_boost_pct(level: i32, speed_kmh: f32) -> f32 {
+    let max_boost = scv_max_boost_pct(level).to_f32()
+    if max_boost <= 0.0 {
+        return 0.0
+    }
+    if !std.f32.is_finite(speed_kmh) || speed_kmh <= SCV_BOOST_START_KMH {
+        return 0.0
+    }
+    let span = SCV_BOOST_FULL_KMH - SCV_BOOST_START_KMH
+    let frac = std.f32.clamp((speed_kmh - SCV_BOOST_START_KMH) / span, 0.0, 1.0)
+    max_boost * frac
+}
+
+/// Quantized target boost in 2% steps so volume changes never hunt by 1%.
+pub fn scv_curve_boost_pct(level: i32, speed_kmh: f32) -> i32 {
+    if level <= 0 {
+        return 0
+    }
+    let raw = scv_raw_boost_pct(level, speed_kmh)
+    if raw <= 0.0 {
+        return 0
+    }
+    let steps = std.f32.round(raw / 2.0).to_i32()
+    let pct = steps * 2
+    let max_boost = scv_max_boost_pct(level)
+    if pct > max_boost { max_boost } else { pct }
+}
+
+pub struct ScvResult {
+    pub output_pct: i32 = 0
+    pub boost_pct: i32 = 0
+    pub filtered_speed_kmh: f32 = 0.0
+    pub active: bool = false
+    pub changed: bool = false
+}
+
+/// Pure stateful SCV controller. All decisions live here; Android only applies
+/// the resulting output percentage to the media channel.
+pub struct ScvController {
+    pub filtered_speed_kmh: f32 = 0.0
+    pub base_volume_pct: i32 = 0
+    pub applied_boost_pct: i32 = 0
+    pub anchor_speed_kmh: f32 = 0.0
+    pub last_output_pct: i32 = -1
+    pub active: bool = false
+    pub was_suppressed: bool = false
+}
+
+pub fn ScvController.new() -> ScvController {
+    ScvController {}
+}
+
+/// Rebases the controller after a manual driver volume adjustment so the
+/// chosen volume is respected immediately and SCV does not fight it back.
+pub fn ScvController.rebase_to(mut s: ScvController, new_base_pct: i32) {
+    let base = clamp_scv_pct(new_base_pct)
+    s.base_volume_pct = base
+    s.applied_boost_pct = 0
+    s.active = false
+    s.anchor_speed_kmh = s.filtered_speed_kmh
+    s.last_output_pct = base
+    s.was_suppressed = false
+}
+
+/// Updates the 3-second low-pass filter toward a target speed.
+pub fn ScvController.filter_speed(mut s: ScvController, speed_kmh: f32, dt_s: f32) -> f32 {
+    let target = if std.f32.is_finite(speed_kmh) && speed_kmh > 0.0 { speed_kmh } else { 0.0 }
+    let dt = if std.f32.is_finite(dt_s) && dt_s > 0.0 { dt_s } else { 0.0 }
+    let alpha = std.f32.clamp(dt / SCV_FILTER_TAU_S, 0.0, 1.0)
+    s.filtered_speed_kmh = s.filtered_speed_kmh + alpha * (target - s.filtered_speed_kmh)
+    s.filtered_speed_kmh
+}
+
+/// Computes one SCV tick. Never adjusts while suppressed; returns changed=true
+/// only when the Android adapter should apply output_pct (without Volume HUD).
+pub fn ScvController.step(
+    mut s: ScvController,
+    level: i32,
+    speed_kmh: f32,
+    gps_active: bool,
+    base_pct: i32,
+    dt_s: f32,
+    muted: bool,
+    reverse_active: bool,
+    call_active: bool,
+    screen_off: bool,
+) -> ScvResult {
+    let base = clamp_scv_pct(base_pct)
+    let lvl = clamp_scv_level(level)
+    s.base_volume_pct = base
+    let target_speed = if gps_active { speed_kmh } else { 0.0 }
+    let _ = s.filter_speed(target_speed, dt_s)
+
+    let suppressed = muted || reverse_active || call_active || screen_off || lvl == SCV_OFF || !gps_active
+    if suppressed {
+        s.applied_boost_pct = 0
+        s.active = false
+        s.anchor_speed_kmh = s.filtered_speed_kmh
+        s.was_suppressed = true
+        return ScvResult {
+            output_pct: base
+            boost_pct: 0
+            filtered_speed_kmh: s.filtered_speed_kmh
+            active: false
+            changed: false
+        }
+    }
+    if s.was_suppressed {
+        s.was_suppressed = false
+        s.anchor_speed_kmh = s.filtered_speed_kmh - SCV_HYSTERESIS_KMH
+    }
+
+    // Hysteresis: only re-evaluate boost after the filtered speed moves at
+    // least 5 km/h from the last anchor, and only accept >= 2% boost changes.
+    let delta_speed = std.f32.abs(s.filtered_speed_kmh - s.anchor_speed_kmh)
+    if delta_speed >= SCV_HYSTERESIS_KMH {
+        let desired = scv_curve_boost_pct(lvl, s.filtered_speed_kmh)
+        let diff = if desired > s.applied_boost_pct {
+            desired - s.applied_boost_pct
+        } else {
+            s.applied_boost_pct - desired
+        }
+        if diff >= SCV_STEP_DEADBAND_PCT {
+            s.applied_boost_pct = desired
+            s.anchor_speed_kmh = s.filtered_speed_kmh
+        } else if diff == 0 {
+            s.anchor_speed_kmh = s.filtered_speed_kmh
+        }
+    }
+
+    let boost = s.applied_boost_pct
+    let output = clamp_scv_pct(base + boost)
+    s.active = boost > 0
+    let changed = if s.last_output_pct < 0 {
+        if output == base {
+            s.last_output_pct = output
+            false
+        } else {
+            s.last_output_pct = output
+            true
+        }
+    } else if s.last_output_pct != output {
+        s.last_output_pct = output
+        true
+    } else {
+        false
+    }
+    ScvResult {
+        output_pct: output
+        boost_pct: boost
+        filtered_speed_kmh: s.filtered_speed_kmh
+        active: s.active
+        changed
+    }
+}
+
+pub fn clamp_scv_level(level: i32) -> i32 {
+    if level < 0 { 0 } else if level > 3 { 3 } else { level }
+}
+
+pub fn clamp_scv_pct(pct: i32) -> i32 {
+    if pct < 0 { 0 } else if pct > 100 { 100 } else { pct }
+}
+
+/// Formats the active boost badge, e.g. "+4% at 90 km/h".
+pub fn scv_format_badge(boost_pct: i32, speed_kmh: f32, imperial: bool) -> str {
+    let boost = if boost_pct < 0 { 0 } else { boost_pct }
+    let shown_speed = speed_display(if speed_kmh < 0.0 { 0.0 } else { speed_kmh }, imperial)
+    let speed_i = std.f32.round(shown_speed).to_i32()
+    let unit = speed_unit_label(imperial)
+    "+${boost}% at ${speed_i} ${unit}"
+}

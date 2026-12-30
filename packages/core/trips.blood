@@ -1,0 +1,364 @@
+/// Offline trip history parsing/formatting and pure-Blood haversine /
+/// bearing math for "Where I Parked".
+namespace core
+
+pub const TRIP_HISTORY_LIMIT: u64 = 15u64
+pub const EARTH_RADIUS_M: f32 = 6371000.0
+
+pub struct TripRecord {
+    pub id: i32 = 0
+    pub date_label: str = ""
+    pub distance_km: f32 = 0.0
+    pub minutes: i32 = 0
+    pub avg_kmh: i32 = 0
+    pub max_kmh: i32 = 0
+}
+
+pub struct ParkedLocation {
+    pub has_location: bool = false
+    pub lat_e5: i32 = 0
+    pub lon_e5: i32 = 0
+    pub epoch_sec: i64 = 0
+    pub time_label: str = ""
+}
+
+/// Sample trips and parked spot rendered in desktop preview and unit tests.
+pub fn demo_trips() -> Vec<TripRecord> {
+    let out: Vec<TripRecord> = Vec.with_capacity<TripRecord>(3u64)
+    out.push(TripRecord {
+        id: 3
+        date_label: "Today · 08:12"
+        distance_km: 12.4
+        minutes: 21
+        avg_kmh: 35
+        max_kmh: 52
+    })
+    out.push(TripRecord {
+        id: 2
+        date_label: "Yesterday · 18:40"
+        distance_km: 8.7
+        minutes: 16
+        avg_kmh: 33
+        max_kmh: 61
+    })
+    out.push(TripRecord {
+        id: 1
+        date_label: "Mon, Dec 28 · 09:05"
+        distance_km: 24.1
+        minutes: 34
+        avg_kmh: 43
+        max_kmh: 74
+    })
+    move out
+}
+
+pub fn demo_parked() -> ParkedLocation {
+    ParkedLocation {
+        has_location: true
+        lat_e5: -3490100
+        lon_e5: -5616500
+        epoch_sec: 1_767_109_500i64
+        time_label: "14:15"
+    }
+}
+
+priv fn trips_find_byte(s: str, start: u64, end: u64, needle: u8) -> u64 {
+    let i = start
+    while i < end {
+        if s.byte(i) == needle {
+            return i
+        }
+        i += 1u64
+    }
+    end
+}
+
+priv fn parse_i32_span(s: str, start: u64, end: u64) -> i32 {
+    let i = start
+    let neg = false
+    if i < end && s.byte(i) == 45u8 {
+        neg = true
+        i += 1u64
+    }
+    let v: i64 = 0i64
+    while i < end {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            v = v * 10i64 + (b - 48u8).to_i64()
+        }
+        i += 1u64
+    }
+    let signed = if neg { -v } else { v }
+    signed.to_i32()
+}
+
+priv fn parse_i64_span(s: str, start: u64, end: u64) -> i64 {
+    let i = start
+    let neg = false
+    if i < end && s.byte(i) == 45u8 {
+        neg = true
+        i += 1u64
+    }
+    let v: i64 = 0i64
+    while i < end {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            v = v * 10i64 + (b - 48u8).to_i64()
+        }
+        i += 1u64
+    }
+    if neg { -v } else { v }
+}
+
+priv fn parse_trip_line(s: str, start: u64, end: u64) -> Option<TripRecord> {
+    if end <= start {
+        return .None
+    }
+    let t1 = trips_find_byte(s, start, end, 9u8)
+    if t1 >= end { return .None }
+    let t2 = trips_find_byte(s, t1 + 1u64, end, 9u8)
+    if t2 >= end { return .None }
+    let t3 = trips_find_byte(s, t2 + 1u64, end, 9u8)
+    if t3 >= end { return .None }
+    let t4 = trips_find_byte(s, t3 + 1u64, end, 9u8)
+    if t4 >= end { return .None }
+    let t5 = trips_find_byte(s, t4 + 1u64, end, 9u8)
+    if t5 >= end { return .None }
+    let date = s[t1 + 1u64..t2].clone()
+    if date.len() == 0u64 {
+        return .None
+    }
+    let id = parse_i32_span(s, start, t1)
+    let dist_tenths = parse_i32_span(s, t2 + 1u64, t3)
+    let mins = parse_i32_span(s, t3 + 1u64, t4)
+    let avg = parse_i32_span(s, t4 + 1u64, t5)
+    let maxv = parse_i32_span(s, t5 + 1u64, end)
+    let dist = if dist_tenths < 0 { 0.0 } else { dist_tenths.to_f32() / 10.0 }
+    .Some(TripRecord {
+        id
+        date_label: date
+        distance_km: dist
+        minutes: if mins < 0 { 0 } else { mins }
+        avg_kmh: if avg < 0 { 0 } else { avg }
+        max_kmh: if maxv < 0 { 0 } else { maxv }
+    })
+}
+
+/// Parses newline-delimited trip history: id\tdate\tdist_tenths\tmins\tavg\tmax
+pub fn parse_trip_history(s: str) -> Vec<TripRecord> {
+    let out: Vec<TripRecord> = Vec.with_capacity<TripRecord>(TRIP_HISTORY_LIMIT)
+    let total = s.len()
+    if total == 0u64 {
+        return move out
+    }
+    let start = 0u64
+    let i = 0u64
+    while i < total && out.len() < TRIP_HISTORY_LIMIT {
+        if s.byte(i) == 10u8 {
+            match parse_trip_line(s, start, i) {
+                .Some(rec) => out.push(rec)
+                .None => {}
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < total && out.len() < TRIP_HISTORY_LIMIT {
+        match parse_trip_line(s, start, total) {
+            .Some(rec) => out.push(rec)
+            .None => {}
+        }
+    }
+    move out
+}
+
+pub fn parse_trips(s: str) -> Vec<TripRecord> {
+    parse_trip_history(s)
+}
+
+/// Parses parked payload: lat_e5\tlon_e5\tepoch_sec\ttime_label
+pub fn parse_parked_encoded(s: str) -> ParkedLocation {
+    let total = s.len()
+    if total == 0u64 {
+        return ParkedLocation {}
+    }
+    let t1 = trips_find_byte(s, 0u64, total, 9u8)
+    if t1 >= total { return ParkedLocation {} }
+    let t2 = trips_find_byte(s, t1 + 1u64, total, 9u8)
+    if t2 >= total { return ParkedLocation {} }
+    let t3 = trips_find_byte(s, t2 + 1u64, total, 9u8)
+    if t3 >= total { return ParkedLocation {} }
+    let lat = parse_i32_span(s, 0u64, t1)
+    let lon = parse_i32_span(s, t1 + 1u64, t2)
+    let epoch = parse_i64_span(s, t2 + 1u64, t3)
+    let label = s[t3 + 1u64..total].clone()
+    if lat == 0 && lon == 0 {
+        return ParkedLocation {}
+    }
+    ParkedLocation {
+        has_location: true
+        lat_e5: lat
+        lon_e5: lon
+        epoch_sec: if epoch < 0i64 { 0i64 } else { epoch }
+        time_label: label
+    }
+}
+
+/// Great-circle distance in meters using the haversine formula.
+pub fn haversine_distance_m(lat1: f32, lon1: f32, lat2: f32, lon2: f32) -> f32 {
+    let rad = std.f32.PI / 180.0
+    let p1 = lat1 * rad
+    let p2 = lat2 * rad
+    let dp = (lat2 - lat1) * rad
+    let dl = (lon2 - lon1) * rad
+    let sp = std.f32.sin(dp * 0.5)
+    let sl = std.f32.sin(dl * 0.5)
+    let a = sp * sp + std.f32.cos(p1) * std.f32.cos(p2) * sl * sl
+    let c = 2.0 * std.f32.atan2(std.f32.sqrt(a), std.f32.sqrt(1.0 - a))
+    EARTH_RADIUS_M * c
+}
+
+/// Initial compass bearing in degrees clockwise from true north (0..360).
+pub fn bearing_deg(lat1: f32, lon1: f32, lat2: f32, lon2: f32) -> f32 {
+    let rad = std.f32.PI / 180.0
+    let p1 = lat1 * rad
+    let p2 = lat2 * rad
+    let dl = (lon2 - lon1) * rad
+    let y = std.f32.sin(dl) * std.f32.cos(p2)
+    let x = std.f32.cos(p1) * std.f32.sin(p2)
+        - std.f32.sin(p1) * std.f32.cos(p2) * std.f32.cos(dl)
+    let deg = std.f32.atan2(y, x) * 180.0 / std.f32.PI
+    let wrapped = deg % 360.0
+    if wrapped < 0.0 { wrapped + 360.0 } else { wrapped }
+}
+
+pub fn bearing_cardinal(deg: f32) -> str {
+    let raw = if !std.f32.is_finite(deg) { 0.0 } else { deg % 360.0 }
+    let d = if raw < 0.0 { raw + 360.0 } else { raw }
+    let idx = std.f32.round(d / 45.0).to_i32() % 8
+    match idx {
+        0 => "N"
+        1 => "NE"
+        2 => "E"
+        3 => "SE"
+        4 => "S"
+        5 => "SW"
+        6 => "W"
+        _ => "NW"
+    }
+}
+
+/// Formats a canonical km value as a 1-decimal value in the active unit.
+pub fn format_distance_value(distance_km: f32, imperial: bool) -> str {
+    let v = distance_display(distance_km, imperial)
+    let scaled = std.f32.round(v * 10.0).to_i32()
+    let whole = scaled / 10
+    let frac = scaled % 10
+    "${whole}.${frac}"
+}
+
+pub fn format_trip_distance(distance_km: f32, imperial: bool) -> str {
+    "${format_distance_value(distance_km, imperial)} ${distance_unit_label(imperial)}"
+}
+
+pub fn format_trip_speed(kmh: i32, imperial: bool) -> str {
+    "${avg_speed_display(kmh, imperial)} ${speed_unit_label(imperial)}"
+}
+
+pub fn format_trip_duration(minutes: i32) -> str {
+    let m = if minutes < 0 { 0 } else { minutes }
+    "${m} min"
+}
+
+pub fn format_trip_distance_record(rec: TripRecord, imperial: bool) -> str {
+    format_trip_distance(rec.distance_km, imperial)
+}
+
+pub fn format_trip_avg_record(rec: TripRecord, imperial: bool) -> str {
+    format_trip_speed(rec.avg_kmh, imperial)
+}
+
+pub fn format_trip_max_record(rec: TripRecord, imperial: bool) -> str {
+    format_trip_speed(rec.max_kmh, imperial)
+}
+
+fn pad3(v: i32) -> str {
+    let n = if v < 0 { 0 } else if v > 999 { 999 } else { v }
+    if n < 10 {
+        "00${n}"
+    } else if n < 100 {
+        "0${n}"
+    } else {
+        "${n}"
+    }
+}
+
+fn format_coord_e5(e5: i32) -> str {
+    let neg = e5 < 0
+    let abs_v = if neg { -e5 } else { e5 }
+    let thousandths = (abs_v + 50) / 100
+    let whole = thousandths / 1000
+    let frac = thousandths % 1000
+    let sign = if neg { "-" } else { "" }
+    "${sign}${whole}.${pad3(frac)}"
+}
+
+pub fn format_parked_summary(
+    has_parked: bool,
+    parked_lat_e5: i32,
+    parked_lon_e5: i32,
+    time_label: str,
+    cur_lat_e5: i32,
+    cur_lon_e5: i32,
+    imperial: bool,
+) -> str {
+    if !has_parked {
+        return "No parked spot saved"
+    }
+    let time = if time_label.len() > 0u64 { time_label.clone() } else { "--:--" }
+    let cur_has = cur_lat_e5 != 0 || cur_lon_e5 != 0
+    if cur_has {
+        let plat = parked_lat_e5.to_f32() / 100000.0
+        let plon = parked_lon_e5.to_f32() / 100000.0
+        let clat = cur_lat_e5.to_f32() / 100000.0
+        let clon = cur_lon_e5.to_f32() / 100000.0
+        let d_m = haversine_distance_m(clat, clon, plat, plon)
+        if d_m >= 1.0 {
+            let brg = bearing_deg(clat, clon, plat, plon)
+            let dir = bearing_cardinal(brg)
+            let dist_txt = if imperial {
+                if d_m < 1609.344 {
+                    let feet = std.f32.round(d_m * 3.28084).to_i32()
+                    "${feet} ft"
+                } else {
+                    "${format_distance_value(d_m / 1000.0, true)} mi"
+                }
+            } else if d_m < 1000.0 {
+                let m = std.f32.round(d_m).to_i32()
+                "${m} m"
+            } else {
+                "${format_distance_value(d_m / 1000.0, false)} km"
+            }
+            return "Parked ${dist_txt} ${dir} · ${time}"
+        }
+    }
+    let lat_txt = format_coord_e5(parked_lat_e5)
+    let lon_txt = format_coord_e5(parked_lon_e5)
+    "Saved at ${lat_txt}°, ${lon_txt}° · ${time}"
+}
+
+pub fn parked_summary(
+    has_parked: bool,
+    parked_lat_e5: i32,
+    parked_lon_e5: i32,
+    time_label: str,
+    cur_lat_e5: i32,
+    cur_lon_e5: i32,
+    imperial: bool,
+) -> str {
+    format_parked_summary(has_parked, parked_lat_e5, parked_lon_e5, time_label, cur_lat_e5, cur_lon_e5, imperial)
+}
+
+pub fn cardinal_label(deg: f32) -> str {
+    bearing_cardinal(deg)
+}
