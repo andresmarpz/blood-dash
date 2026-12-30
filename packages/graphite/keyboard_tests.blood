@@ -1,0 +1,317 @@
+/// Tests for the reusable Graphite on-screen keyboard and PIN pad.
+namespace graphite
+
+@derive(Eq)
+priv enum KbTestMsg {
+    Char { ch: str }
+    Backspace
+    Clear
+    Shift
+    Symbols
+    Reveal
+    Cancel
+    Submit
+}
+
+priv struct KbTestState {
+    k: KeyboardState = KeyboardState.new()
+    events: i32 = 0
+    last_char: str = ""
+    cancel_count: i32 = 0
+    submit_count: i32 = 0
+}
+
+priv fn kb_test_on(mut s: KbTestState, move msg: KbTestMsg, move cmds: ui.Cmds<KbTestMsg>) -> ui.Cmds<KbTestMsg> {
+    s.events += 1
+    match move msg {
+        KbTestMsg.Char { ch } => {
+            s.last_char = ch.clone()
+            s.k.push_char(ch)
+        }
+        KbTestMsg.Backspace => s.k.backspace()
+        KbTestMsg.Clear => s.k.clear()
+        KbTestMsg.Shift => s.k.toggle_shift()
+        KbTestMsg.Symbols => s.k.toggle_symbols()
+        KbTestMsg.Reveal => s.k.toggle_reveal()
+        KbTestMsg.Cancel => {
+            s.cancel_count += 1
+            s.k.close()
+        }
+        KbTestMsg.Submit => {
+            if s.k.can_submit() {
+                s.submit_count += 1
+                s.k.close()
+            }
+        }
+    }
+    cmds
+}
+
+priv fn kb_test_draw(s: KbTestState, mut v: ui.View<KbTestMsg>) {
+    keyboard_overlay(
+        mut v,
+        "keyboard",
+        s.k,
+        |ch| KbTestMsg.Char { ch: ch.clone() },
+        KbTestMsg.Backspace,
+        KbTestMsg.Clear,
+        KbTestMsg.Shift,
+        KbTestMsg.Symbols,
+        KbTestMsg.Reveal,
+        KbTestMsg.Cancel,
+        KbTestMsg.Submit,
+    )
+}
+
+priv fn kb_rect(sc: ui.Scene<KbTestMsg>, id: ui.Id) -> ui.Rect {
+    match sc.rect_of(id) {
+        .Some(r) => r,
+        .None => ui.Rect.zero()
+    }
+}
+
+priv fn kb_click(mut sc: ui.Scene<KbTestMsg>, mut s: KbTestState, id: ui.Id) {
+    let r = kb_rect(sc, id)
+    assert r.w > 0.0 && r.h > 0.0
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    sc.input_with(mut s, ui.Input.Down { x: cx, y: cy }, kb_test_draw, kb_test_on)
+    sc.input_with(mut s, ui.Input.Up { x: cx, y: cy }, kb_test_draw, kb_test_on)
+}
+
+test "keyboard text state enforces max_len min_len masking and secret wipe" {
+    let k = KeyboardState.new()
+    assert !k.open
+    assert k.confirm_label == "Done"
+
+    k.open_text(7, "Wi-Fi Password", "Home-5G", "", "Password", true, 8, 8, "Connect")
+    assert k.open
+    assert k.purpose_id == 7
+    assert k.title == "Wi-Fi Password"
+    assert k.subtitle == "Home-5G"
+    assert k.mode == KeyboardMode.Qwerty
+    assert k.layer == KeyboardLayer.Lower
+    assert k.secret && !k.reveal
+    assert k.max_len == 8 && k.min_len == 8
+    assert !k.can_submit()
+    assert k.display_value() == ""
+
+    let password = ["s", "e", "c", "r", "e", "t", "1", "2"]
+    let i = 0u64
+    while i < 8u64 {
+        k.push_char(password[i])
+        i += 1u64
+    }
+    assert k.value == "secret12"
+    assert k.can_submit()
+    assert k.display_value() == "••••••••"
+
+    // Max length blocks further characters.
+    k.push_char("3")
+    assert k.value == "secret12"
+
+    k.toggle_reveal()
+    assert k.reveal
+    assert k.display_value() == "secret12"
+    k.toggle_reveal()
+    assert !k.reveal
+    assert k.display_value() == "••••••••"
+
+    k.backspace()
+    assert k.value == "secret1"
+    assert !k.can_submit()
+    assert k.display_value() == "•••••••"
+
+    k.clear()
+    assert k.value == ""
+    assert !k.can_submit()
+    assert k.display_value() == ""
+
+    k.push_char("x")
+    assert k.value == "x"
+    k.close()
+    assert !k.open
+    assert k.value == ""
+    assert !k.reveal
+    assert k.display_value() == ""
+}
+
+test "keyboard shift and symbols layers transform entry and reset cleanly" {
+    let k = KeyboardState.new()
+    k.open_text(1, "Bluetooth Name", "", "", "Device name", false, 1, 16, "Save")
+    k.push_char("a")
+    assert k.value == "a"
+
+    k.toggle_shift()
+    assert k.layer == KeyboardLayer.Upper
+    k.push_char("b")
+    assert k.value == "aB"
+    k.toggle_shift()
+    assert k.layer == KeyboardLayer.Lower
+    k.push_char("c")
+    assert k.value == "aBc"
+
+    k.toggle_symbols()
+    assert k.layer == KeyboardLayer.Symbols
+    k.push_char("@")
+    k.push_char("-")
+    k.push_char("_")
+    assert k.value == "aBc@-_"
+    k.toggle_shift()
+    assert k.layer == KeyboardLayer.Lower
+    k.toggle_symbols()
+    assert k.layer == KeyboardLayer.Symbols
+    k.toggle_symbols()
+    assert k.layer == KeyboardLayer.Lower
+
+}
+
+test "keyboard PIN pad accepts digits only masks values and gates on min_len" {
+    let p = KeyboardState.new()
+    p.open_pin(9, "Bluetooth PIN", "Lifan 320", "", 4, 8, "Pair")
+    assert p.open
+    assert p.mode == KeyboardMode.NumericPin
+    assert p.secret && !p.reveal
+    assert p.purpose_id == 9
+    assert !p.can_submit()
+    assert p.display_value() == ""
+
+    p.push_char("1")
+    p.push_char("2")
+    p.push_char("a")
+    p.push_char("3")
+    p.push_char("4")
+    assert p.value == "1234"
+    assert p.can_submit()
+    assert p.display_value() == "••••"
+
+    p.toggle_reveal()
+    assert p.reveal
+    assert p.display_value() == "1234"
+    p.toggle_shift()
+    p.toggle_symbols()
+    assert p.layer == KeyboardLayer.Lower
+
+    p.push_char("5")
+    assert p.value == "12345"
+    p.backspace()
+    assert p.value == "1234"
+    p.close()
+    assert !p.open && p.value == "" && !p.reveal
+}
+
+test "keyboard overlay renders qwerty and numeric layouts within 1024x600 and dispatches keys" {
+    let sc = ui.Scene.open<KbTestMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+    let ts = KbTestState {}
+    ts.k.open_text(3, "Wi-Fi Password", "Home-5G", "", "Password", true, 4, 16, "Connect")
+
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    let root = ui.key("keyboard")
+    let panel = root.child("panel")
+    let pr = kb_rect(sc, panel)
+    assert pr.w == KEYBOARD_PANEL_W
+    assert pr.y >= 0.0
+    assert pr.y + pr.h <= 600.0
+
+    // Header, preview, and qwerty rows exist.
+    assert sc.rect_of(panel.child("header").child("hdr_left").child("title")) is .Some
+    assert sc.rect_of(panel.child("header").child("hdr_left").child("subtitle")) is .Some
+    assert sc.rect_of(panel.child("header").child("hdr_buttons").child("cancel")) is .Some
+    assert sc.rect_of(panel.child("header").child("hdr_buttons").child("submit")) is .Some
+    assert sc.rect_of(panel.child("preview")) is .Some
+    assert sc.rect_of(panel.child("preview").child("reveal")) is .Some
+    assert sc.rect_of(panel.child("row1").child("k_q")) is .Some
+    assert sc.rect_of(panel.child("row2").child("k_a")) is .Some
+    assert sc.rect_of(panel.child("row3").child("shift")) is .Some
+    assert sc.rect_of(panel.child("row3").child("backspace")) is .Some
+    assert sc.rect_of(panel.child("row4").child("symbols")) is .Some
+    assert sc.rect_of(panel.child("row4").child("space")) is .Some
+    let qr = kb_rect(sc, panel.child("row1").child("k_q"))
+    assert qr.h == KEYBOARD_KEY_H
+    assert qr.w > 60.0
+
+    // Typing a key updates state and empty submit stays disabled.
+    kb_click(mut sc, mut ts, panel.child("row1").child("k_q"))
+    assert ts.last_char == "q"
+    assert ts.k.value == "q"
+    let events_before = ts.events
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    kb_click(mut sc, mut ts, panel.child("header").child("hdr_buttons").child("submit"))
+    assert ts.events == events_before
+    assert ts.submit_count == 0
+    assert ts.k.open
+
+    // Reveal toggles, clear wipes, shift/symbol layers render.
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    kb_click(mut sc, mut ts, panel.child("preview").child("reveal"))
+    assert ts.k.reveal
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    kb_click(mut sc, mut ts, panel.child("preview").child("clear"))
+    assert ts.k.value == ""
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    kb_click(mut sc, mut ts, panel.child("row3").child("shift"))
+    assert ts.k.layer == KeyboardLayer.Upper
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    kb_click(mut sc, mut ts, panel.child("row4").child("symbols"))
+    assert ts.k.layer == KeyboardLayer.Symbols
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    assert sc.rect_of(panel.child("row1").child("k_1")) is .Some
+    assert sc.rect_of(panel.child("row2").child("k_@")) is .Some
+    assert sc.rect_of(panel.child("row3").child("k_!")) is .Some
+
+    // Numeric PIN layout.
+    ts.k.open_pin(4, "Bluetooth PIN", "Lifan 320", "", 4, 8, "Pair")
+    assert ts.k.open && ts.k.mode == KeyboardMode.NumericPin
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    assert sc.rect_of(panel) is .Some
+    assert sc.rect_of(panel.child("keypad")) is .Some
+    assert sc.rect_of(panel.child("keypad").child("pin_row_0")) is .Some
+    assert sc.rect_of(panel.child("keypad").child("pin_row_0").child("k_1")) is .Some
+    assert sc.rect_of(panel.child("keypad").child("pin_row_1").child("k_5")) is .Some
+    assert sc.rect_of(panel.child("keypad").child("pin_row_2").child("k_9")) is .Some
+    let pin_row3 = panel.child("keypad").child("pin_row_3")
+    assert sc.rect_of(pin_row3.child("clear")) is .Some
+    assert sc.rect_of(pin_row3.child("k_0")) is .Some
+    assert sc.rect_of(pin_row3.child("backspace")) is .Some
+    let pr1 = kb_rect(sc, panel.child("keypad").child("pin_row_0").child("k_1"))
+    assert pr1.h == KEYBOARD_PIN_KEY_H
+    assert pr1.w == KEYBOARD_PIN_KEY_W
+
+    kb_click(mut sc, mut ts, panel.child("keypad").child("pin_row_0").child("k_1"))
+    assert ts.k.value == "1"
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    kb_click(mut sc, mut ts, panel.child("keypad").child("pin_row_1").child("k_5"))
+    assert ts.k.value == "15"
+    assert !ts.k.can_submit()
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    kb_click(mut sc, mut ts, panel.child("keypad").child("pin_row_2").child("k_9"))
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    kb_click(mut sc, mut ts, pin_row3.child("k_0"))
+    assert ts.k.value == "1590"
+    assert ts.k.can_submit()
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    kb_click(mut sc, mut ts, panel.child("header").child("hdr_buttons").child("submit"))
+    assert ts.submit_count == 1
+    assert !ts.k.open
+    assert ts.k.value == ""
+
+    // Closed keyboard renders nothing.
+    sc.invalidate()
+    sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    assert sc.rect_of(root) is .None
+}

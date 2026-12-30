@@ -50,7 +50,7 @@ pub enum Screen {
     Files
 }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum DashMsg {
     // Top bar & global navigation
     OpenCarPlay
@@ -156,7 +156,24 @@ pub enum DashMsg {
     FilesConfirmCopy
     FilesConfirmDelete
     FilesCancelModal
+
+    // On-screen keyboard
+    KeyChar { ch: str }
+    KeyBackspace
+    KeyClear
+    KeyShift
+    KeySymbols
+    KeyReveal
+    KeyCancel
+    KeySubmit
 }
+
+pub struct HostCommand {
+    pub cmd_id: i32
+    pub payload: str
+}
+
+pub const MAX_PENDING_COMMANDS: u64 = 32u64
 
 pub struct DashModel {
     pub screen: Screen = Screen.Home
@@ -165,6 +182,7 @@ pub struct DashModel {
     pub sound_tab: graphite.SoundTab = graphite.SoundTab.Eq
     pub app_category: AppCategory = AppCategory.All
     pub files: FilesModel = FilesModel.demo()
+    pub keyboard: graphite.KeyboardState = graphite.KeyboardState.new()
 
     pub dock_open: bool = false
     pub quick_shade_open: bool = false
@@ -272,10 +290,21 @@ pub struct DashModel {
     pub toast_ttl: f32 = 0.0
 
     pub pending_actions: Vec<i32> = []
+    pub pending_commands: Vec<HostCommand> = []
 }
 
 pub fn DashModel.new() -> DashModel {
     DashModel {}
+}
+
+pub fn DashModel.push_command(mut m: DashModel, cmd_id: i32, payload: str) {
+    if cmd_id == 0 || m.pending_commands.len() >= MAX_PENDING_COMMANDS {
+        return
+    }
+    m.pending_commands.push(HostCommand {
+        cmd_id
+        payload: payload.clone()
+    })
 }
 
 priv fn fmt_two(v: i32) -> str {
@@ -897,8 +926,24 @@ priv fn draw_global_call_banner(s: DashModel, mut v: ui.View<DashMsg>) {
     }
 }
 
+priv fn draw_keyboard(s: DashModel, mut v: ui.View<DashMsg>) {
+    graphite.keyboard_overlay(
+        mut v,
+        "keyboard",
+        s.keyboard,
+        |ch| DashMsg.KeyChar { ch: ch.clone() },
+        DashMsg.KeyBackspace,
+        DashMsg.KeyClear,
+        DashMsg.KeyShift,
+        DashMsg.KeySymbols,
+        DashMsg.KeyReveal,
+        DashMsg.KeyCancel,
+        DashMsg.KeySubmit,
+    )
+}
+
 /// Shared global overlay layer invoked from every screen stack (lowest to highest precedence):
-/// floating call banner, quick shade, power modal, confirm modal, toast, volume HUD, wake shield.
+/// floating call banner, quick shade, power modal, confirm modal, toast, volume HUD, keyboard, wake shield.
 priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
     if s.screen != Screen.Home && s.call_state != CallState.None {
         draw_global_call_banner(s, mut v)
@@ -938,6 +983,7 @@ priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
 
     draw_status_toast(s, mut v)
     draw_volume_hud(s, mut v)
+    draw_keyboard(s, mut v)
 
     wake_shield_overlay(
         mut v,
@@ -1066,6 +1112,10 @@ pub fn nav_back(mut s: DashModel) -> bool {
     if s.screen_off {
         return wake_screen(mut s)
     }
+    if s.keyboard.open {
+        s.keyboard.close()
+        return true
+    }
     if s.confirm_kind != ConfirmKind.None {
         s.confirm_kind = ConfirmKind.None
         return true
@@ -1125,6 +1175,8 @@ pub fn on_home_resume(mut s: DashModel) -> bool {
         || s.confirm_kind != ConfirmKind.None
         || !(s.files.modal is .None)
         || s.files.select_mode
+        || s.keyboard.open
+        || s.keyboard.value.len() > 0u64
     s.screen = Screen.Home
     s.connections_sub = ConnectionsSubView.Overview
     s.dock_open = false
@@ -1133,6 +1185,7 @@ pub fn on_home_resume(mut s: DashModel) -> bool {
     s.eq_presets_open = false
     s.confirm_kind = ConfirmKind.None
     s.confirm_subject_idx = 0
+    s.keyboard.close()
     if !(s.files.modal is .None) {
         s.files.close_modal()
     }
@@ -1613,5 +1666,19 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
         }
         DashMsg.FilesCancelModal => s.files.close_modal()
+
+        // On-screen keyboard
+        DashMsg.KeyChar { ch } => s.keyboard.push_char(ch)
+        DashMsg.KeyBackspace => s.keyboard.backspace()
+        DashMsg.KeyClear => s.keyboard.clear()
+        DashMsg.KeyShift => s.keyboard.toggle_shift()
+        DashMsg.KeySymbols => s.keyboard.toggle_symbols()
+        DashMsg.KeyReveal => s.keyboard.toggle_reveal()
+        DashMsg.KeyCancel => s.keyboard.close()
+        DashMsg.KeySubmit => {
+            if s.keyboard.can_submit() {
+                s.keyboard.close()
+            }
+        }
     }
 }

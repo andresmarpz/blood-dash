@@ -1,0 +1,632 @@
+/// Reusable Graphite on-screen keyboard and PIN pad for the 1024×600 touchscreen.
+/// All keyboard state, layout, masking, validation, and keycap rendering live here so
+namespace graphite
+
+@derive(Copy, Eq, Hash, Show)
+pub enum KeyboardMode {
+    Qwerty
+    NumericPin
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum KeyboardLayer {
+    Lower
+    Upper
+    Symbols
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum KeyboardKeyKind {
+    Char
+    Func
+    Active
+    Primary
+    Disabled
+}
+
+pub const KEYBOARD_PANEL_W: f32 = 984.0;
+pub const KEYBOARD_KEY_H: f32 = 56.0;
+pub const KEYBOARD_PIN_KEY_H: f32 = 68.0;
+pub const KEYBOARD_PIN_KEY_W: f32 = 136.0;
+pub const KEYBOARD_GAP: f32 = 8.0;
+pub const KEYBOARD_HEADER_H: f32 = 48.0;
+pub const KEYBOARD_PREVIEW_H: f32 = 54.0;
+
+pub struct KeyboardState {
+    pub open: bool = false
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub value: str = ""
+    pub placeholder: str = ""
+    pub mode: KeyboardMode = KeyboardMode.Qwerty
+    pub layer: KeyboardLayer = KeyboardLayer.Lower
+    pub secret: bool = false
+    pub reveal: bool = false
+    pub max_len: i32 = 64
+    pub min_len: i32 = 0
+    pub confirm_label: str = "Done"
+    pub purpose_id: i32 = 0
+}
+
+pub fn KeyboardState.new() -> KeyboardState {
+    KeyboardState {}
+}
+
+priv fn keyboard_take_prefix(s: str, max_bytes: i32) -> str {
+    if max_bytes <= 0 {
+        return ""
+    }
+    let limit = max_bytes.to_u64()
+    if s.len() <= limit {
+        return s.clone()
+    }
+    let cut = s.floor_char_boundary(limit)
+    s[0u64..cut].clone()
+}
+
+pub fn KeyboardState.open_text(
+    mut s: KeyboardState,
+    purpose_id: i32,
+    title: str,
+    subtitle: str,
+    initial: str,
+    placeholder: str,
+    secret: bool,
+    min_len: i32,
+    max_len: i32,
+    confirm_label: str,
+) {
+    let mx = if max_len > 0 { max_len } else { 64 }
+    let mn = if min_len < 0 { 0 } else if min_len > mx { mx } else { min_len }
+    s.open = true
+    s.title = title.clone()
+    s.subtitle = subtitle.clone()
+    s.value = keyboard_take_prefix(initial, mx)
+    s.placeholder = placeholder.clone()
+    s.mode = KeyboardMode.Qwerty
+    s.layer = KeyboardLayer.Lower
+    s.secret = secret
+    s.reveal = false
+    s.max_len = mx
+    s.min_len = mn
+    s.confirm_label = confirm_label.clone()
+    s.purpose_id = purpose_id
+}
+
+pub fn KeyboardState.open_pin(
+    mut s: KeyboardState,
+    purpose_id: i32,
+    title: str,
+    subtitle: str,
+    initial: str,
+    min_len: i32,
+    max_len: i32,
+    confirm_label: str,
+) {
+    let mx = if max_len > 0 { max_len } else { 8 }
+    let mn = if min_len < 0 { 0 } else if min_len > mx { mx } else { min_len }
+    s.open = true
+    s.title = title.clone()
+    s.subtitle = subtitle.clone()
+    s.value = keyboard_take_prefix(initial, mx)
+    s.placeholder = "Enter PIN"
+    s.mode = KeyboardMode.NumericPin
+    s.layer = KeyboardLayer.Lower
+    s.secret = true
+    s.reveal = false
+    s.max_len = mx
+    s.min_len = mn
+    s.confirm_label = confirm_label.clone()
+    s.purpose_id = purpose_id
+}
+
+/// Closes the keyboard and wipes any typed secret from state.
+pub fn KeyboardState.close(mut s: KeyboardState) {
+    std.text.zeroize(mut s.value)
+    s.value = ""
+    s.reveal = false
+    s.open = false
+    s.layer = KeyboardLayer.Lower
+}
+
+pub fn KeyboardState.push_char(mut s: KeyboardState, ch: str) {
+    if ch.len() == 0u64 || s.max_len <= 0 {
+        return
+    }
+    if s.value.len() + ch.len() > s.max_len.to_u64() {
+        return
+    }
+    if s.mode is KeyboardMode.NumericPin {
+        if ch.len() != 1u64 {
+            return
+        }
+        let b = ch.byte(0u64)
+        if b < 48u8 || b > 57u8 {
+            return
+        }
+    }
+    if s.mode is KeyboardMode.Qwerty && s.layer is KeyboardLayer.Upper && ch.len() == 1u64 {
+        let b = ch.byte(0u64)
+        if b >= 97u8 && b <= 122u8 {
+            s.value.push(std.text.from_scalar((b - 32u8).to_u32()))
+            return
+        }
+    }
+    s.value.push(ch)
+}
+
+pub fn KeyboardState.backspace(mut s: KeyboardState) {
+    let n = s.value.len()
+    if n == 0u64 {
+        return
+    }
+    let cut = s.value.floor_char_boundary(n - 1u64)
+    let next = s.value[0u64..cut].clone()
+    s.value = next
+}
+
+pub fn KeyboardState.clear(mut s: KeyboardState) {
+    std.text.zeroize(mut s.value)
+    s.value = ""
+}
+
+pub fn KeyboardState.toggle_shift(mut s: KeyboardState) {
+    if s.mode is KeyboardMode.NumericPin {
+        return
+    }
+    match s.layer {
+        KeyboardLayer.Lower => s.layer = KeyboardLayer.Upper
+        KeyboardLayer.Upper => s.layer = KeyboardLayer.Lower
+        KeyboardLayer.Symbols => s.layer = KeyboardLayer.Lower
+    }
+}
+
+pub fn KeyboardState.toggle_symbols(mut s: KeyboardState) {
+    if s.mode is KeyboardMode.NumericPin {
+        return
+    }
+    match s.layer {
+        KeyboardLayer.Symbols => s.layer = KeyboardLayer.Lower
+        _ => s.layer = KeyboardLayer.Symbols
+    }
+}
+
+pub fn KeyboardState.toggle_reveal(mut s: KeyboardState) {
+    if s.secret {
+        s.reveal = !s.reveal
+    }
+}
+
+pub fn KeyboardState.can_submit(s: KeyboardState) -> bool {
+    s.value.len().to_i32() >= s.min_len
+}
+
+pub fn KeyboardState.display_value(s: KeyboardState) -> str {
+    if s.secret && !s.reveal {
+        let count = 0u64
+        for _c: u32 in s.value.chars() {
+            count += 1u64
+        }
+        return std.text.repeat("•", count)
+    }
+    s.value.clone()
+}
+
+// ---------- Renderer Helpers ----------
+
+priv fn keyboard_scrim() -> ui.Color { ui.Color.srgb(0x00u8, 0x00u8, 0x00u8, 0.72) }
+priv fn keyboard_border() -> ui.Color { ui.Color.srgb(0x34u8, 0x34u8, 0x34u8, 1.0) }
+priv fn keyboard_key_func_bg() -> ui.Color { ui.Color.srgb(0x28u8, 0x28u8, 0x28u8, 1.0) }
+priv fn keyboard_key_func_pressed() -> ui.Color { ui.Color.srgb(0x34u8, 0x34u8, 0x34u8, 1.0) }
+
+priv fn keyboard_key_style<Msg>(mut v: ui.View<Msg>, kind: KeyboardKeyKind) -> ui.StyleId {
+    let bg: Option<ui.Color> = match kind {
+        .Char => .Some(c_raised())
+        .Func => .Some(keyboard_key_func_bg())
+        .Active => .Some(c_active_tint())
+        .Primary => .Some(c_active())
+        .Disabled => .Some(c_raised())
+    }
+    let pressed: Option<ui.Color> = match kind {
+        .Char => .Some(c_raised_pressed())
+        .Func => .Some(keyboard_key_func_pressed())
+        .Active => .Some(c_active_tint_pressed())
+        .Primary => .Some(c_active_tint_pressed())
+        .Disabled => .None
+    }
+    let border = match kind {
+        .Active => c_active()
+        .Primary => c_active_soft()
+        _ => c_line_subtle()
+    }
+    let opacity: f32 = if kind is .Disabled { 0.38 } else { 1.0 }
+    v.style(ui.Style {
+        bg
+        pressed_bg: pressed
+        border_w: 1.0
+        border: .Some(border)
+        radius: 12.0
+        opacity
+    })
+}
+
+priv fn keyboard_key_text_style<Msg>(mut v: ui.View<Msg>, kind: KeyboardKeyKind) -> ui.StyleId {
+    let color = match kind {
+        .Char | .Active | .Primary => c_ink()
+        .Func => c_quiet()
+        .Disabled => c_muted()
+    }
+    let font = match kind {
+        .Char => ui.Font.sized(22.0, ui.FACE_SEMIBOLD)
+        .Func => ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+        .Active => ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+        .Primary => ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+        .Disabled => ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+    }
+    v.style(ui.Style {
+        color: .Some(color)
+        font
+        text_trim: ui.TextTrim.Cap
+    })
+}
+
+priv fn keyboard_key<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    width: ui.Sizing,
+    height: f32,
+    kind: KeyboardKeyKind,
+    msg: Option<Msg>,
+) {
+    let key_st = keyboard_key_style(mut v, kind)
+    let txt_st = keyboard_key_text_style(mut v, kind)
+    let g = v.open_row(
+        key,
+        ui.Box {
+            w: width
+            h: .Fixed { pt: height }
+            align: .Center
+            justify: .Center
+            style: key_st
+        },
+    )
+    match msg.clone() {
+        .Some(m) => v.on_click(m)
+        .None => {}
+    }
+    v.text("lbl", label, txt_st)
+    v.end(move g)
+}
+
+priv fn draw_qwerty_rows<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    state: KeyboardState,
+    on_key: |str| -> Msg,
+    on_backspace: Msg,
+    on_shift: Msg,
+    on_symbols: Msg,
+) {
+    let row_w = ui.Box {
+        w: .Fill
+        h: .Fixed { pt: KEYBOARD_KEY_H }
+        gap: KEYBOARD_GAP
+        align: .Center
+    }
+
+    // Row 1: q..p / Q..P / 1..0
+    let row1: [str; 10] = match state.layer {
+        KeyboardLayer.Lower => ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
+        KeyboardLayer.Upper => ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"]
+        KeyboardLayer.Symbols => ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+    }
+    let g1 = v.open_row("row1", row_w)
+    let i = 0u64
+    while i < 10u64 {
+        let ch = row1[i]
+        keyboard_key(mut v, "k_${ch}", ch, .Fill, KEYBOARD_KEY_H, .Char, .Some(on_key(ch)))
+        i += 1u64
+    }
+    v.end(move g1)
+
+    // Row 2: a..l / A..L / symbols
+    let g2 = v.open_row("row2", row_w)
+    if state.layer is KeyboardLayer.Symbols {
+        let symbols2: [str; 9] = ["@", "#", "$", "%", "&", "-", "_", "+", "="]
+        let i2 = 0u64
+        while i2 < 9u64 {
+            let ch = symbols2[i2]
+            keyboard_key(mut v, "k_${ch}", ch, .Fill, KEYBOARD_KEY_H, .Char, .Some(on_key(ch)))
+            i2 += 1u64
+        }
+    } else {
+        let row2: [str; 9] = if state.layer is KeyboardLayer.Upper {
+            ["A", "S", "D", "F", "G", "H", "J", "K", "L"]
+        } else {
+            ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
+        }
+        let i2 = 0u64
+        while i2 < 9u64 {
+            let ch = row2[i2]
+            keyboard_key(mut v, "k_${ch}", ch, .Fill, KEYBOARD_KEY_H, .Char, .Some(on_key(ch)))
+            i2 += 1u64
+        }
+    }
+    v.end(move g2)
+
+    // Row 3: Shift/ABC + letters/symbols + Del
+    let g3 = v.open_row("row3", row_w)
+    if state.layer is KeyboardLayer.Symbols {
+        keyboard_key(mut v, "shift", "ABC", .Fixed { pt: 112.0 }, KEYBOARD_KEY_H, .Func, .Some(on_shift.clone()))
+        let symbols3: [str; 9] = ["!", "?", "/", ":", ";", ".", ",", "'", "\""]
+        let i3 = 0u64
+        while i3 < 9u64 {
+            let ch = symbols3[i3]
+            keyboard_key(mut v, "k_${ch}", ch, .Fill, KEYBOARD_KEY_H, .Char, .Some(on_key(ch)))
+            i3 += 1u64
+        }
+    } else {
+        let shift_kind = if state.layer is KeyboardLayer.Upper { KeyboardKeyKind.Active } else { KeyboardKeyKind.Func }
+        keyboard_key(mut v, "shift", "Shift", .Fixed { pt: 112.0 }, KEYBOARD_KEY_H, shift_kind, .Some(on_shift.clone()))
+        let row3: [str; 7] = if state.layer is KeyboardLayer.Upper {
+            ["Z", "X", "C", "V", "B", "N", "M"]
+        } else {
+            ["z", "x", "c", "v", "b", "n", "m"]
+        }
+        let i3 = 0u64
+        while i3 < 7u64 {
+            let ch = row3[i3]
+            keyboard_key(mut v, "k_${ch}", ch, .Fill, KEYBOARD_KEY_H, .Char, .Some(on_key(ch)))
+            i3 += 1u64
+        }
+    }
+    keyboard_key(mut v, "backspace", "Del", .Fixed { pt: 112.0 }, KEYBOARD_KEY_H, .Func, .Some(on_backspace.clone()))
+    v.end(move g3)
+
+    // Row 4: 123/ABC + Space + . - _
+    let g4 = v.open_row("row4", row_w)
+    let sym_label = if state.layer is KeyboardLayer.Symbols { "ABC" } else { "123" }
+    keyboard_key(mut v, "symbols", sym_label, .Fixed { pt: 112.0 }, KEYBOARD_KEY_H, .Func, .Some(on_symbols.clone()))
+    keyboard_key(mut v, "space", "Space", .Fill, KEYBOARD_KEY_H, .Func, .Some(on_key(" ")))
+    keyboard_key(mut v, "k_.", ".", .Fixed { pt: 72.0 }, KEYBOARD_KEY_H, .Char, .Some(on_key(".")))
+    keyboard_key(mut v, "k_-", "-", .Fixed { pt: 72.0 }, KEYBOARD_KEY_H, .Char, .Some(on_key("-")))
+    keyboard_key(mut v, "k___", "_", .Fixed { pt: 72.0 }, KEYBOARD_KEY_H, .Char, .Some(on_key("_")))
+    v.end(move g4)
+}
+
+priv fn draw_pin_rows<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    on_key: |str| -> Msg,
+    on_backspace: Msg,
+    on_clear: Msg,
+) {
+    let pad_g = v.open_col("keypad", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center })
+    let rows: [[str; 3]; 3] = [
+        ["1", "2", "3"],
+        ["4", "5", "6"],
+        ["7", "8", "9"],
+    ]
+    let r = 0u64
+    while r < 3u64 {
+        let row = rows[r]
+        let row_g = v.open_row(
+            "pin_row_${r}",
+            ui.Box { w: .Hug, h: .Fixed { pt: KEYBOARD_PIN_KEY_H }, gap: 12.0, align: .Center },
+        )
+        let c = 0u64
+        while c < 3u64 {
+            let digit = row[c]
+            keyboard_key(
+                mut v,
+                "k_${digit}",
+                digit,
+                .Fixed { pt: KEYBOARD_PIN_KEY_W },
+                KEYBOARD_PIN_KEY_H,
+                .Char,
+                .Some(on_key(digit)),
+            )
+            c += 1u64
+        }
+        v.end(move row_g)
+        r += 1u64
+    }
+    let last_g = v.open_row(
+        "pin_row_3",
+        ui.Box { w: .Hug, h: .Fixed { pt: KEYBOARD_PIN_KEY_H }, gap: 12.0, align: .Center },
+    )
+    keyboard_key(mut v, "clear", "Clear", .Fixed { pt: KEYBOARD_PIN_KEY_W }, KEYBOARD_PIN_KEY_H, .Func, .Some(on_clear.clone()))
+    keyboard_key(mut v, "k_0", "0", .Fixed { pt: KEYBOARD_PIN_KEY_W }, KEYBOARD_PIN_KEY_H, .Char, .Some(on_key("0")))
+    keyboard_key(mut v, "backspace", "Del", .Fixed { pt: KEYBOARD_PIN_KEY_W }, KEYBOARD_PIN_KEY_H, .Func, .Some(on_backspace.clone()))
+    v.end(move last_g)
+    v.end(move pad_g)
+}
+
+/// Full-screen Graphite keyboard overlay. Blocks input underneath and anchors a panel
+/// above the bottom edge of the 1024×600 screen. Renders nothing when closed.
+pub fn keyboard_overlay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: KeyboardState,
+    on_key: |str| -> Msg,
+    on_backspace: Msg,
+    on_clear: Msg,
+    on_shift: Msg,
+    on_symbols: Msg,
+    on_reveal: Msg,
+    on_cancel: Msg,
+    on_submit: Msg,
+) {
+    if !state.open {
+        return
+    }
+
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(keyboard_scrim())
+        overlay: true
+        blocks_input: true
+        fade_enter: true
+        fade_exit: true
+    })
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border_w: 1.0
+        border: .Some(keyboard_border())
+        radius: RADIUS_PANEL
+        pad: ui.Insets.all(16.0)
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.48
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let subtitle_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let preview_st = v.style(ui.Style {
+        bg: .Some(c_base())
+        border_w: 1.0
+        border: .Some(c_line())
+        radius: 14.0
+        pad: ui.Insets.xy(14.0, 0.0)
+    })
+    let value_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: font_mono(18.0)
+        text_trim: ui.TextTrim.Cap
+    })
+    let placeholder_st = v.style(ui.Style {
+        color: .Some(c_muted())
+        font: font_mono(18.0)
+        text_trim: ui.TextTrim.Cap
+    })
+    let cursor_st = v.style(ui.Style {
+        bg: .Some(c_active())
+        radius: 1.0
+    })
+
+    let root = v.open_col(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .End
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 12.0 }
+            style: backdrop_st
+        },
+    )
+    defer v.end(move root)
+
+    let panel = v.open_col(
+        "panel",
+        ui.Box {
+            w: .Fixed { pt: KEYBOARD_PANEL_W }
+            h: .Hug
+            gap: 10.0
+            style: panel_st
+        },
+    )
+    defer v.end(move panel)
+
+    // Header: title/subtitle on the left, Cancel + confirm on the right.
+    let hdr = v.open_row(
+        "header",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: KEYBOARD_HEADER_H }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+        },
+    )
+    let hdr_left = v.open_col("hdr_left", ui.Box { w: .Fill, h: .Hug, gap: 2.0 })
+    v.text("title", state.title, title_st)
+    if state.subtitle.len() > 0u64 {
+        v.text("subtitle", state.subtitle, subtitle_st)
+    }
+    v.end(move hdr_left)
+
+    let hdr_btns = v.open_row("hdr_buttons", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center })
+    keyboard_key(
+        mut v,
+        "cancel",
+        "Cancel",
+        .Fixed { pt: 104.0 },
+        44.0,
+        .Func,
+        .Some(on_cancel.clone()),
+    )
+    let can_submit = state.can_submit()
+    let submit_kind = if can_submit { KeyboardKeyKind.Primary } else { KeyboardKeyKind.Disabled }
+    let submit_msg: Option<Msg> = if can_submit { .Some(on_submit.clone()) } else { .None }
+    keyboard_key(
+        mut v,
+        "submit",
+        state.confirm_label,
+        .Fixed { pt: 132.0 },
+        44.0,
+        submit_kind,
+        submit_msg,
+    )
+    v.end(move hdr_btns)
+    v.end(move hdr)
+
+    // Input preview: masked/plain value or placeholder, cursor, reveal and clear controls.
+    let has_value = state.value.len() > 0u64
+    let preview = v.open_row(
+        "preview",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: KEYBOARD_PREVIEW_H }
+            gap: 10.0
+            align: .Center
+            style: preview_st
+        },
+    )
+    let field = v.open_row("field", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center })
+    if has_value {
+        let shown = state.display_value()
+        v.text("value", shown, value_st)
+    } else {
+        v.text("value", state.placeholder, placeholder_st)
+    }
+    v.rect("cursor", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 24.0 }, style: cursor_st })
+    v.end(move field)
+
+    if state.secret {
+        let reveal_label = if state.reveal { "Hide" } else { "Show" }
+        let reveal_kind = if state.reveal { KeyboardKeyKind.Active } else { KeyboardKeyKind.Func }
+        keyboard_key(
+            mut v,
+            "reveal",
+            reveal_label,
+            .Fixed { pt: 70.0 },
+            36.0,
+            reveal_kind,
+            .Some(on_reveal.clone()),
+        )
+    }
+    if has_value {
+        keyboard_key(
+            mut v,
+            "clear",
+            "×",
+            .Fixed { pt: 36.0 },
+            36.0,
+            .Func,
+            .Some(on_clear.clone()),
+        )
+    }
+    v.end(move preview)
+
+    if state.mode is KeyboardMode.NumericPin {
+        draw_pin_rows(mut v, on_key, on_backspace.clone(), on_clear.clone())
+    } else {
+        draw_qwerty_rows(mut v, state, on_key, on_backspace.clone(), on_shift.clone(), on_symbols.clone())
+    }
+}

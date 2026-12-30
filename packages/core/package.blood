@@ -29,6 +29,10 @@ Package {
             "dash_touch",
             "dash_scroll",
             "dash_pop_action",
+            "dash_pop_command",
+            "dash_command_payload_ptr",
+            "dash_command_payload_len",
+            "dash_clear_command_payload",
             "dash_frame",
             "dash_frame_counts",
             "dash_copy_quads",
@@ -38,6 +42,7 @@ Package {
             "dash_copy_icons",
             "dash_copy_clips",
             "dash_copy_text",
+            "malloc",
         ]
     }
     deps: [

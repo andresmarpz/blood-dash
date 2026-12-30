@@ -1,0 +1,358 @@
+/// Tests for the UTF-8 command queue ABI and global keyboard integration.
+namespace core
+
+priv fn kbt_payload_text(handle: u64) -> str needs { std.Unsafe } {
+    match std.hot.try_with_box_mut<DashRuntime, str>(handle, |rt| {
+        let n = rt.last_cmd_payload_len.to_u64()
+        if n == 0u64 || rt.last_cmd_payload_ptr == 0u64 {
+            return ""
+        }
+        let src = std.ffi.Ptr.from_raw<u8>(rt.last_cmd_payload_ptr)
+        let buf: Vec<u8> = Vec.with_capacity<u8>(n)
+        let i = 0u64
+        while i < n {
+            buf.push(src.add(i).read())
+            i += 1u64
+        }
+        let s = try {
+            std.text.from_utf8_slice(buf.view_of())?
+        } catch {
+            std.Malformed => ""
+        }
+        s
+    }) {
+        .Some(v) => v
+        .None => ""
+    }
+}
+
+priv fn kbt_payload_zero(handle: u64, upto: u64) -> bool needs { std.Unsafe } {
+    match std.hot.try_with_box_mut<DashRuntime, bool>(handle, |rt| {
+        if rt.last_cmd_payload_ptr == 0u64 {
+            return upto == 0u64
+        }
+        let src = std.ffi.Ptr.from_raw<u8>(rt.last_cmd_payload_ptr)
+        let i = 0u64
+        while i < upto {
+            if src.add(i).read() != 0u8 {
+                return false
+            }
+            i += 1u64
+        }
+        true
+    }) {
+        .Some(v) => v
+        .None => false
+    }
+}
+
+priv fn kbt_step(mut sc: ui.Scene<DashMsg>, m: DashModel, mut sh: ui.FakeShell, txt: DashText) {
+    sc.invalidate()
+    let _ = sc.step_with(m, mut sh, txt, draw)
+}
+
+priv fn kbt_dispatch(mut sc: ui.Scene<DashMsg>, mut m: DashModel, ev: ui.Input) {
+    sc.input_with(mut m, ev, draw, |mut s, move msg, move cmds| {
+        on(mut s, move msg, mut cmds)
+        move cmds
+    })
+}
+
+priv fn kbt_rect(sc: ui.Scene<DashMsg>, id: ui.Id) -> ui.Rect {
+    match sc.rect_of(id) {
+        .Some(r) => r
+        .None => ui.Rect.zero()
+    }
+}
+
+test "command queue ABI pops FIFO UTF-8 payloads, keeps action queue intact, and clears secrets" {
+    let h = dash_init(1024, 600)
+    let msg = "pässwörd-🔑"
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.push_command(7110, msg)
+        rt.model.push_command(7111, "second")
+        rt.model.pending_actions.push(1234)
+        1
+    })
+
+    // Legacy integer action queue remains intact alongside commands.
+    assert dash_pop_action(h) == 1234
+
+    assert dash_pop_command(h) == 7110
+    assert dash_command_payload_len(h) == msg.len().to_i32()
+    assert dash_command_payload_ptr(h) != 0
+    let first = provide { std.Unsafe } { kbt_payload_text(h) }
+    assert first == msg
+
+    assert dash_clear_command_payload(h) == 1
+    assert dash_command_payload_len(h) == 0
+    assert dash_command_payload_ptr(h) == 0
+    assert provide { std.Unsafe } { kbt_payload_zero(h, 64u64) }
+    // Clearing an already-clear buffer is safe.
+    assert dash_clear_command_payload(h) == 1
+
+    assert dash_pop_command(h) == 7111
+    assert dash_command_payload_len(h) == 6
+    let second = provide { std.Unsafe } { kbt_payload_text(h) }
+    assert second == "second"
+    assert dash_clear_command_payload(h) == 1
+    assert provide { std.Unsafe } { kbt_payload_zero(h, 64u64) }
+
+    assert dash_pop_command(h) == 0
+    assert dash_command_payload_len(h) == 0
+    assert dash_command_payload_ptr(h) == 0
+
+    // Pop wipes a previous longer payload before storing a shorter one.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.push_command(200, "long-secret-value")
+        rt.model.push_command(201, "short")
+        1
+    })
+    assert dash_pop_command(h) == 200
+    assert dash_command_payload_len(h) == 17
+    assert dash_pop_command(h) == 201
+    assert dash_command_payload_len(h) == 5
+    let text = provide { std.Unsafe } { kbt_payload_text(h) }
+    assert text == "short"
+    assert dash_clear_command_payload(h) == 1
+    assert provide { std.Unsafe } { kbt_payload_zero(h, 64u64) }
+}
+
+test "command queue caps pending commands at 32 and ignores command id 0" {
+    let h = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.push_command(0, "ignored")
+        let i = 0u64
+        while i < 40u64 {
+            rt.model.push_command(100 + i.to_i32(), "payload")
+            i += 1u64
+        }
+        assert rt.model.pending_commands.len() == 32u64
+        1
+    })
+    let popped = 0u64
+    let cmd_id = dash_pop_command(h)
+    while cmd_id != 0 {
+        assert cmd_id >= 100
+        assert dash_command_payload_len(h) == 7
+        let _ = dash_clear_command_payload(h)
+        popped += 1u64
+        cmd_id = dash_pop_command(h)
+    }
+    assert popped == 32u64
+}
+
+test "keyboard app messages edit state and wipe secrets on cancel, submit, back, and Home resume" {
+    let cmds = ui.Cmds.new<DashMsg>()
+    let m = DashModel.new()
+    m.keyboard.open_text(42, "Wi-Fi Password", "Home-5G", "", "Password", true, 4, 8, "Connect")
+    assert m.keyboard.open
+
+    on(mut m, DashMsg.KeyChar { ch: "s" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "e" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "c" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "r" }, mut cmds)
+    assert m.keyboard.value == "secr"
+    assert m.keyboard.can_submit()
+    assert m.keyboard.display_value() == "••••"
+
+    on(mut m, DashMsg.KeyReveal, mut cmds)
+    assert m.keyboard.reveal
+    assert m.keyboard.display_value() == "secr"
+    on(mut m, DashMsg.KeyReveal, mut cmds)
+    assert !m.keyboard.reveal
+
+    on(mut m, DashMsg.KeyBackspace, mut cmds)
+    assert m.keyboard.value == "sec"
+    assert !m.keyboard.can_submit()
+
+    on(mut m, DashMsg.KeyChar { ch: "r" }, mut cmds)
+    on(mut m, DashMsg.KeyShift, mut cmds)
+    assert m.keyboard.layer == graphite.KeyboardLayer.Upper
+    on(mut m, DashMsg.KeyChar { ch: "e" }, mut cmds)
+    assert m.keyboard.value == "secrE"
+    on(mut m, DashMsg.KeySymbols, mut cmds)
+    assert m.keyboard.layer == graphite.KeyboardLayer.Symbols
+    on(mut m, DashMsg.KeyChar { ch: "!" }, mut cmds)
+    assert m.keyboard.value == "secrE!"
+    on(mut m, DashMsg.KeyClear, mut cmds)
+    assert m.keyboard.value == ""
+
+    on(mut m, DashMsg.KeyChar { ch: "a" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "b" }, mut cmds)
+    assert !m.keyboard.can_submit()
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert m.keyboard.open
+    on(mut m, DashMsg.KeyChar { ch: "c" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "d" }, mut cmds)
+    assert m.keyboard.can_submit()
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert !m.keyboard.open
+    assert m.keyboard.value == ""
+    assert !m.keyboard.reveal
+
+    m.keyboard.open_text(43, "Wi-Fi Password", "", "", "", true, 1, 8, "Connect")
+    on(mut m, DashMsg.KeyChar { ch: "x" }, mut cmds)
+    on(mut m, DashMsg.KeyReveal, mut cmds)
+    assert m.keyboard.reveal
+    on(mut m, DashMsg.KeyCancel, mut cmds)
+    assert !m.keyboard.open
+    assert m.keyboard.value == ""
+    assert !m.keyboard.reveal
+
+    m.keyboard.open_text(44, "Wi-Fi Password", "", "", "", true, 1, 8, "Connect")
+    on(mut m, DashMsg.KeyChar { ch: "p" }, mut cmds)
+    on(mut m, DashMsg.KeyReveal, mut cmds)
+    assert nav_back(mut m)
+    assert !m.keyboard.open && m.keyboard.value == "" && !m.keyboard.reveal
+
+    let m2 = DashModel.new()
+    m2.keyboard.open_text(45, "Wi-Fi Password", "Home-5G", "", "", true, 1, 8, "Connect")
+    on(mut m2, DashMsg.KeyChar { ch: "z" }, mut cmds)
+    on(mut m2, DashMsg.KeyReveal, mut cmds)
+    assert on_home_resume(mut m2)
+    assert !m2.keyboard.open && m2.keyboard.value == "" && !m2.keyboard.reveal
+}
+
+test "keyboard overlay renders globally on every screen and blocks underlying controls" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.keyboard.open_text(5, "Wi-Fi Password", "Home-5G", "", "Password", true, 4, 16, "Connect")
+
+    let screens: [(Screen, str); 4] = [
+        (Screen.Home, "home_stack"),
+        (Screen.Settings, "settings_stack"),
+        (Screen.AppLibrary, "app_lib_stack"),
+        (Screen.Files, "files_stack"),
+    ]
+    let i: i32 = 0
+    while i < 4 {
+        let (screen, stack) = screens[i.to_u64()]
+        m.screen = screen
+        kbt_step(mut sc, m, mut sh, txt)
+        let kb = ui.key(stack).child("keyboard")
+        assert sc.rect_of(kb.child("panel")) is .Some
+        assert sc.rect_of(kb.child("panel").child("header").child("hdr_buttons").child("submit")) is .Some
+        assert sc.rect_of(kb.child("panel").child("row1").child("k_q")) is .Some
+        i += 1
+    }
+
+    // Underlying Home Wi-Fi tool is blocked while keyboard is open.
+    m.screen = Screen.Home
+    m.wifi_enabled = true
+    kbt_step(mut sc, m, mut sh, txt)
+    let wifi_id = ui.key("home_stack").child("root").child("topbar").child("tools").child("wifi")
+    let wr = kbt_rect(sc, wifi_id)
+    kbt_dispatch(mut sc, mut m, ui.Input.Down { x: wr.x + wr.w * 0.5, y: wr.y + wr.h * 0.5 })
+    kbt_dispatch(mut sc, mut m, ui.Input.Up { x: wr.x + wr.w * 0.5, y: wr.y + wr.h * 0.5 })
+    assert m.wifi_enabled
+
+    // Clicking a key through the global overlay edits the model.
+    let q_id = ui.key("home_stack").child("keyboard").child("panel").child("row1").child("k_q")
+    let qr = kbt_rect(sc, q_id)
+    kbt_dispatch(mut sc, mut m, ui.Input.Down { x: qr.x + qr.w * 0.5, y: qr.y + qr.h * 0.5 })
+    kbt_dispatch(mut sc, mut m, ui.Input.Up { x: qr.x + qr.w * 0.5, y: qr.y + qr.h * 0.5 })
+    assert m.keyboard.value == "q"
+
+    // Keyboard stays below the wake shield when the screen is off.
+    m.screen_off = true
+    kbt_step(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("home_stack").child("wake_shield")) is .Some
+    assert sc.rect_of(ui.key("home_stack").child("keyboard").child("panel")) is .Some
+}
+
+test "keyboard ABI blocks scroll and quick shade swipe and clears secrets on reverse, back, and resume" {
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 16_000_000u64)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.keyboard.open_text(20, "Wi-Fi Password", "Home-5G", "", "Password", true, 4, 16, "Connect")
+        rt.model.keyboard.push_char("s")
+        rt.model.keyboard.push_char("e")
+        rt.model.keyboard.toggle_reveal()
+        rt.scene.invalidate()
+        1
+    })
+
+    // Top-edge swipe-down does not open Quick Shade while keyboard is open.
+    let _ = dash_touch(h, 0, 500.0, 12.0)
+    let _ = dash_touch(h, 1, 500.0, 60.0)
+    let _ = dash_touch(h, 2, 500.0, 60.0)
+    let shade_blocked = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => false }
+    assert shade_blocked
+
+    // Scroll wheel is ignored while keyboard is open.
+    assert dash_scroll(h, 400.0, 200.0, 0.0, 100.0) == 0
+
+    // Touch-drag scroll on Settings -> Display is blocked.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.Display
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let y_before: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |mut rt| {
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("display").child("volume_hud")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r.y,
+            .None => -1.0
+        }
+    }) { .Some(v) => v, .None => -1.0 }
+    let _ = dash_touch(h, 0, 380.0, 460.0)
+    let _ = dash_touch(h, 1, 380.0, 420.0)
+    let _ = dash_touch(h, 1, 380.0, 300.0)
+    let _ = dash_touch(h, 1, 380.0, 140.0)
+    let _ = dash_touch(h, 2, 380.0, 140.0)
+    let _ = dash_frame(h, 16_000_000u64)
+    let y_after: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |mut rt| {
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("display").child("volume_hud")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r.y,
+            .None => -1.0
+        }
+    }) { .Some(v) => v, .None => -1.0 }
+    assert y_after == y_before
+
+    // Reverse camera engagement clears and closes the keyboard.
+    assert dash_set_reverse_active(h, 1) == 1
+    let reverse_cleared = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.keyboard.open && rt.model.keyboard.value == "" && !rt.model.keyboard.reveal
+    }) { .Some(v) => v, .None => false }
+    assert reverse_cleared
+
+    // Back closes the keyboard and clears the secret.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Home
+        rt.model.keyboard.open_text(21, "Wi-Fi Password", "", "", "", true, 1, 16, "Connect")
+        rt.model.keyboard.push_char("s")
+        rt.model.keyboard.push_char("e")
+        rt.model.keyboard.toggle_reveal()
+        rt.scene.invalidate()
+        1
+    })
+    assert dash_nav_back(h) == 1
+    let back_cleared = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.keyboard.open && rt.model.keyboard.value == "" && !rt.model.keyboard.reveal
+    }) { .Some(v) => v, .None => false }
+    assert back_cleared
+
+    // Home resume closes the keyboard and clears the secret.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Home
+        rt.model.keyboard.open_text(22, "Wi-Fi Password", "", "", "", true, 1, 16, "Connect")
+        rt.model.keyboard.push_char("p")
+        rt.model.keyboard.toggle_reveal()
+        rt.scene.invalidate()
+        1
+    })
+    assert dash_on_home_resume(h) == 1
+    let home_cleared = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.keyboard.open && rt.model.keyboard.value == "" && !rt.model.keyboard.reveal
+    }) { .Some(v) => v, .None => false }
+    assert home_cleared
+}

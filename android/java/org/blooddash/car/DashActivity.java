@@ -225,6 +225,8 @@ public class DashActivity extends Activity {
 
     private native int nativePopAction();
 
+    private static native String nativePopCommand(int[] outCmdId);
+
     private native void nativeSetClock(int hour, int minute, int weekday, int month, int day);
 
     private native void nativeSetGps(int gpsState, float speedKmh, float tripKm, int tripMin, int avgKmh);
@@ -407,6 +409,21 @@ public class DashActivity extends Activity {
             handleAction(code);
             guard++;
         }
+        int cmdGuard = 0;
+        int[] outCmdId = new int[1];
+        while (cmdGuard < 32) {
+            outCmdId[0] = 0;
+            String payload = nativePopCommand(outCmdId);
+            if (payload == null) break;
+            handleCommand(outCmdId[0], payload);
+            cmdGuard++;
+        }
+    }
+
+    private void handleCommand(int cmdId, String payload) {
+        if (payload == null) return;
+        // Host command handlers plug in here. Never log payload: it may contain credentials.
+        if (cmdId == 0) return;
     }
 
     private boolean pushClock() {

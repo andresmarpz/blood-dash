@@ -1538,6 +1538,117 @@ Java_org_blooddash_car_DashActivity_nativePopAction(JNIEnv* env, jobject thiz) {
     return (jint)code;
 }
 
+static jstring utf8_payload_to_jstring(JNIEnv* env, const uint8_t* bytes, size_t len) {
+    if (!env) return NULL;
+    if (len == 0 || !bytes) {
+        jchar empty = 0;
+        return (*env)->NewString(env, &empty, 0);
+    }
+    jchar* out = (jchar*)malloc(len * sizeof(jchar));
+    if (!out) return NULL;
+    size_t i = 0;
+    size_t n = 0;
+    while (i < len) {
+        uint32_t cp = 0xFFFDu;
+        uint8_t b0 = bytes[i];
+        if (b0 < 0x80u) {
+            cp = (uint32_t)b0;
+            i += 1u;
+        } else if ((b0 & 0xE0u) == 0xC0u && i + 1u < len) {
+            uint8_t b1 = bytes[i + 1u];
+            if ((b1 & 0xC0u) != 0x80u) {
+                i += 1u;
+            } else {
+                uint32_t v = ((uint32_t)(b0 & 0x1Fu) << 6u) | (uint32_t)(b1 & 0x3Fu);
+                if (v >= 0x80u) cp = v;
+                i += 2u;
+            }
+        } else if ((b0 & 0xF0u) == 0xE0u && i + 2u < len) {
+            uint8_t b1 = bytes[i + 1u];
+            uint8_t b2 = bytes[i + 2u];
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) {
+                i += 1u;
+            } else {
+                uint32_t v = ((uint32_t)(b0 & 0x0Fu) << 12u)
+                    | ((uint32_t)(b1 & 0x3Fu) << 6u)
+                    | (uint32_t)(b2 & 0x3Fu);
+                if (v >= 0x800u && !(v >= 0xD800u && v <= 0xDFFFu)) cp = v;
+                i += 3u;
+            }
+        } else if ((b0 & 0xF8u) == 0xF0u && i + 3u < len) {
+            uint8_t b1 = bytes[i + 1u];
+            uint8_t b2 = bytes[i + 2u];
+            uint8_t b3 = bytes[i + 3u];
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) {
+                i += 1u;
+            } else {
+                uint32_t v = ((uint32_t)(b0 & 0x07u) << 18u)
+                    | ((uint32_t)(b1 & 0x3Fu) << 12u)
+                    | ((uint32_t)(b2 & 0x3Fu) << 6u)
+                    | (uint32_t)(b3 & 0x3Fu);
+                if (v >= 0x10000u && v <= 0x10FFFFu) cp = v;
+                i += 4u;
+            }
+        } else {
+            i += 1u;
+        }
+        if (cp <= 0xFFFFu) {
+            out[n++] = (jchar)cp;
+        } else {
+            uint32_t u = cp - 0x10000u;
+            out[n++] = (jchar)(0xD800u + (u >> 10u));
+            out[n++] = (jchar)(0xDC00u + (u & 0x3FFu));
+        }
+    }
+    jstring result = (*env)->NewString(env, out, (jsize)n);
+    memset(out, 0, len * sizeof(jchar));
+    free(out);
+    return result;
+}
+
+JNIEXPORT jstring JNICALL
+Java_org_blooddash_car_DashActivity_nativePopCommand(JNIEnv* env, jobject thiz, jintArray outCmdId) {
+    (void)thiz;
+    if (!env) return NULL;
+    jstring result = NULL;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || !g_handle) {
+        pthread_mutex_unlock(&g_lock);
+        return NULL;
+    }
+    u32 cmd_id = w2c_blood__dash_dash_pop_command(&g_inst, g_handle);
+    if (cmd_id == 0u) {
+        w2c_blood__dash_dash_clear_command_payload(&g_inst, g_handle);
+        pthread_mutex_unlock(&g_lock);
+        return NULL;
+    }
+    u32 ptr = w2c_blood__dash_dash_command_payload_ptr(&g_inst, g_handle);
+    u32 len = w2c_blood__dash_dash_command_payload_len(&g_inst, g_handle);
+    wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
+    uint8_t* copy = NULL;
+    size_t copy_len = 0;
+    if (len > 0u && ptr != 0u && mem && mem->data && ((u64)ptr + (u64)len) <= (u64)mem->size) {
+        copy = (uint8_t*)malloc((size_t)len);
+        if (copy) {
+            memcpy(copy, mem->data + ptr, (size_t)len);
+            copy_len = (size_t)len;
+        }
+    }
+    w2c_blood__dash_dash_clear_command_payload(&g_inst, g_handle);
+    pthread_mutex_unlock(&g_lock);
+
+    if (outCmdId && (*env)->GetArrayLength(env, outCmdId) >= 1) {
+        jint id = (jint)cmd_id;
+        (*env)->SetIntArrayRegion(env, outCmdId, 0, 1, &id);
+    }
+    result = utf8_payload_to_jstring(env, copy, copy_len);
+    if (copy) {
+        memset(copy, 0, copy_len);
+        free(copy);
+    }
+    return result;
+}
+
 JNIEXPORT jint JNICALL
 Java_org_blooddash_car_DashActivity_nativeWakeScreen(JNIEnv* env, jobject thiz) {
     (void)env; (void)thiz;

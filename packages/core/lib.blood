@@ -1,6 +1,10 @@
 /// C/Wasm ABI entrypoint for Android (`android/jni/host.c`) over `pkg/ui`.
 namespace core
 
+extern service DashHeap {
+    fn malloc(size: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "malloc";
+}
+
 pub struct DashRuntime {
     pub model: DashModel
     pub scene: ui.Scene<DashMsg>
@@ -15,6 +19,39 @@ pub struct DashRuntime {
     pub scroll_start_x: f32 = 0.0
     pub scroll_start_y: f32 = 0.0
     pub scroll_last_y: f32 = 0.0
+    pub last_cmd_payload: Vec<u8> = []
+    pub last_cmd_payload_ptr: u64 = 0u64
+    pub last_cmd_payload_len: i32 = 0
+}
+
+pub const MAX_CMD_PAYLOAD_BYTES: u64 = 512u64;
+
+priv fn zero_payload_bytes(ptr: u64, len: i32) needs { std.Unsafe } {
+    if ptr == 0u64 || len <= 0 {
+        return
+    }
+    let dst = std.ffi.MutPtr.from_raw<u8>(ptr)
+    let n = len.to_u64()
+    let i = 0u64
+    while i < n {
+        dst.add(i).write(0u8)
+        i += 1u64
+    }
+}
+
+priv fn write_payload_bytes(ptr: u64, payload: str, n: u64) needs { std.Unsafe } {
+    let dst = std.ffi.MutPtr.from_raw<u8>(ptr)
+    let i = 0u64
+    while i < n {
+        dst.add(i).write(payload.byte(i))
+        i += 1u64
+    }
+}
+
+priv fn clear_payload(mut rt: DashRuntime) needs { std.Unsafe } {
+    zero_payload_bytes(rt.last_cmd_payload_ptr, rt.last_cmd_payload_len)
+    rt.last_cmd_payload_len = 0
+    rt.last_cmd_payload.zeroize()
 }
 
 @export("dash_init")
@@ -29,11 +66,15 @@ pub fn dash_init(width: i32, height: i32) -> u64 {
     model.avg_kmh = 0
     model.host_gps_active = true
     model.host_bt_active = true
+    let payload_ptr = provide { DashHeap } {
+        std.ffi.MutPtr.raw(DashHeap.malloc(std.ffi.CSize.from_u64(MAX_CMD_PAYLOAD_BYTES)))
+    }
     let rt = DashRuntime {
         model: move model
         scene: ui.Scene.open<DashMsg>(256u64, wf, hf)
         shell: ui.Window.headless(.Dark)
         text: DashText.new()
+        last_cmd_payload_ptr: payload_ptr
     }
     std.hot.box_new<DashRuntime>(move rt)
 }
@@ -194,12 +235,15 @@ pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
                 || rt.model.status_toast.len() > 0u64
                 || rt.model.toast_ttl != 0.0
                 || rt.model.quick_shade_open
+                || rt.model.keyboard.open
+                || rt.model.keyboard.value.len() > 0u64
             {
                 rt.model.volume_hud_visible = false
                 rt.model.volume_hud_remaining_ns = 0u64
                 rt.model.status_toast = ""
                 rt.model.toast_ttl = 0.0
                 rt.model.quick_shade_open = false
+                rt.model.keyboard.close()
                 rt.scene.invalidate()
             }
         }
@@ -633,7 +677,7 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
 }
 
 priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
-    if m.screen_off || m.quick_shade_open || m.power_dialog_open || m.eq_presets_open || !(m.confirm_kind is .None) {
+    if m.screen_off || m.quick_shade_open || m.power_dialog_open || m.eq_presets_open || !(m.confirm_kind is .None) || m.keyboard.open {
         return false
     }
     if y < 92.0 || x < 280.0 {
@@ -655,6 +699,7 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
             let modal_blocked = rt.model.power_dialog_open
                 || rt.model.confirm_kind != ConfirmKind.None
                 || rt.model.eq_presets_open
+                || rt.model.keyboard.open
                 || (rt.model.screen == Screen.Files && !(rt.model.files.modal is .None))
             if !rt.model.screen_off && !rt.model.quick_shade_open && !modal_blocked && y <= 36.0 {
                 rt.shade_drag_active = true
@@ -742,7 +787,7 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
 @export("dash_scroll")
 pub fn dash_scroll(handle: u64, x: f32, y: f32, dx: f32, dy: f32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-        if rt.model.screen_off {
+        if rt.model.screen_off || rt.model.keyboard.open {
             return 0
         }
         let inp = ui.Input.Wheel { x, y, dy, dx, precise: true }
@@ -775,6 +820,70 @@ pub fn dash_pop_action(handle: u64) -> i32 {
     }) {
         .Some(v) => v
         .None => 0
+    }
+}
+
+@export("dash_pop_command")
+pub fn dash_pop_command(handle: u64) -> i32 {
+    provide { std.Unsafe } {
+        match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+            clear_payload(mut rt)
+            if rt.model.pending_commands.len() == 0u64 {
+                return 0
+            }
+            let cmd = match rt.model.pending_commands.try_remove(0u64) {
+                .Some(c) => c,
+                .None => return 0,
+            }
+            let cmd_id = cmd.cmd_id
+            let n = cmd.payload.len()
+            if rt.last_cmd_payload_ptr != 0u64 && n <= MAX_CMD_PAYLOAD_BYTES {
+                write_payload_bytes(rt.last_cmd_payload_ptr, cmd.payload, n)
+                rt.last_cmd_payload.push_str(cmd.payload)
+                rt.last_cmd_payload_len = n.to_i32()
+            }
+            std.text.zeroize(mut cmd.payload)
+            cmd_id
+        }) {
+            .Some(v) => v
+            .None => 0
+        }
+    }
+}
+
+@export("dash_command_payload_ptr")
+pub fn dash_command_payload_ptr(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |rt| {
+        if rt.last_cmd_payload_ptr == 0u64 || rt.last_cmd_payload_len <= 0 {
+            return 0
+        }
+        rt.last_cmd_payload_ptr.to_i32()
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_command_payload_len")
+pub fn dash_command_payload_len(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |rt| {
+        rt.last_cmd_payload_len
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_clear_command_payload")
+pub fn dash_clear_command_payload(handle: u64) -> i32 {
+    provide { std.Unsafe } {
+        match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+            clear_payload(mut rt)
+            1
+        }) {
+            .Some(v) => v
+            .None => 0
+        }
     }
 }
 
