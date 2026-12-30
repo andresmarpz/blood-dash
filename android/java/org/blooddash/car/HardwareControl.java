@@ -69,6 +69,11 @@ public class HardwareControl {
     public static final int REVERSE_AUDIO_LOWER = 1;
     public static final int REVERSE_AUDIO_KEEP = 2;
 
+    // Volume HUD positions matching Blood `VolumeHudPosition`
+    public static final int VOLUME_HUD_TOP = 0;
+    public static final int VOLUME_HUD_LEFT = 1;
+    public static final int VOLUME_HUD_RIGHT = 2;
+
     // SharedPreferences keys
     private static final String PREF_VOL_PREFIX = "vol_ch_";
     private static final String PREF_EQ_BAND_PREFIX = "eq_band_";
@@ -91,6 +96,7 @@ public class HardwareControl {
     private static final String PREF_REVERSE_AUDIO_MODE = "reverse_audio_mode";
     private static final String PREF_REVERSE_MIRROR = "reverse_mirror";
     private static final String PREF_REVERSE_AUTO_SWITCH = "reverse_auto_switch";
+    private static final String PREF_VOLUME_HUD_POS = "volume_hud_pos";
 
     private static final int KEY_MUTE = 2;
     private static final int KEY_NEXT = 5;
@@ -321,6 +327,12 @@ public class HardwareControl {
                 int max = am.getStreamMaxVolume(streamType);
                 int level = clamp(Math.round(max * fraction), 0, max);
                 try {
+                    if (channel == CHANNEL_MEDIA && level > 0 && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+                        Intent muteIntent = new Intent(ACTION_SET_MUTE);
+                        muteIntent.putExtra("extra_mute", false);
+                        context.sendBroadcast(muteIntent);
+                    }
                     am.setStreamVolume(streamType, level, 0);
                 } catch (Exception ignored) {
                 }
@@ -348,15 +360,54 @@ public class HardwareControl {
         return prefs.getFloat(PREF_VOL_PREFIX + channel, fallback);
     }
 
-    public void adjustVolumeByStep(int direction) {
+    public int getMediaVolumePct() {
         AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-        if (am == null) return;
+        if (am != null) {
+            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            if (max > 0) {
+                int current = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                return clamp(Math.round((current * 100f) / max), 0, 100);
+            }
+        }
+        return clamp(Math.round(getChannelVolume(CHANNEL_MEDIA) * 100f), 0, 100);
+    }
+
+    public boolean isMuted() {
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) {
+            try {
+                return am.isStreamMute(AudioManager.STREAM_MUSIC);
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    public int adjustVolumeByStep(int direction) {
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return clamp(Math.round(getChannelVolume(CHANNEL_MEDIA) * 100f), 0, 100);
+        if (direction != 0) {
+            try {
+                if (am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+                    Intent muteIntent = new Intent(ACTION_SET_MUTE);
+                    muteIntent.putExtra("extra_mute", false);
+                    context.sendBroadcast(muteIntent);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
         int current = am.getStreamVolume(AudioManager.STREAM_MUSIC);
         int next = clamp(current + direction, 0, max);
-        if (next == current) return;
-        float fraction = max > 0 ? (float) next / (float) max : 0f;
-        setVolume(fraction);
+        if (max > 0) {
+            float fraction = (float) next / (float) max;
+            if (next != current) {
+                setVolume(fraction);
+            }
+            return clamp(Math.round(fraction * 100f), 0, 100);
+        }
+        return clamp(Math.round(getChannelVolume(CHANNEL_MEDIA) * 100f), 0, 100);
     }
 
     private void sendNwdVolume(float fraction) {
@@ -762,7 +813,17 @@ public class HardwareControl {
         return prefs.getBoolean(PREF_REVERSE_AUTO_SWITCH, true);
     }
 
-    /** Returns all 26 persisted settings in Blood `apply_persisted_settings` slot order. */
+    /** Persists floating Volume HUD placement: 0=Top, 1=Left, 2=Right. */
+    public void setVolumeHudPos(int pos) {
+        int clamped = clamp(pos, VOLUME_HUD_TOP, VOLUME_HUD_RIGHT);
+        prefs.edit().putInt(PREF_VOLUME_HUD_POS, clamped).apply();
+    }
+
+    public int getVolumeHudPos() {
+        return clamp(prefs.getInt(PREF_VOLUME_HUD_POS, VOLUME_HUD_TOP), VOLUME_HUD_TOP, VOLUME_HUD_RIGHT);
+    }
+
+    /** Returns all 27 persisted settings in Blood `apply_persisted_settings` slot order. */
     public int[] snapshotSettings() {
         return new int[]{
                 getEqPreset(),
@@ -790,7 +851,8 @@ public class HardwareControl {
                 isQuickWakeEnabled() ? 1 : 0,
                 isTouchKeyBeepEnabled() ? 1 : 0,
                 isAutoReconnectEnabled() ? 1 : 0,
-                isNightDimEnabled() ? 1 : 0
+                isNightDimEnabled() ? 1 : 0,
+                getVolumeHudPos()
         };
     }
 

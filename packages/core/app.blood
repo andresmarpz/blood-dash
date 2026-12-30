@@ -37,6 +37,8 @@ pub const ACTION_APP_GALLERY: i32 = 7404
 pub const ACTION_APP_CALENDAR: i32 = 7405
 pub const ACTION_APP_CLOCK: i32 = 7406
 pub const ACTION_APP_TERMINAL: i32 = 7407
+pub const ACTION_VOLUME_HUD_POS_BASE: i32 = 5960
+pub const VOLUME_HUD_DURATION_NS: u64 = 2_400_000_000u64
 
 @derive(Copy, Eq)
 pub enum Screen {
@@ -56,6 +58,10 @@ pub enum DashMsg {
     ToggleDock
     OpenDock
     CloseDock
+    OpenQuickShade
+    CloseQuickShade
+    SetShadeBrightness { pct: i32 }
+    SetShadeVolume { pct: i32 }
     OpenSettings
     OpenBluetoothSettings
     BackNav
@@ -122,6 +128,8 @@ pub enum DashMsg {
     SetPicturePreset { idx: i32 }
     SetContrast { pct: i32 }
     SetSaturation { pct: i32 }
+    SetVolumeHudPos { pos: i32 }
+    SetVolumeFromHud { pct: i32 }
 
     // System settings
     ToggleQuickWake
@@ -154,6 +162,7 @@ pub struct DashModel {
     pub files: FilesModel = FilesModel.demo()
 
     pub dock_open: bool = false
+    pub quick_shade_open: bool = false
     pub power_dialog_open: bool = false
     pub eq_presets_open: bool = false
     pub confirm_kind: ConfirmKind = ConfirmKind.None
@@ -222,6 +231,9 @@ pub struct DashModel {
     pub picture_preset: i32 = 0
     pub contrast: i32 = 52
     pub saturation: i32 = 48
+    pub volume_hud_pos: i32 = 0
+    pub volume_hud_visible: bool = false
+    pub volume_hud_remaining_ns: u64 = 0u64
 
     // System
     pub quick_wake: bool = true
@@ -383,6 +395,7 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                     )
                 } else {
                     v.row("clock_grp", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Baseline }) { mut v =>
+                        v.on_click(DashMsg.OpenQuickShade)
                         v.text("clock", fmt_clock(s.hour, s.minute), clock_st)
                         v.text("date", fmt_date(s.weekday, s.month, s.day), date_st)
                     }
@@ -541,7 +554,9 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
             )
         }
 
+        draw_quick_shade(s, mut v)
         draw_status_toast(s, mut v)
+        draw_volume_hud(s, mut v)
     }
 }
 
@@ -686,9 +701,15 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     preset: s.picture_preset
                     contrast: s.contrast
                     saturation: s.saturation
+                    volume_hud_pos: s.volume_hud_pos
                 },
                 DisplaySettingsCallbacks<DashMsg> {
                     on_toggle_dim_headlights: DashMsg.ToggleDimHeadlights
+                    on_volume_hud_pos: [
+                        .Some(DashMsg.SetVolumeHudPos { pos: 0 }),
+                        .Some(DashMsg.SetVolumeHudPos { pos: 1 }),
+                        .Some(DashMsg.SetVolumeHudPos { pos: 2 }),
+                    ]
                 },
                 |pct| DashMsg.SetDayBrightness { pct },
                 |pct| DashMsg.SetNightBrightness { pct },
@@ -775,8 +796,55 @@ priv fn draw_settings(s: DashModel, mut v: ui.View<DashMsg>) {
             )
         }
 
+        draw_quick_shade(s, mut v)
         draw_status_toast(s, mut v)
+        draw_volume_hud(s, mut v)
     }
+}
+
+priv fn draw_quick_shade(s: DashModel, mut v: ui.View<DashMsg>) {
+    quick_shade_overlay(
+        mut v,
+        "quick_shade",
+        QuickShadeProps {
+            open: s.quick_shade_open
+            clock: fmt_clock(s.hour, s.minute)
+            date: fmt_date(s.weekday, s.month, s.day)
+            wifi_enabled: s.wifi_enabled
+            wifi_connected: s.wifi_connected
+            wifi_ssid: s.wifi_ssid.clone()
+            bt_connected: s.bt_state == 2
+            bt_device: s.bt_device.clone()
+            night_dim: s.night_dim
+            brightness: s.brightness
+            vol_media: s.vol_media
+            muted: s.muted
+        },
+        QuickShadeCallbacks<DashMsg> {
+            on_close: DashMsg.CloseQuickShade
+            on_open_settings: DashMsg.OpenSettings
+            on_open_power: DashMsg.OpenPowerDialog
+            on_toggle_wifi: DashMsg.ToggleWifi
+            on_open_bluetooth: DashMsg.OpenBluetoothSettings
+            on_toggle_night_dim: DashMsg.ToggleNightDim
+            on_screen_off: DashMsg.PowerSelect { action: graphite.PowerAction.ScreenOff }
+        },
+        |pct| DashMsg.SetShadeBrightness { pct },
+        |pct| DashMsg.SetShadeVolume { pct },
+    )
+}
+
+priv fn draw_volume_hud(s: DashModel, mut v: ui.View<DashMsg>) {
+    volume_hud_overlay(
+        mut v,
+        "volume_hud",
+        s.volume_hud_visible,
+        volume_hud_pos_from_i32(s.volume_hud_pos),
+        s.vol_media,
+        s.muted,
+        |pct| DashMsg.SetVolumeFromHud { pct },
+        DashMsg.ToggleMute,
+    )
 }
 
 priv fn draw_status_toast(s: DashModel, mut v: ui.View<DashMsg>) {
@@ -844,7 +912,9 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
                     DashMsg.CycleAppCategory,
                     |app| DashMsg.LaunchApp { app },
                 )
+                draw_quick_shade(s, mut v)
                 draw_status_toast(s, mut v)
+                draw_volume_hud(s, mut v)
             }
         }
         Screen.Files => {
@@ -871,7 +941,9 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
                     |root| DashMsg.FilesSelectRoot { root },
                     |idx| DashMsg.FilesRowClick { idx },
                 )
+                draw_quick_shade(s, mut v)
                 draw_status_toast(s, mut v)
+                draw_volume_hud(s, mut v)
             }
         }
     }
@@ -885,10 +957,10 @@ priv fn clamp_pct(v: i32) -> i32 {
     clamp_i32(v, 0, 100)
 }
 
-pub const SETTINGS_COUNT: u64 = 26u64
+pub const SETTINGS_COUNT: u64 = 27u64
 
 /// Applies persisted head-unit settings in ABI slot order with full range clamping.
-pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 26]) {
+pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 27]) {
     m.eq_preset_idx = clamp_i32(vals[0u64], 0, 8)
     m.loudness = vals[1u64] != 0
     m.eq_bass = graphite.clamp_db(vals[2u64])
@@ -919,6 +991,7 @@ pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 26]) {
     m.touch_beep = vals[23u64] != 0
     m.auto_reconnect = vals[24u64] != 0
     m.night_dim = vals[25u64] != 0
+    m.volume_hud_pos = clamp_i32(vals[26u64], 0, 2)
     m.brightness = if m.night_dim { m.night_brightness } else { m.day_brightness }
 }
 
@@ -944,13 +1017,31 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.ToggleDock => s.dock_open = !s.dock_open
         DashMsg.OpenDock => s.dock_open = true
         DashMsg.CloseDock => s.dock_open = false
+        DashMsg.OpenQuickShade => {
+            s.dock_open = false
+            s.quick_shade_open = true
+        }
+        DashMsg.CloseQuickShade => s.quick_shade_open = false
+        DashMsg.SetShadeBrightness { pct } => {
+            let p = clamp_pct(pct)
+            s.brightness = p
+            s.pending_actions.push(2000 + p)
+        }
+        DashMsg.SetShadeVolume { pct } => {
+            let p = clamp_pct(pct)
+            s.vol_media = p
+            if p > 0 { s.muted = false }
+            s.pending_actions.push(4000 + p)
+        }
         DashMsg.OpenSettings => {
             s.dock_open = false
+            s.quick_shade_open = false
             s.connections_sub = ConnectionsSubView.Overview
             s.screen = Screen.Settings
         }
         DashMsg.OpenBluetoothSettings => {
             s.dock_open = false
+            s.quick_shade_open = false
             s.screen = Screen.Settings
             s.settings_section = graphite.SettingsSection.Connections
             s.connections_sub = ConnectionsSubView.Overview
@@ -982,11 +1073,13 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         }
         DashMsg.OpenPowerDialog => {
             s.dock_open = false
+            s.quick_shade_open = false
             s.power_dialog_open = true
         }
         DashMsg.ClosePowerDialog => s.power_dialog_open = false
         DashMsg.PowerSelect { action } => {
             s.power_dialog_open = false
+            s.quick_shade_open = false
             match action {
                 graphite.PowerAction.ScreenOff => {
                     s.screen_off = !s.screen_off
@@ -1046,6 +1139,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.MediaNext => s.pending_actions.push(ACTION_MEDIA_NEXT)
         DashMsg.ToggleMute => {
             s.muted = !s.muted
+            if s.volume_hud_visible {
+                s.volume_hud_remaining_ns = VOLUME_HUD_DURATION_NS
+            }
             s.pending_actions.push(ACTION_TOGGLE_MUTE)
         }
         DashMsg.ToggleWifi => {
@@ -1226,6 +1322,21 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let p = clamp_pct(pct)
             s.saturation = p
             s.pending_actions.push(5700 + p)
+        }
+        DashMsg.SetVolumeHudPos { pos } => {
+            let p = clamp_i32(pos, 0, 2)
+            s.volume_hud_pos = p
+            s.volume_hud_visible = true
+            s.volume_hud_remaining_ns = VOLUME_HUD_DURATION_NS
+            s.pending_actions.push(ACTION_VOLUME_HUD_POS_BASE + p)
+        }
+        DashMsg.SetVolumeFromHud { pct } => {
+            let p = clamp_pct(pct)
+            s.vol_media = p
+            if p > 0 { s.muted = false }
+            s.volume_hud_visible = true
+            s.volume_hud_remaining_ns = VOLUME_HUD_DURATION_NS
+            s.pending_actions.push(4000 + p)
         }
 
         // System

@@ -453,3 +453,494 @@ pub fn eq_preset_dialog<Msg: std.Clone>(
 
     overlay_scrim_band(mut v, "scrim_bottom", on_cancel.clone())
 }
+
+// ---------- 4. Floating Volume HUD ----------
+
+@derive(Copy, Eq, Hash, Show)
+pub enum VolumeHudPosition {
+    Top
+    Left
+    Right
+}
+
+pub fn volume_hud_pos_from_i32(v: i32) -> VolumeHudPosition {
+    match v {
+        1 => VolumeHudPosition.Left
+        2 => VolumeHudPosition.Right
+        _ => VolumeHudPosition.Top
+    }
+}
+
+pub fn volume_hud_pos_to_i32(pos: VolumeHudPosition) -> i32 {
+    match pos {
+        VolumeHudPosition.Top => 0
+        VolumeHudPosition.Left => 1
+        VolumeHudPosition.Right => 2
+    }
+}
+
+priv fn c_volume_hud_border() -> ui.Color { ui.Color.srgb(0x38u8, 0x38u8, 0x38u8, 1.0) }
+
+priv fn clamp_volume_pct(v: i32) -> i32 {
+    if v < 0 { 0 } else if v > 100 { 100 } else { v }
+}
+
+/// Non-blocking Graphite floating Volume HUD rendered across all screens.
+/// Supports `Top` (`380×64` horizontal bar) and `Left`/`Right` (`68×280` vertical bar).
+pub fn volume_hud_overlay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    visible: bool,
+    pos: VolumeHudPosition,
+    vol_pct: i32,
+    muted: bool,
+    on_set_volume: |i32| -> Msg,
+    on_toggle_mute: Msg,
+) {
+    if !visible {
+        return
+    }
+
+    let pct = clamp_volume_pct(vol_pct)
+    let fill_pct = if muted { 0 } else { pct }
+    let readout = if muted { "Mute" } else { "${pct}%" }
+    let is_top = pos is .Top
+    let is_left = pos is .Left
+
+    let wrap_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+    })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        border_w: 1.0
+        border: .Some(c_volume_hud_border())
+        radius: 20.0
+        pad: if is_top { ui.Insets.xy(16.0, 0.0) } else { ui.Insets.xy(0.0, 14.0) }
+        shadow_blur: 16.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.40
+        fade_enter: true
+        fade_exit: true
+    })
+    let icon_btn_st = v.style(ui.Style {
+        pressed_bg: .Some(graphite.c_raised())
+        radius: 12.0
+    })
+    let readout_st = v.style(ui.Style {
+        color: .Some(if muted { graphite.c_muted() } else { graphite.c_ink() })
+        font: graphite.font_mono(if is_top { 17.0 } else { 15.0 })
+        text_align: .Some(if is_top { ui.TextAlign.Right } else { ui.TextAlign.Center })
+        text_trim: ui.TextTrim.Cap
+    })
+    let track_st = v.style(ui.Style {
+        bg: .Some(graphite.c_progress_track())
+        radius: if is_top { 4.0 } else { 5.0 }
+        clip_children: true
+    })
+    let fill_st = v.style(ui.Style {
+        bg: .Some(graphite.c_silver())
+        radius: if is_top { 4.0 } else { 5.0 }
+        opacity: if fill_pct > 0 { 1.0 } else { 0.0 }
+    })
+
+    let wrap_align = if is_top { ui.Align.Center } else if is_left { ui.Align.Start } else { ui.Align.End }
+    let wrap_justify = if is_top { ui.Justify.Start } else { ui.Justify.Center }
+    let wrap_pad = if is_top {
+        ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 }
+    } else if is_left {
+        ui.Insets { left: 20.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    } else {
+        ui.Insets { left: 0.0, top: 0.0, right: 20.0, bottom: 0.0 }
+    }
+
+    let icon = if muted { graphite.PhosphorIcon.SpeakerX } else { graphite.PhosphorIcon.SpeakerHigh }
+    let icon_color = if muted { graphite.c_muted() } else { graphite.c_ink() }
+
+    let root = v.open_col(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fill
+            align: wrap_align
+            justify: wrap_justify
+            pad: wrap_pad
+            style: wrap_st
+        },
+    )
+    defer v.end(move root)
+
+    if is_top {
+        let track_w: f32 = 232.0
+        let fill_w = track_w * fill_pct.to_f32() / 100.0
+
+        let pill = v.open_row(
+            "pill",
+            ui.Box {
+                w: .Fixed { pt: 380.0 }
+                h: .Fixed { pt: 64.0 }
+                gap: 12.0
+                align: .Center
+                justify: .SpaceBetween
+                style: pill_st
+            },
+        )
+        defer v.end(move pill)
+
+        let mute_btn = v.open_row(
+            "mute_btn",
+            ui.Box {
+                w: .Fixed { pt: 40.0 }
+                h: .Fixed { pt: 40.0 }
+                align: .Center
+                justify: .Center
+                style: icon_btn_st
+            },
+        )
+        v.on_click(on_toggle_mute.clone())
+        graphite.phosphor_icon(mut v, "icon", icon, 22.0, icon_color)
+        v.end(move mute_btn)
+
+        let bar = v.open_row(
+            "bar",
+            ui.Box {
+                w: .Fixed { pt: track_w }
+                h: .Fixed { pt: 40.0 }
+                align: .Center
+            },
+        )
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            let span = ev.rect.w
+            if !std.f32.is_finite(span) || !(span > 0.0) { return .None }
+            let r = ui.clamp01((ev.x - ev.rect.x) / span)
+            .Some(on_set_volume(clamp_volume_pct(std.f32.round(r * 100.0).to_i32())))
+        })
+        let track = v.open_row("track", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, style: track_st })
+        v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: fill_st })
+        v.end(move track)
+        v.end(move bar)
+
+        let ro = v.open_row("readout_box", ui.Box { w: .Fixed { pt: 52.0 }, h: .Hug, align: .Center, justify: .End })
+        v.text("readout", readout, readout_st)
+        v.end(move ro)
+    } else {
+        let track_h: f32 = 170.0
+        let fill_h = track_h * fill_pct.to_f32() / 100.0
+
+        let pill = v.open_col(
+            "pill",
+            ui.Box {
+                w: .Fixed { pt: 68.0 }
+                h: .Fixed { pt: 280.0 }
+                gap: 10.0
+                align: .Center
+                justify: .SpaceBetween
+                style: pill_st
+            },
+        )
+        defer v.end(move pill)
+
+        let ro = v.open_row("readout_box", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center })
+        v.text("readout", readout, readout_st)
+        v.end(move ro)
+
+        let bar = v.open_col(
+            "bar",
+            ui.Box {
+                w: .Fixed { pt: 48.0 }
+                h: .Fixed { pt: track_h }
+                align: .Center
+            },
+        )
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            let span = ev.rect.h
+            if !std.f32.is_finite(span) || !(span > 0.0) { return .None }
+            let r = ui.clamp01(1.0 - (ev.y - ev.rect.y) / span)
+            .Some(on_set_volume(clamp_volume_pct(std.f32.round(r * 100.0).to_i32())))
+        })
+        let track = v.open_col("track", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fill, justify: .End, style: track_st })
+        v.rect("fill", ui.Box { w: .Fill, h: .Fixed { pt: fill_h }, style: fill_st })
+        v.end(move track)
+        v.end(move bar)
+
+        let mute_btn = v.open_row(
+            "mute_btn",
+            ui.Box {
+                w: .Fixed { pt: 44.0 }
+                h: .Fixed { pt: 40.0 }
+                align: .Center
+                justify: .Center
+                style: icon_btn_st
+            },
+        )
+        v.on_click(on_toggle_mute.clone())
+        graphite.phosphor_icon(mut v, "icon", icon, 22.0, icon_color)
+        v.end(move mute_btn)
+    }
+}
+
+// ---------- 5. Quick Controls Pull-Down Shade ----------
+
+pub struct QuickShadeProps {
+    pub open: bool
+    pub clock: str
+    pub date: str
+    pub wifi_enabled: bool
+    pub wifi_connected: bool
+    pub wifi_ssid: str
+    pub bt_connected: bool
+    pub bt_device: str
+    pub night_dim: bool
+    pub brightness: i32
+    pub vol_media: i32
+    pub muted: bool
+}
+
+pub struct QuickShadeCallbacks<Msg> {
+    pub on_close: Msg
+    pub on_open_settings: Msg
+    pub on_open_power: Msg
+    pub on_toggle_wifi: Msg
+    pub on_open_bluetooth: Msg
+    pub on_toggle_night_dim: Msg
+    pub on_screen_off: Msg
+}
+
+priv fn c_shade_tile_active() -> ui.Color { ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0) }
+priv fn c_shade_tile_active_pressed() -> ui.Color { ui.Color.srgb(0x2Du8, 0x52u8, 0x80u8, 1.0) }
+priv fn c_shade_tile_inactive() -> ui.Color { ui.Color.srgb(0x2Au8, 0x2Au8, 0x2Au8, 1.0) }
+priv fn c_shade_tile_inactive_pressed() -> ui.Color { ui.Color.srgb(0x36u8, 0x36u8, 0x36u8, 1.0) }
+priv fn c_shade_tile_active_sub() -> ui.Color { ui.Color.srgb(0xC6u8, 0xDFu8, 0xFDu8, 1.0) }
+
+priv fn shade_tile<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: graphite.PhosphorIcon,
+    title: str,
+    subtitle: str,
+    active: bool,
+    on_click: Msg,
+) {
+    let bg = if active { c_shade_tile_active() } else { c_shade_tile_inactive() }
+    let pressed_bg = if active { c_shade_tile_active_pressed() } else { c_shade_tile_inactive_pressed() }
+    let tile_st = v.style(ui.Style {
+        bg: .Some(bg)
+        pressed_bg: .Some(pressed_bg)
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: 16.0
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(if active { c_shade_tile_active_sub() } else { graphite.c_muted() })
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let tile = v.open_row(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 78.0 }
+            gap: 12.0
+            align: .Center
+            style: tile_st
+        },
+    )
+    v.on_click(on_click.clone())
+    graphite.phosphor_icon(mut v, "ic", icon, 24.0, graphite.c_ink())
+    let col = v.open_col("txt", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
+    v.text("title", title, title_st)
+    v.text("sub", subtitle, sub_st)
+    v.end(move col)
+    v.end(move tile)
+}
+
+priv fn shade_grab_handle<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, on_close: Msg) {
+    let handle_st = v.style(ui.Style {
+        bg: .Some(graphite.c_line())
+        corners: ui.CornerShape.Capsule
+    })
+    let close_tap = on_close.clone()
+    let close_drag = on_close.clone()
+    let grab_row = v.open_row(
+        key,
+        ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, justify: .Center, align: .Center },
+    )
+    v.on_click(move close_tap)
+    v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+        match ev.kind {
+            ui.DragKind.Move => {
+                if ev.y < ev.rect.y - 12.0 || ev.y < ev.start_y - 12.0 {
+                    .Some(close_drag.clone())
+                } else {
+                    .None
+                }
+            }
+            ui.DragKind.End => {
+                let dy = std.f32.abs(ev.y - ev.start_y)
+                let dx = std.f32.abs(ev.x - ev.start_x)
+                if ev.y < ev.rect.y - 12.0 || ev.y < ev.start_y - 12.0 || (dy < 8.0 && dx < 8.0) {
+                    .Some(close_drag.clone())
+                } else {
+                    .None
+                }
+            }
+            _ => .None
+        }
+    })
+    v.rect("handle", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 4.0 }, style: handle_st })
+    v.end(move grab_row)
+}
+
+/// Top-anchored Graphite Quick Controls pull-down shade rendered across all screens.
+/// Renders nothing when `!props.open`.
+pub fn quick_shade_overlay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: QuickShadeProps,
+    cb: QuickShadeCallbacks<Msg>,
+    on_set_brightness: |i32| -> Msg,
+    on_set_volume: |i32| -> Msg,
+) {
+    if !props.open {
+        return
+    }
+
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(c_overlay_backdrop())
+        overlay: true
+        blocks_input: true
+        fade_enter: true
+        fade_exit: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        border_w: 1.0
+        border: .Some(c_overlay_border())
+        radius: graphite.RADIUS_PANEL
+        pad: ui.Insets.all(20.0)
+        shadow_blur: 20.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.45
+    })
+    let clock_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: graphite.font_heading()
+        text_trim: ui.TextTrim.Cap
+    })
+    let date_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: graphite.font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let wifi_active = props.wifi_enabled && props.wifi_connected
+    let wifi_sub = if wifi_active && props.wifi_ssid.len() > 0u64 {
+        props.wifi_ssid
+    } else if props.wifi_enabled {
+        "On"
+    } else {
+        "Off"
+    }
+    let bt_sub = if props.bt_connected && props.bt_device.len() > 0u64 {
+        props.bt_device
+    } else {
+        "Not connected"
+    }
+    let dim_sub = if props.night_dim { "On" } else { "Off" }
+    let vol_val = if props.muted { 0 } else { props.vol_media }
+
+    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    defer v.end(move root)
+
+    let top_gap = v.open_row("scrim_top", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 } })
+    v.on_click(cb.on_close.clone())
+    v.end(move top_gap)
+
+    let band = v.open_row("band", ui.Box { w: .Fill, h: .Hug, align: .Start })
+    overlay_scrim_band(mut v, "scrim_left", cb.on_close.clone())
+
+    let card = v.open_col("card", ui.Box { w: .Fixed { pt: 960.0 }, h: .Hug, gap: 16.0, style: card_st })
+
+    // 1. Header row: clock + date on left, Settings + Power on right
+    let hdr = v.open_row(
+        "header",
+        ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .SpaceBetween },
+    )
+    let time_grp = v.open_row("time_grp", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Baseline })
+    v.text("clock", props.clock, clock_st)
+    v.text("date", props.date, date_st)
+    v.end(move time_grp)
+
+    let hdr_btns = v.open_row("actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center })
+    graphite.compact_button(
+        mut v,
+        "settings",
+        "Settings",
+        graphite.CompactTone.Normal,
+        false,
+        0.0,
+        false,
+        cb.on_open_settings.clone(),
+    )
+    graphite.compact_button(
+        mut v,
+        "power",
+        "Power",
+        graphite.CompactTone.Normal,
+        false,
+        0.0,
+        false,
+        cb.on_open_power.clone(),
+    )
+    v.end(move hdr_btns)
+    v.end(move hdr)
+
+    // 2. 4 Quick-Toggle Tiles row
+    let tiles = v.open_row("tiles", ui.Box { w: .Fill, h: .Fixed { pt: 78.0 }, gap: 12.0, align: .Center })
+    shade_tile(mut v, "wifi", graphite.PhosphorIcon.WifiHigh, "Wi-Fi", wifi_sub, wifi_active, cb.on_toggle_wifi.clone())
+    shade_tile(mut v, "bt", graphite.PhosphorIcon.Bluetooth, "Bluetooth", bt_sub, props.bt_connected, cb.on_open_bluetooth.clone())
+    shade_tile(mut v, "dim", graphite.PhosphorIcon.Moon, "Night dim", dim_sub, props.night_dim, cb.on_toggle_night_dim.clone())
+    shade_tile(mut v, "screen_off", graphite.PhosphorIcon.MonitorOff, "Screen off", "Tap to sleep", false, cb.on_screen_off.clone())
+    v.end(move tiles)
+
+    // 3. 2 Side-by-Side Interactive Sliders row
+    let sliders = v.open_row("sliders", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center })
+    graphite.level(
+        mut v,
+        "brightness",
+        "Brightness",
+        props.brightness,
+        graphite.LevelIcon.Brightness,
+        452.0,
+        on_set_brightness,
+    )
+    graphite.level(
+        mut v,
+        "volume",
+        "Volume",
+        vol_val,
+        graphite.LevelIcon.Volume,
+        452.0,
+        on_set_volume,
+    )
+    v.end(move sliders)
+
+    // 4. Bottom grab handle row
+    shade_grab_handle(mut v, "grab_row", cb.on_close.clone())
+
+    v.end(move card)
+
+    overlay_scrim_band(mut v, "scrim_right", cb.on_close.clone())
+    v.end(move band)
+
+    overlay_scrim_band(mut v, "scrim_bottom", cb.on_close.clone())
+}

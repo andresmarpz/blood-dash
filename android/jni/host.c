@@ -1635,6 +1635,18 @@ Java_org_blooddash_car_DashActivity_nativeSetCall(
 }
 
 JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeShowVolumeHud(
+        JNIEnv* env, jobject thiz, jint pct, jint muted) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_show_volume_hud(
+            &g_inst, g_handle, (u32)pct, (u32)muted);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
 Java_org_blooddash_car_DashActivity_nativeSetPlaybackPos(
         JNIEnv* env, jobject thiz, jint elapsedSec, jint durationSec) {
     (void)env; (void)thiz;

@@ -11,6 +11,17 @@ priv enum OTestMsg {
     Cancel
     Confirm
     SelectPreset { idx: i32 }
+    SetVolume { pct: i32 }
+    ToggleHudMute
+    CloseShade
+    ShadeSettings
+    ShadePower
+    ShadeWifi
+    ShadeBt
+    ShadeDim
+    ShadeScreenOff
+    SetShadeBright { pct: i32 }
+    SetShadeVol { pct: i32 }
 }
 
 priv struct OTestState {
@@ -19,6 +30,11 @@ priv struct OTestState {
     call_elapsed_s: i32 = 0
     confirm_kind: ConfirmKind = ConfirmKind.None
     eq_selected: i32 = 0
+    hud_visible: bool = false
+    hud_pos: VolumeHudPosition = VolumeHudPosition.Top
+    hud_vol: i32 = 42
+    hud_muted: bool = false
+    shade_open: bool = false
     last: OTestMsg = OTestMsg.None
     hits: i32 = 0
 }
@@ -279,4 +295,252 @@ test "eq_preset_dialog renders 640px card, Custom row, 2-column grid, selection 
     scene.input_with(mut state, ui.Input.Activate { id: cancel_id }, draw_eq_picker_scene, otest_on)
     assert state.last == OTestMsg.Cancel
     assert state.hits == 4
+}
+
+priv fn draw_volume_hud_scene(s: OTestState, mut v: ui.View<OTestMsg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        volume_hud_overlay(
+            mut v,
+            "vol_hud",
+            s.hud_visible,
+            s.hud_pos,
+            s.hud_vol,
+            s.hud_muted,
+            |pct| OTestMsg.SetVolume { pct },
+            OTestMsg.ToggleHudMute,
+        )
+    }
+}
+
+test "volume_hud_overlay hidden when false, renders at Top/Left/Right within 1024x600, handles drag and mute tap" {
+    assert volume_hud_pos_to_i32(VolumeHudPosition.Top) == 0
+    assert volume_hud_pos_to_i32(VolumeHudPosition.Left) == 1
+    assert volume_hud_pos_to_i32(VolumeHudPosition.Right) == 2
+    assert volume_hud_pos_from_i32(0) == VolumeHudPosition.Top
+    assert volume_hud_pos_from_i32(1) == VolumeHudPosition.Left
+    assert volume_hud_pos_from_i32(2) == VolumeHudPosition.Right
+    assert volume_hud_pos_from_i32(99) == VolumeHudPosition.Top
+
+    let state = OTestState { hud_visible: false, hud_pos: VolumeHudPosition.Top, hud_vol: 42 }
+    let scene = ui.Scene.open<OTestMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+
+    let hud_id = ui.key("root").child("vol_hud")
+    let pill_id = hud_id.child("pill")
+    let bar_id = pill_id.child("bar")
+    let mute_id = pill_id.child("mute_btn")
+
+    // Hidden state renders nothing
+    let _ = scene.step_with(state, mut sh, txt, draw_volume_hud_scene)
+    assert scene.rect_of(hud_id) is .None
+    assert scene.rect_of(pill_id) is .None
+
+    // Top placement: horizontally centered near top
+    state.hud_visible = true
+    state.hud_pos = VolumeHudPosition.Top
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, txt, draw_volume_hud_scene)
+    scene.input_with(mut state, ui.Input.Tick { now_ns: 500_000_000u64 }, draw_volume_hud_scene, otest_on)
+    let _ = scene.step_with(state, mut sh, txt, draw_volume_hud_scene)
+    match scene.rect_of(pill_id) {
+        .Some(r) => {
+            assert r.w == 380.0 && r.h == 64.0
+            assert r.y == 20.0
+            let cx = r.x + r.w * 0.5
+            assert cx > 500.0 && cx < 524.0
+            assert r.x >= 0.0 && r.x + r.w <= 1024.0 && r.y + r.h <= 600.0
+        }
+        .None => assert false
+    }
+    scene.input_with(mut state, ui.Input.Activate { id: mute_id }, draw_volume_hud_scene, otest_on)
+    assert state.last == OTestMsg.ToggleHudMute
+    match scene.rect_of(bar_id) {
+        .Some(br) => {
+            let cy = br.y + br.h * 0.5
+            scene.input_with(mut state, ui.Input.Down { x: br.x + br.w * 0.25, y: cy }, draw_volume_hud_scene, otest_on)
+            scene.input_with(mut state, ui.Input.Move { x: br.x + br.w * 0.75, y: cy }, draw_volume_hud_scene, otest_on)
+            scene.input_with(mut state, ui.Input.Up { x: br.x + br.w * 0.75, y: cy }, draw_volume_hud_scene, otest_on)
+            assert state.last == OTestMsg.SetVolume { pct: 75 }
+        }
+        .None => assert false
+    }
+
+    // Left placement: vertically centered along left edge, bottom->top drag maps 0..100
+    state.hud_pos = VolumeHudPosition.Left
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, txt, draw_volume_hud_scene)
+    match scene.rect_of(pill_id) {
+        .Some(r) => {
+            assert r.w == 68.0 && r.h == 280.0
+            assert r.x == 20.0
+            let cy = r.y + r.h * 0.5
+            assert cy > 290.0 && cy < 310.0
+            assert r.y >= 0.0 && r.x + r.w <= 1024.0 && r.y + r.h <= 600.0
+        }
+        .None => assert false
+    }
+    match scene.rect_of(bar_id) {
+        .Some(br) => {
+            let cx = br.x + br.w * 0.5
+            scene.input_with(mut state, ui.Input.Down { x: cx, y: br.y + br.h * 0.9 }, draw_volume_hud_scene, otest_on)
+            scene.input_with(mut state, ui.Input.Move { x: cx, y: br.y + br.h * 0.2 }, draw_volume_hud_scene, otest_on)
+            scene.input_with(mut state, ui.Input.Up { x: cx, y: br.y + br.h * 0.2 }, draw_volume_hud_scene, otest_on)
+            assert state.last == OTestMsg.SetVolume { pct: 80 }
+        }
+        .None => assert false
+    }
+    scene.input_with(mut state, ui.Input.Activate { id: mute_id }, draw_volume_hud_scene, otest_on)
+    assert state.last == OTestMsg.ToggleHudMute
+
+    // Right placement: vertically centered along right edge
+    state.hud_pos = VolumeHudPosition.Right
+    state.hud_muted = true
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, txt, draw_volume_hud_scene)
+    match scene.rect_of(pill_id) {
+        .Some(r) => {
+            assert r.w == 68.0 && r.h == 280.0
+            assert r.x + r.w == 1004.0
+            let cy = r.y + r.h * 0.5
+            assert cy > 290.0 && cy < 310.0
+            assert r.y >= 0.0 && r.x >= 0.0 && r.y + r.h <= 600.0
+        }
+        .None => assert false
+    }
+    scene.input_with(mut state, ui.Input.Activate { id: mute_id }, draw_volume_hud_scene, otest_on)
+    assert state.last == OTestMsg.ToggleHudMute
+}
+
+priv fn draw_quick_shade_scene(s: OTestState, mut v: ui.View<OTestMsg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        quick_shade_overlay(
+            mut v,
+            "shade",
+            QuickShadeProps {
+                open: s.shade_open
+                clock: "22:45"
+                date: "Tue, Dec 29"
+                wifi_enabled: true
+                wifi_connected: true
+                wifi_ssid: "Andrés’ iPhone"
+                bt_connected: true
+                bt_device: "Andrés’ iPhone"
+                night_dim: false
+                brightness: 80
+                vol_media: 42
+                muted: false
+            },
+            QuickShadeCallbacks<OTestMsg> {
+                on_close: OTestMsg.CloseShade
+                on_open_settings: OTestMsg.ShadeSettings
+                on_open_power: OTestMsg.ShadePower
+                on_toggle_wifi: OTestMsg.ShadeWifi
+                on_open_bluetooth: OTestMsg.ShadeBt
+                on_toggle_night_dim: OTestMsg.ShadeDim
+                on_screen_off: OTestMsg.ShadeScreenOff
+            },
+            |pct| OTestMsg.SetShadeBright { pct },
+            |pct| OTestMsg.SetShadeVol { pct },
+        )
+    }
+}
+
+test "quick_shade_overlay hidden when closed, fits 1024x600 when open, and dispatches all controls" {
+    let state = OTestState { shade_open: false }
+    let scene = ui.Scene.open<OTestMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+
+    let shade_id = ui.key("root").child("shade")
+    let card_id = shade_id.child("band").child("card")
+
+    // Hidden when open == false
+    let _ = scene.step_with(state, mut sh, txt, draw_quick_shade_scene)
+    assert scene.rect_of(shade_id) is .None
+    assert scene.rect_of(card_id) is .None
+
+    // Open and step fade_enter
+    state.shade_open = true
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, txt, draw_quick_shade_scene)
+    scene.input_with(mut state, ui.Input.Tick { now_ns: 500_000_000u64 }, draw_quick_shade_scene, otest_on)
+    let _ = scene.step_with(state, mut sh, txt, draw_quick_shade_scene)
+
+    match scene.rect_of(card_id) {
+        .Some(r) => {
+            assert r.w == 960.0
+            assert r.x == 32.0
+            assert r.y == 16.0
+            assert r.x + r.w <= 1024.0
+            assert r.y + r.h <= 600.0
+        }
+        .None => assert false
+    }
+
+    // Header buttons
+    let settings_btn = card_id.child("header").child("actions").child("settings")
+    let power_btn = card_id.child("header").child("actions").child("power")
+    scene.input_with(mut state, ui.Input.Activate { id: settings_btn }, draw_quick_shade_scene, otest_on)
+    assert state.last == OTestMsg.ShadeSettings
+    scene.input_with(mut state, ui.Input.Activate { id: power_btn }, draw_quick_shade_scene, otest_on)
+    assert state.last == OTestMsg.ShadePower
+
+    // 4 quick tiles
+    let tiles_id = card_id.child("tiles")
+    scene.input_with(mut state, ui.Input.Activate { id: tiles_id.child("wifi") }, draw_quick_shade_scene, otest_on)
+    assert state.last == OTestMsg.ShadeWifi
+    scene.input_with(mut state, ui.Input.Activate { id: tiles_id.child("bt") }, draw_quick_shade_scene, otest_on)
+    assert state.last == OTestMsg.ShadeBt
+    scene.input_with(mut state, ui.Input.Activate { id: tiles_id.child("dim") }, draw_quick_shade_scene, otest_on)
+    assert state.last == OTestMsg.ShadeDim
+    scene.input_with(mut state, ui.Input.Activate { id: tiles_id.child("screen_off") }, draw_quick_shade_scene, otest_on)
+    assert state.last == OTestMsg.ShadeScreenOff
+
+    // Brightness and Volume sliders stay inside card and emit dragged percentages
+    let bright_slider = card_id.child("sliders").child("brightness").child("slider")
+    let vol_slider = card_id.child("sliders").child("volume").child("slider")
+    match scene.rect_of(bright_slider) {
+        .Some(br) => {
+            assert br.x >= 32.0 && br.x + br.w <= 992.0
+            let cy = br.y + br.h * 0.5
+            scene.input_with(mut state, ui.Input.Down { x: br.x + br.w * 0.2, y: cy }, draw_quick_shade_scene, otest_on)
+            scene.input_with(mut state, ui.Input.Move { x: br.x + br.w * 0.5, y: cy }, draw_quick_shade_scene, otest_on)
+            scene.input_with(mut state, ui.Input.Up { x: br.x + br.w * 0.5, y: cy }, draw_quick_shade_scene, otest_on)
+            assert state.last == OTestMsg.SetShadeBright { pct: 50 }
+        }
+        .None => assert false
+    }
+    match scene.rect_of(vol_slider) {
+        .Some(vr) => {
+            assert vr.x >= 32.0 && vr.x + vr.w <= 992.0
+            let cy = vr.y + vr.h * 0.5
+            scene.input_with(mut state, ui.Input.Down { x: vr.x + vr.w * 0.2, y: cy }, draw_quick_shade_scene, otest_on)
+            scene.input_with(mut state, ui.Input.Move { x: vr.x + vr.w * 0.75, y: cy }, draw_quick_shade_scene, otest_on)
+            scene.input_with(mut state, ui.Input.Up { x: vr.x + vr.w * 0.75, y: cy }, draw_quick_shade_scene, otest_on)
+            assert state.last == OTestMsg.SetShadeVol { pct: 77 }
+        }
+        .None => assert false
+    }
+
+    // Grab handle upward drag closes shade
+    let grab_id = card_id.child("grab_row")
+    match scene.rect_of(grab_id) {
+        .Some(gr) => {
+            let cx = gr.x + gr.w * 0.5
+            let cy = gr.y + gr.h * 0.5
+            state.last = OTestMsg.None
+            scene.input_with(mut state, ui.Input.Down { x: cx, y: cy }, draw_quick_shade_scene, otest_on)
+            scene.input_with(mut state, ui.Input.Move { x: cx, y: cy - 24.0 }, draw_quick_shade_scene, otest_on)
+            scene.input_with(mut state, ui.Input.Up { x: cx, y: cy - 24.0 }, draw_quick_shade_scene, otest_on)
+            assert state.last == OTestMsg.CloseShade
+        }
+        .None => assert false
+    }
+
+    // Backdrop scrim click below card closes shade
+    state.last = OTestMsg.None
+    scene.input_with(mut state, ui.Input.Down { x: 512.0, y: 550.0 }, draw_quick_shade_scene, otest_on)
+    scene.input_with(mut state, ui.Input.Up { x: 512.0, y: 550.0 }, draw_quick_shade_scene, otest_on)
+    assert state.last == OTestMsg.CloseShade
 }

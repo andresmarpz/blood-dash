@@ -234,6 +234,8 @@ public class DashActivity extends Activity {
 
     private native void nativeSetCall(int state, int elapsedSec, int muted);
 
+    private native void nativeShowVolumeHud(int pct, int muted);
+
     private native void nativeSetPlaybackPos(int elapsedSec, int durationSec);
 
     private native void nativeSetWifi(int enabled, int connected, int signal, int count, int savedMask, int connIdx);
@@ -251,6 +253,15 @@ public class DashActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hideSystemUI();
+        getWindow().getDecorView().setOnSystemUiVisibilityChangeListener(
+                new View.OnSystemUiVisibilityChangeListener() {
+                    @Override
+                    public void onSystemUiVisibilityChange(int visibility) {
+                        if ((visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0) {
+                            hideSystemUI();
+                        }
+                    }
+                });
 
         buildFontAtlases();
         buildIconAtlas();
@@ -403,13 +414,19 @@ public class DashActivity extends Activity {
             @Override
             public void onMediaPause() { mediaPause(); }
             @Override
-            public void onVolumeUp() { hardwareControl.adjustVolumeByStep(1); }
+            public void onVolumeUp() {
+                int pct = hardwareControl.adjustVolumeByStep(1);
+                showVolumeHud(pct, false);
+            }
             @Override
-            public void onVolumeDown() { hardwareControl.adjustVolumeByStep(-1); }
+            public void onVolumeDown() {
+                int pct = hardwareControl.adjustVolumeByStep(-1);
+                showVolumeHud(pct, false);
+            }
             @Override
             public void onMuteToggle() {
                 boolean muted = hardwareControl.toggleMute();
-                showStatusToast(muted ? "Muted" : "Unmuted");
+                showVolumeHud(hardwareControl.getMediaVolumePct(), muted);
             }
             @Override
             public void onVoiceDial() {
@@ -484,6 +501,51 @@ public class DashActivity extends Activity {
             }
         });
         filesBridge.start();
+    }
+
+    private void showVolumeHud(int pct, boolean muted) {
+        if (surfaceReady) {
+            nativeShowVolumeHud(pct, muted ? 1 : 0);
+        }
+        if (glView != null) {
+            glView.requestRender();
+        }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            if (hardwareControl != null) {
+                int pct = hardwareControl.adjustVolumeByStep(1);
+                showVolumeHud(pct, false);
+            }
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (hardwareControl != null) {
+                int pct = hardwareControl.adjustVolumeByStep(-1);
+                showVolumeHud(pct, false);
+            }
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
+            if (hardwareControl != null) {
+                boolean muted = hardwareControl.toggleMute();
+                showVolumeHud(hardwareControl.getMediaVolumePct(), muted);
+            }
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP
+                || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     private void showStatusToast(String message) {
@@ -737,6 +799,8 @@ public class DashActivity extends Activity {
                 if (hardwareControl != null) hardwareControl.setScreenOff(code == 5901);
             } else if (code == 5950 || code == 5951) {
                 if (hardwareControl != null) hardwareControl.setNightDim(code == 5951);
+            } else if (code >= 5960 && code <= 5962) {
+                if (hardwareControl != null) hardwareControl.setVolumeHudPos(code - 5960);
             } else if (code == 6000 || code == 6001) {
                 if (hardwareControl != null) hardwareControl.setAllowDrivingVideo(code == 6001);
             } else if (code == 6100 || code == 6101) {

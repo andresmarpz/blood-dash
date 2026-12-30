@@ -16,6 +16,10 @@ priv fn picture_preset_choices() -> [str; 3] {
     ["Standard", "Soft", "Vivid"]
 }
 
+priv fn volume_hud_pos_choices() -> [str; 3] {
+    ["Top", "Left", "Right"]
+}
+
 priv fn settings_font_sized(size_pt: f32, face: u8, tracking_em: f32 = 0.0) -> ui.Font {
     ui.Font {
         scale: size_pt / 13.0
@@ -947,10 +951,12 @@ pub struct DisplaySettingsProps {
     pub preset: i32 = 0
     pub contrast: i32 = 52
     pub saturation: i32 = 58
+    pub volume_hud_pos: i32 = 0
 }
 
 pub struct DisplaySettingsCallbacks<Msg> {
     pub on_toggle_dim_headlights: Msg
+    pub on_volume_hud_pos: [Option<Msg>; 3] = [.None, .None, .None]
 }
 
 /// Renders the `Display` settings pane.
@@ -965,7 +971,7 @@ pub fn draw_display_settings<Msg: std.Clone>(
     on_contrast: |i32| -> Msg,
     on_saturation: |i32| -> Msg,
 ) {
-    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
     defer v.end(move root)
     let card_st = sv_group_style(mut v)
 
@@ -1011,6 +1017,94 @@ pub fn draw_display_settings<Msg: std.Clone>(
         }
         graphite.range(mut v, "contrast", "Contrast", props.contrast, true, SETTINGS_CARD_INNER_W, on_contrast)
         graphite.range(mut v, "saturation", "Saturation", props.saturation, false, SETTINGS_CARD_INNER_W, on_saturation)
+    }
+
+    // Group: Volume HUD
+    match (cb.on_volume_hud_pos[0u64].clone(), cb.on_volume_hud_pos[1u64].clone(), cb.on_volume_hud_pos[2u64].clone()) {
+        (.Some(m_top), .Some(m_left), .Some(m_right)) => {
+            let grp = v.open_col("volume_hud", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+            defer v.end(move grp)
+            sv_group_header(mut v, "Volume HUD")
+            let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+            defer v.end(move card)
+            let outer = v.open_col("pos", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Position", "Where the volume bar appears")
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            draw_choice_three(
+                mut v,
+                "ch",
+                volume_hud_pos_choices(),
+                props.volume_hud_pos,
+                m_top,
+                m_left,
+                m_right,
+            )
+            v.end(move end_g)
+            v.end(move r)
+        }
+        _ => {}
+    }
+}
+
+priv fn draw_choice_three<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [str; 3],
+    selected: i32,
+    m0: Msg,
+    m1: Msg,
+    m2: Msg,
+) {
+    let tray_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        radius: 12.0
+        pad: ui.Insets.all(3.0)
+    })
+    let sel_st = v.style(ui.Style {
+        bg: .Some(graphite.c_line())
+        radius: 9.0
+    })
+    let unsel_st = v.style(ui.Style {
+        pressed_bg: .Some(graphite.c_raised())
+        radius: 9.0
+    })
+    let font = ui.Font.sized(17.0, ui.FACE_MEDIUM)
+    let sel_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font
+        text_trim: ui.TextTrim.Cap
+    })
+    let unsel_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let tray = v.open_row(key, ui.Box { w: .Hug, h: .Hug, style: tray_st })
+    defer v.end(move tray)
+
+    let i: i32 = 0
+    while i < 3 {
+        let active = i == selected
+        let item_st = if active { sel_st } else { unsel_st }
+        let txt_st = if active { sel_txt_st } else { unsel_txt_st }
+        let msg = if i == 0 { m0.clone() } else if i == 1 { m1.clone() } else { m2.clone() }
+        let item = v.open_row_ix(
+            i.to_u64(),
+            ui.Box {
+                w: .Fixed { pt: 104.0 }
+                h: .Fixed { pt: 40.0 }
+                align: .Center
+                justify: .Center
+                style: item_st
+            },
+        )
+        v.on_click(move msg)
+        v.text("lbl", items[i.to_u64()], txt_st)
+        v.end(move item)
+        i += 1
     }
 }
 

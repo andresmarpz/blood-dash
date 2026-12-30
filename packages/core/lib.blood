@@ -7,6 +7,14 @@ pub struct DashRuntime {
     pub shell: ui.Window
     pub text: DashText
     pub now_ns: u64 = 0u64
+    pub shade_drag_active: bool = false
+    pub shade_drag_start_y: f32 = 0.0
+    pub shade_drag_consumed: bool = false
+    pub scroll_touch_active: bool = false
+    pub scroll_dragging: bool = false
+    pub scroll_start_x: f32 = 0.0
+    pub scroll_start_y: f32 = 0.0
+    pub scroll_last_y: f32 = 0.0
 }
 
 @export("dash_init")
@@ -117,6 +125,21 @@ pub fn dash_set_call(handle: u64, state: i32, elapsed_s: i32, muted: i32) -> i32
             rt.model.call_muted = mu
             rt.scene.invalidate()
         }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_show_volume_hud")
+pub fn dash_show_volume_hud(handle: u64, pct: i32, muted: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        rt.model.vol_media = clamp_pct(pct)
+        rt.model.muted = muted != 0
+        rt.model.volume_hud_visible = true
+        rt.model.volume_hud_remaining_ns = VOLUME_HUD_DURATION_NS
+        rt.scene.invalidate()
         1
     }) {
         .Some(v) => v
@@ -287,7 +310,7 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
     }
     provide { std.Unsafe } {
         match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-            let vals: [i32; 26] = [
+            let vals: [i32; 27] = [
                 rt.model.eq_preset_idx,
                 if rt.model.loudness { 1 } else { 0 },
                 rt.model.eq_bass,
@@ -314,6 +337,7 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
                 if rt.model.touch_beep { 1 } else { 0 },
                 if rt.model.auto_reconnect { 1 } else { 0 },
                 if rt.model.night_dim { 1 } else { 0 },
+                rt.model.volume_hud_pos,
             ]
             let n = std.num.min<u64>(count.to_u64(), SETTINGS_COUNT)
             let src: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw<i32>(vals_ptr)
@@ -457,9 +481,91 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
     }
 }
 
+priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
+    if m.quick_shade_open || m.power_dialog_open || m.eq_presets_open || !(m.confirm_kind is .None) {
+        return false
+    }
+    if y < 92.0 || x < 280.0 {
+        return false
+    }
+    match m.screen {
+        Screen.Files => m.files.modal is .None
+        Screen.Settings => m.settings_section == graphite.SettingsSection.Display && x < 500.0
+        _ => false
+    }
+}
+
 @export("dash_touch")
 pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        if kind == 0 {
+            rt.shade_drag_consumed = false
+            rt.scroll_dragging = false
+            if !rt.model.quick_shade_open && y <= 36.0 {
+                rt.shade_drag_active = true
+                rt.shade_drag_start_y = y
+            } else {
+                rt.shade_drag_active = false
+            }
+            if !rt.shade_drag_active && can_touch_scroll(rt.model, x, y) {
+                rt.scroll_touch_active = true
+                rt.scroll_start_x = x
+                rt.scroll_start_y = y
+                rt.scroll_last_y = y
+            } else {
+                rt.scroll_touch_active = false
+            }
+        } else if kind == 1 {
+            if rt.shade_drag_consumed {
+                return rt.model.pending_actions.len().to_i32()
+            }
+            if rt.shade_drag_active && (y - rt.shade_drag_start_y) >= 28.0 {
+                rt.model.quick_shade_open = true
+                rt.model.dock_open = false
+                rt.shade_drag_active = false
+                rt.shade_drag_consumed = true
+                rt.scroll_touch_active = false
+                rt.scene.input_with(mut rt.model, ui.Input.Up { x: -1000.0, y: -1000.0 }, draw, |mut m, move msg, move cmds| {
+                    on(mut m, move msg, mut cmds)
+                    move cmds
+                })
+                rt.scene.invalidate()
+                return rt.model.pending_actions.len().to_i32()
+            }
+            if rt.scroll_touch_active {
+                let adx = std.f32.abs(x - rt.scroll_start_x)
+                let ady = std.f32.abs(y - rt.scroll_start_y)
+                if !rt.scroll_dragging && ady >= 16.0 && ady > adx * 1.4 {
+                    rt.scroll_dragging = true
+                    rt.scene.input_with(mut rt.model, ui.Input.Up { x: -1000.0, y: -1000.0 }, draw, |mut m, move msg, move cmds| {
+                        on(mut m, move msg, mut cmds)
+                        move cmds
+                    })
+                }
+                if rt.scroll_dragging {
+                    let dy = rt.scroll_last_y - y
+                    rt.scroll_last_y = y
+                    if std.f32.abs(dy) > 0.1 {
+                        rt.scene.input_with(mut rt.model, ui.Input.Wheel { x, y, dy, dx: 0.0, precise: true }, draw, |mut m, move msg, move cmds| {
+                            on(mut m, move msg, mut cmds)
+                            move cmds
+                        })
+                    }
+                    return rt.model.pending_actions.len().to_i32()
+                }
+            }
+        } else {
+            rt.shade_drag_active = false
+            rt.scroll_touch_active = false
+            if rt.shade_drag_consumed {
+                rt.shade_drag_consumed = false
+                return rt.model.pending_actions.len().to_i32()
+            }
+            if rt.scroll_dragging {
+                rt.scroll_dragging = false
+                return rt.model.pending_actions.len().to_i32()
+            }
+        }
         let inp = if kind == 0 {
             ui.Input.Down { x, y }
         } else if kind == 1 {
@@ -519,6 +625,13 @@ pub fn dash_pop_action(handle: u64) -> i32 {
 @export("dash_frame")
 pub fn dash_frame(handle: u64, dt_ns: u64) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        if rt.model.volume_hud_visible && dt_ns > 0u64 {
+            rt.model.volume_hud_remaining_ns = rt.model.volume_hud_remaining_ns.saturating_sub(dt_ns)
+            if rt.model.volume_hud_remaining_ns == 0u64 {
+                rt.model.volume_hud_visible = false
+                rt.scene.invalidate()
+            }
+        }
         if dt_ns > 0u64 {
             rt.now_ns = rt.now_ns.saturating_add(dt_ns)
             rt.scene.input_with(mut rt.model, ui.Input.Tick { now_ns: rt.now_ns }, draw, |mut m, move msg, move cmds| {
@@ -533,7 +646,7 @@ pub fn dash_frame(handle: u64, dt_ns: u64) -> i32 {
             _ => true
         }
         if painted { flags |= 1i32 }
-        if rt.scene.wants_frame_now() { flags |= 2i32 }
+        if rt.scene.wants_frame_now() || rt.model.volume_hud_visible { flags |= 2i32 }
         if rt.scene.next_deadline_ns() is .Some { flags |= 4i32 }
         flags
     }) {
@@ -911,14 +1024,14 @@ test "dock handle supports tap, swipe up to open, and outside tap to dismiss" {
     assert !m.dock_open
 }
 
-test "apply_persisted_settings populates and clamps all 26 slots" {
+test "apply_persisted_settings populates and clamps all 27 slots" {
     let m = DashModel.new()
-    let vals: [i32; 26] = [
+    let vals: [i32; 27] = [
         4, 0, -9, 2, 11, -5, 6,
         35, 60, 75, 20,
         90, 15, 0, 2, 70, 65,
         0, 1, 2, 0, 0,
-        0, 1, 0, 1,
+        0, 1, 0, 1, 2,
     ]
     apply_persisted_settings(mut m, vals)
     assert m.eq_preset_idx == 4
@@ -947,15 +1060,16 @@ test "apply_persisted_settings populates and clamps all 26 slots" {
     assert m.touch_beep
     assert !m.auto_reconnect
     assert m.night_dim
+    assert m.volume_hud_pos == 2
     assert m.brightness == 15
 
     // Out-of-range clamping and night_dim=0 picking day_brightness
-    let clamped: [i32; 26] = [
+    let clamped: [i32; 27] = [
         99, 7, -40, 40, -13, -20, 20,
         -5, 140, 200, -1,
         150, -10, 5, 9, -20, 120,
         3, 0, 7, 1, 2,
-        1, 0, 1, 0,
+        1, 0, 1, 0, 9,
     ]
     apply_persisted_settings(mut m, clamped)
     assert m.eq_preset_idx == 8
@@ -984,17 +1098,28 @@ test "apply_persisted_settings populates and clamps all 26 slots" {
     assert !m.touch_beep
     assert m.auto_reconnect
     assert !m.night_dim
+    assert m.volume_hud_pos == 2
     assert m.brightness == 100
+
+    let clamped_lo: [i32; 27] = [
+        0, 1, 0, 0, 0, 0, 0,
+        42, 54, 66, 30,
+        86, 28, 1, 0, 52, 48,
+        1, 0, 1, 1, 1,
+        1, 0, 1, 0, -4,
+    ]
+    apply_persisted_settings(mut m, clamped_lo)
+    assert m.volume_hud_pos == 0
 }
 
 test "dash_set_settings ABI rejects null pointer and non-positive count" {
     let h = dash_init(1024, 600)
-    assert dash_set_settings(h, 0u64, 26) == 0
+    assert dash_set_settings(h, 0u64, 27) == 0
     assert dash_set_settings(h, 1u64, 0) == 0
     assert dash_set_settings(h, 1u64, -3) == 0
-    assert dash_set_settings(0u64, 0u64, 26) == 0
+    assert dash_set_settings(0u64, 0u64, 27) == 0
     // Verify invalid handle with non-zero ptr/count fails safely only if guarded before deref
-    assert dash_set_settings(999999u64, 0u64, 26) == 0
+    assert dash_set_settings(999999u64, 0u64, 27) == 0
 }
 
 test "settings toggles picture preset and reset eq emit persistence actions" {
@@ -1447,4 +1572,274 @@ test "status_toast renders non-blocking Graphite pill overlay when non-empty" {
     m.screen = Screen.Files
     step_home(mut sc, m, mut sh, txt)
     assert sc.rect_of(ui.key("files_stack").child("status_toast_overlay").child("pill")) is .Some
+}
+
+test "dash_show_volume_hud shows HUD, auto-dismisses after 2.4s, and stops requesting frames" {
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 16_000_000u64)
+
+    assert dash_show_volume_hud(h, 130, 1) == 1
+    let shown = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.vol_media == 100
+            && rt.model.muted
+            && rt.model.volume_hud_visible
+            && rt.model.volume_hud_remaining_ns == VOLUME_HUD_DURATION_NS
+    }) { .Some(v) => v, .None => false }
+    assert shown
+
+    // While visible, dash_frame keeps bit 1 (2) set so GLSurfaceView steps the dismiss timer
+    let f1 = dash_frame(h, 1_000_000_000u64)
+    assert (f1 & 2) != 0
+    let still_shown = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.volume_hud_visible && rt.model.volume_hud_remaining_ns == 1_400_000_000u64
+    }) { .Some(v) => v, .None => false }
+    assert still_shown
+
+    // Re-triggering resets the timer and clamps low pct to 0
+    assert dash_show_volume_hud(h, -10, 0) == 1
+    let reset = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.vol_media == 0
+            && !rt.model.muted
+            && rt.model.volume_hud_visible
+            && rt.model.volume_hud_remaining_ns == VOLUME_HUD_DURATION_NS
+    }) { .Some(v) => v, .None => false }
+    assert reset
+
+    // Advance full 2.4s to trigger auto-dismiss
+    let _ = dash_frame(h, 2_400_000_000u64)
+    let hidden = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.volume_hud_visible && rt.model.volume_hud_remaining_ns == 0u64
+    }) { .Some(v) => v, .None => false }
+    assert hidden
+
+    // Let fade_exit settle, then confirm zero-idle-GPU ((flags & 2) == 0)
+    let step: i32 = 0
+    while step < 60i32 {
+        let _ = dash_frame(h, 16_666_667u64)
+        step += 1i32
+    }
+    let settled = dash_frame(h, 16_666_667u64)
+    assert (settled & 2) == 0
+}
+
+test "SetVolumeHudPos emits 5960..5962 with preview, SetVolumeFromHud emits 4000+pct and renders across all screens" {
+    let m = DashModel.new()
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    on(mut m, DashMsg.SetVolumeHudPos { pos: 1 }, mut cmds)
+    assert m.volume_hud_pos == 1
+    assert m.volume_hud_visible
+    assert m.volume_hud_remaining_ns == VOLUME_HUD_DURATION_NS
+    assert m.pending_actions[0u64] == 5961
+
+    on(mut m, DashMsg.SetVolumeHudPos { pos: 9 }, mut cmds)
+    assert m.volume_hud_pos == 2
+    assert m.pending_actions[1u64] == 5962
+
+    on(mut m, DashMsg.SetVolumeHudPos { pos: -3 }, mut cmds)
+    assert m.volume_hud_pos == 0
+    assert m.pending_actions[2u64] == 5960
+
+    m.muted = true
+    m.volume_hud_remaining_ns = 100u64
+    on(mut m, DashMsg.SetVolumeFromHud { pct: 68 }, mut cmds)
+    assert m.vol_media == 68
+    assert !m.muted
+    assert m.volume_hud_visible
+    assert m.volume_hud_remaining_ns == VOLUME_HUD_DURATION_NS
+    assert m.pending_actions[3u64] == 4068
+
+    // Renders across Home, Settings, AppLibrary, and Files
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+
+    m.screen = Screen.Home
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("home_stack").child("volume_hud").child("pill")) is .Some
+
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.Display
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("settings_stack").child("volume_hud").child("pill")) is .Some
+    let hud_pos_card = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("display").child("volume_hud").child("card").child("pos").child("row").child("end").child("ch")
+    assert sc.rect_of(hud_pos_card.index(0)) is .Some
+    assert sc.rect_of(hud_pos_card.index(1)) is .Some
+    assert sc.rect_of(hud_pos_card.index(2)) is .Some
+
+    m.screen = Screen.AppLibrary
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("app_lib_stack").child("volume_hud").child("pill")) is .Some
+
+    m.screen = Screen.Files
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("files_stack").child("volume_hud").child("pill")) is .Some
+}
+
+test "top-edge swipe-down opens quick shade without accidental topbar clicks" {
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 16_000_000u64)
+
+    // Pre-open dock to verify swipe-down closes it
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.dock_open = true
+        1
+    })
+
+    // Normal tap on a topbar area (y=46) does NOT open shade
+    let _ = dash_touch(h, 0, 500.0, 46.0)
+    let _ = dash_touch(h, 1, 500.0, 80.0)
+    let _ = dash_touch(h, 2, 500.0, 80.0)
+    let after_mid = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => true }
+    assert !after_mid
+
+    // Small top-edge tap (delta < 28) does NOT open shade
+    let _ = dash_touch(h, 0, 500.0, 12.0)
+    let _ = dash_touch(h, 1, 500.0, 30.0)
+    let _ = dash_touch(h, 2, 500.0, 30.0)
+    let after_small = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => true }
+    assert !after_small
+
+    // Real top-edge swipe-down (Down y=12 -> Move y=60) opens shade and closes dock
+    let _ = dash_touch(h, 0, 500.0, 12.0)
+    let _ = dash_touch(h, 1, 500.0, 60.0)
+    let _ = dash_touch(h, 2, 500.0, 60.0)
+    let opened = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.quick_shade_open && !rt.model.dock_open && rt.model.pending_actions.len() == 0u64
+    }) { .Some(v) => v, .None => false }
+    assert opened
+
+    // Starting drag at y=30 over topbar Wi-Fi button does not toggle Wi-Fi
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.quick_shade_open = false
+        rt.model.wifi_enabled = true
+        rt.model.pending_actions = []
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 16_000_000u64)
+    let _ = dash_touch(h, 0, 668.0, 30.0)
+    let _ = dash_touch(h, 1, 668.0, 72.0)
+    let _ = dash_touch(h, 2, 668.0, 72.0)
+    let no_leak = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.quick_shade_open && rt.model.wifi_enabled && rt.model.pending_actions.len() == 0u64
+    }) { .Some(v) => v, .None => false }
+    assert no_leak
+}
+
+test "quick shade messages, clock tap, bluetooth tile navigation, and rendering on all 4 screens" {
+    let m = DashModel.new()
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    on(mut m, DashMsg.SetShadeBrightness { pct: 135 }, mut cmds)
+    assert m.brightness == 100
+    assert m.pending_actions[0u64] == 2100
+
+    on(mut m, DashMsg.SetShadeBrightness { pct: -8 }, mut cmds)
+    assert m.brightness == 0
+    assert m.pending_actions[1u64] == 2000
+
+    m.muted = true
+    on(mut m, DashMsg.SetShadeVolume { pct: 64 }, mut cmds)
+    assert m.vol_media == 64
+    assert !m.muted
+    assert m.pending_actions[2u64] == 4064
+
+    on(mut m, DashMsg.SetShadeVolume { pct: 0 }, mut cmds)
+    assert m.vol_media == 0
+    assert m.pending_actions[3u64] == 4000
+
+    // Clock tap on Home opens shade; Bluetooth tile closes shade and opens Settings -> Connections
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    m.screen = Screen.Home
+    m.settings_section = graphite.SettingsSection.SoundEq
+    step_home(mut sc, m, mut sh, txt)
+    let clock_id = ui.key("home_stack").child("root").child("topbar").child("clock_grp")
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: clock_id })
+    assert m.quick_shade_open
+
+    step_home(mut sc, m, mut sh, txt)
+    dispatch_dash(mut sc, mut m, ui.Input.Tick { now_ns: 500_000_000u64 })
+    let _ = sc.step_with(m, mut sh, txt, draw)
+    let bt_tile = ui.key("home_stack").child("quick_shade").child("band").child("card").child("tiles").child("bt")
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: bt_tile })
+    assert !m.quick_shade_open
+    assert m.screen == Screen.Settings
+    assert m.settings_section == graphite.SettingsSection.Connections
+    assert m.connections_sub == ConnectionsSubView.Overview
+
+    // Shade renders across all 4 screens alongside Volume HUD and toast
+    m.quick_shade_open = true
+    m.volume_hud_visible = true
+    m.status_toast = "Saved"
+
+    m.screen = Screen.Home
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("home_stack").child("quick_shade").child("band").child("card")) is .Some
+    assert sc.rect_of(ui.key("home_stack").child("volume_hud").child("pill")) is .Some
+    assert sc.rect_of(ui.key("home_stack").child("status_toast_overlay").child("pill")) is .Some
+
+    m.screen = Screen.Settings
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("settings_stack").child("quick_shade").child("band").child("card")) is .Some
+    assert sc.rect_of(ui.key("settings_stack").child("volume_hud").child("pill")) is .Some
+    assert sc.rect_of(ui.key("settings_stack").child("status_toast_overlay").child("pill")) is .Some
+
+    m.screen = Screen.AppLibrary
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("app_lib_stack").child("quick_shade").child("band").child("card")) is .Some
+    assert sc.rect_of(ui.key("app_lib_stack").child("volume_hud").child("pill")) is .Some
+    assert sc.rect_of(ui.key("app_lib_stack").child("status_toast_overlay").child("pill")) is .Some
+
+    m.screen = Screen.Files
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("files_stack").child("quick_shade").child("band").child("card")) is .Some
+    assert sc.rect_of(ui.key("files_stack").child("volume_hud").child("pill")) is .Some
+    assert sc.rect_of(ui.key("files_stack").child("status_toast_overlay").child("pill")) is .Some
+}
+
+test "touch-drag upward on Display scrolls Volume HUD row into view" {
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 0u64)
+    // Open Settings -> Display
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.Display
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let y_before: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |mut rt| {
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("display").child("volume_hud")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r.y
+            .None => -1.0
+        }
+    }) { .Some(v) => v, .None => -1.0 }
+    assert y_before > 500.0
+
+    // Swipe finger UP over Display label column (x=380, y: 460 -> 140)
+    let _ = dash_touch(h, 0, 380.0, 460.0)
+    let _ = dash_touch(h, 1, 380.0, 420.0)
+    let _ = dash_touch(h, 1, 380.0, 300.0)
+    let _ = dash_touch(h, 1, 380.0, 140.0)
+    let _ = dash_touch(h, 2, 380.0, 140.0)
+    let _ = dash_frame(h, 16_000_000u64)
+
+    let y_after: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |mut rt| {
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("display").child("volume_hud")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r.y
+            .None => -1.0
+        }
+    }) { .Some(v) => v, .None => -1.0 }
+    assert y_after < y_before - 80.0
 }
