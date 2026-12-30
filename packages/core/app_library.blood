@@ -73,16 +73,61 @@ pub fn apps_for_category(cat: AppCategory) -> Vec<graphite.AppId> {
     apps
 }
 
-priv fn draw_search_icon<Msg>(
-    mut v: ui.View<Msg>,
-    key: str,
-    size: f32,
-    color: ui.Color,
-) {
-    graphite.phosphor_icon(mut v, key, graphite.PhosphorIcon.MagnifyingGlass, size, color)
+priv fn app_title_font() -> ui.Font {
+    ui.Font {
+        scale: 29.0 / 13.0
+        size_pt: 29.0
+        face: ui.FACE_SEMIBOLD
+        explicit_face: true
+        letter_spacing: -0.04 * 29.0
+    }
 }
 
-priv fn row_key_for(row: u64) -> str {
+priv fn app_clock_font() -> ui.Font {
+    ui.Font.sized(21.0, ui.FACE_MEDIUM)
+}
+
+priv fn draw_app_back<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(graphite.c_raised())
+        pressed_bg: .Some(graphite.c_line())
+        corners: ui.CornerShape.Circle
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed { pt: 56.0 }
+            h: .Fixed { pt: 56.0 }
+            align: .Center
+            justify: .Center
+            style: st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        graphite.phosphor_icon(mut v, "ic", graphite.PhosphorIcon.CaretLeft, 22.0, graphite.c_ink())
+    }
+}
+
+pub fn draw_more_dots<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas_static(key, ui.Size.new(size, size)) { mut c =>
+        let st = ui.canvas.StrokeStyle {
+            width: size * 0.16
+            ink: color
+            caps: ui.CAP_ROUND
+        }
+        let y = size * 0.5
+        let r = size * 0.05
+        let xs: [f32; 3] = [size * 0.22, size * 0.5, size * 0.78]
+        let i: i32 = 0
+        while i < 3 {
+            let x = xs[i.to_u64()]
+            c.line(ui.canvas.Pt.new(x - r, y), ui.canvas.Pt.new(x + r, y), st)
+            i += 1
+        }
+    }
+}
+
+fn row_key_for(row: u64) -> str {
     match row {
         0u64 => "row_0"
         1u64 => "row_1"
@@ -90,7 +135,55 @@ priv fn row_key_for(row: u64) -> str {
     }
 }
 
-/// Full-screen `1024×600` App library view with category filter pill and 6-column app grid.
+priv fn draw_legacy_filter<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    category: AppCategory,
+    msg: Msg,
+) {
+    let tray_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        radius: 12.0
+        pad: ui.Insets.all(3.0)
+    })
+    let sel_st = v.style(ui.Style {
+        bg: .Some(graphite.c_line())
+        radius: 9.0
+    })
+    let item_st = v.style(ui.Style {
+        pressed_bg: .Some(graphite.c_raised())
+        radius: 9.0
+    })
+    let labels: [str; 3] = ["All", "Media", "Utilities"]
+    let cats: [AppCategory; 3] = [AppCategory.All, AppCategory.Media, AppCategory.Utilities]
+    v.row("cycle_filter", ui.Box { w: .Hug, h: .Hug, style: tray_st }) { mut v =>
+        v.on_click(msg.clone())
+        let i: i32 = 0
+        while i < 3 {
+            let active = cats[i.to_u64()] == category
+            let st = if active { sel_st } else { item_st }
+            v.row(
+                "item_${i}",
+                ui.Box {
+                    w: .Fixed { pt: 104.0 }
+                    h: .Fixed { pt: 40.0 }
+                    align: .Center
+                    justify: .Center
+                    style: st
+                },
+            ) { mut v =>
+                let txt_st = v.style(ui.Style {
+                    color: .Some(if active { graphite.c_ink() } else { graphite.c_quiet() })
+                    font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
+                    text_trim: ui.TextTrim.Cap
+                })
+                v.text("lbl", labels[i.to_u64()], txt_st)
+            }
+            i += 1
+        }
+    }
+}
+
+/// Full-screen `1024×600` App library view with category filter and 3-column grid.
 pub fn draw_app_library<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
@@ -127,138 +220,110 @@ pub fn draw_app_library_clock_carplay<Msg: std.Clone>(
     on_cycle_filter: Msg,
     on_launch: |graphite.AppId| -> Msg,
 ) {
+    let _ = carplay_connected
+    let _ = on_carplay
     let root_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
-        pad: ui.Insets {
-            left: graphite.SPACE_EDGE
-            top: 18.0
-            right: graphite.SPACE_EDGE
-            bottom: graphite.SPACE_EDGE
-        }
-    })
-    let label_st = v.style(ui.Style {
-        color: .Some(graphite.c_ink())
-        font: graphite.font_meta()
-        text_trim: ui.TextTrim.Cap
-    })
-
-    let is_filtered = !(category is AppCategory.All)
-    let cat_label = app_category_label(category)
-    let icon_fg = if is_filtered { graphite.c_ink() } else { graphite.c_muted() }
-    let text_fg = if is_filtered { graphite.c_ink() } else { graphite.c_quiet() }
-    let pill_st = v.style(ui.Style {
-        bg: .Some(graphite.c_panel())
-        pressed_bg: .Some(graphite.c_raised())
-        radius: graphite.RADIUS_CONTROL
-        pad: ui.Insets.xy(16.0, 0.0)
-    })
-    let filter_lbl_st = v.style(ui.Style {
-        color: .Some(text_fg)
-        font: graphite.font_meta()
-        text_trim: ui.TextTrim.Cap
+        pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 26.0 }
     })
     let title_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
-        font: graphite.font_heading()
+        font: app_title_font()
         text_trim: ui.TextTrim.Cap
     })
     let clk_st = v.style(ui.Style {
         color: .Some(graphite.c_quiet())
-        font: graphite.font_mono(20.0)
+        font: app_clock_font()
         text_trim: ui.TextTrim.Cap
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        radius: 16.0
+        pad: ui.Insets.xy(20.0, 0.0)
+    })
+    let label_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let icon_box_st = v.style(ui.Style {
+        bg: .Some(graphite.c_raised())
+        radius: 14.0
     })
     let apps = apps_for_category(category)
     let count = apps.len()
-    let row_count = (count + APP_LIB_COLS - 1u64) / APP_LIB_COLS
+    let row_count = (count + 2u64) / 3u64
 
     v.col(key, ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
-        v.row(
-            "hdr",
-            ui.Box {
-                w: .Fill
-                h: .Fixed { pt: graphite.HEADER_HEIGHT }
-                align: .Center
-                justify: .SpaceBetween
-            },
-        ) { mut v =>
-            v.row("left", ui.Box { w: .Hug, h: .Hug, gap: graphite.SPACE_GAP, align: .Center }) { mut v =>
-                graphite.back_button(mut v, "back", on_back.clone())
+        v.row("hdr", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                draw_app_back(mut v, "back", on_back.clone())
                 v.text("title", "App library", title_st)
             }
-            let _ = carplay_connected
-            let _ = on_carplay.clone()
-            if clock.len() > 0u64 {
-                v.row("status", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.row("right", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                if clock.len() > 0u64 {
                     v.text("clock", clock.clone(), clk_st)
                 }
             }
-            v.row(
-                "filter",
-                ui.Box {
-                    w: .Fixed { pt: APP_LIB_FILTER_W }
-                    h: .Fixed { pt: APP_LIB_FILTER_H }
-                    gap: 10.0
-                    align: .Center
-                    justify: .Start
-                    style: pill_st
-                },
-            ) { mut v =>
-                v.on_click(on_cycle_filter.clone())
-                draw_search_icon(mut v, "ic", APP_LIB_FILTER_ICON_SIZE, icon_fg)
-                v.text("lbl", cat_label, filter_lbl_st)
-            }
         }
-
-        v.col(
-            "grid",
-            ui.Box {
-                w: .Fill
-                h: .Fill
-                gap: APP_LIB_ROW_GAP
-                align: .Center
-                justify: .Center
-            },
-        ) { mut v =>
-            let r: i32 = 0
-            while r.to_u64() < row_count {
-                let ru = r.to_u64()
-                v.row(
-                    row_key_for(ru),
-                    ui.Box {
-                        w: .Hug
-                        h: .Hug
-                        gap: APP_LIB_COL_GAP
-                        align: .Start
-                        justify: .Center
-                    },
-                ) { mut v =>
-                    let c: i32 = 0
-                    while c.to_u64() < APP_LIB_COLS {
-                        let idx = ru * APP_LIB_COLS + c.to_u64()
-                        if idx < count {
-                            let id = apps[idx]
-                            let tile_key = graphite.app_key_name(id)
-                            let label = graphite.app_label(id)
-                            let launch_msg = on_launch(id)
-                            v.col(
-                                tile_key,
-                                ui.Box {
-                                    w: .Fixed { pt: APP_LIB_TILE_SIZE }
-                                    h: .Hug
-                                    gap: APP_LIB_TILE_GAP
-                                    align: .Center
-                                },
-                            ) { mut v =>
-                                graphite.app_key(mut v, "icon", id, APP_LIB_TILE_SIZE, launch_msg.clone())
-                                v.text("lbl", label, label_st)
-                            }
-                        }
-                        c += 1
+        v.row("spacer_filter", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 } }) { mut v => {} }
+        v.row("filter_strip", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, align: .Center, justify: .Start }) { mut v =>
+            draw_legacy_filter(mut v, category, on_cycle_filter.clone())
+        }
+        v.row("spacer_grid", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 } }) { mut v => {} }
+        let grid_g = v.open_scroll("grid", ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+        let r: i32 = 0
+        while r.to_u64() < row_count {
+            let ru = r.to_u64()
+            let row_g = v.open_row(row_key_for(ru), ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Start })
+            let c: i32 = 0
+            while c < 3 {
+                let idx = ru * 3u64 + c.to_u64()
+                if idx < count {
+                    let id = apps[idx]
+                    let tile_key = graphite.app_key_name(id)
+                    let launch_msg = on_launch(id)
+                    let tile_g = v.open_row(
+                        tile_key,
+                        ui.Box {
+                            w: .Fill
+                            h: .Fixed { pt: 128.0 }
+                            gap: 16.0
+                            align: .Center
+                            style: card_st
+                        },
+                    )
+                    v.on_click(launch_msg.clone())
+                    let ib = v.open_row(
+                        "ic_box",
+                        ui.Box {
+                            w: .Fixed { pt: 52.0 }
+                            h: .Fixed { pt: 52.0 }
+                            align: .Center
+                            justify: .Center
+                            style: icon_box_st
+                        },
+                    )
+                    v.on_click(launch_msg.clone())
+                    v.canvas("glyph", ui.Size.new(24.0, 24.0)) { mut c, _ =>
+                        graphite.draw_graphite_icon(mut c, graphite.GraphiteIcon.Apps, 24.0, graphite.c_hero_badge())
                     }
+                    v.end(move ib)
+                    let lbl_g = v.open_row("lbl_hit", ui.Box { w: .Hug, h: .Hug, align: .Center })
+                    v.on_click(launch_msg.clone())
+                    v.text("lbl", graphite.app_label(id), label_st)
+                    v.end(move lbl_g)
+                    v.end(move tile_g)
+                } else {
+                    let sp = v.open_col("spacer_${c}", ui.Box { w: .Fill, h: .Fixed { pt: 128.0 } })
+                    v.end(move sp)
                 }
-                r += 1
+                c += 1
             }
+            v.end(move row_g)
+            r += 1
         }
+        v.end(move grid_g)
     }
 }
 
@@ -314,6 +379,7 @@ pub struct AppsModel {
     pub search_query: str = ""
     pub details_open: bool = false
     pub details_package: str = ""
+    pub manage_open: bool = false
     pub default_home: bool = true
 }
 
@@ -599,12 +665,24 @@ pub fn AppsModel.open_details(mut m: AppsModel, pkg: str) {
     if AppsModel.find_package(m, pkg) >= 0 {
         m.details_open = true
         m.details_package = pkg.clone()
+        m.manage_open = false
     }
 }
 
 pub fn AppsModel.close_details(mut m: AppsModel) {
     m.details_open = false
     m.details_package = ""
+    m.manage_open = false
+}
+
+pub fn AppsModel.open_manage(mut m: AppsModel) {
+    if m.details_open {
+        m.manage_open = true
+    }
+}
+
+pub fn AppsModel.close_manage(mut m: AppsModel) {
+    m.manage_open = false
 }
 
 priv fn draw_app_star<Msg>(
@@ -637,51 +715,289 @@ priv fn draw_app_star<Msg>(
     }
 }
 
-priv fn app_category_icon(category: str) -> graphite.PhosphorIcon {
-    if category == "Nav" {
-        graphite.PhosphorIcon.NavigationArrow
-    } else if category == "Media" {
-        graphite.PhosphorIcon.MusicNotes
-    } else if category == "System" {
-        graphite.PhosphorIcon.GearSix
+priv fn app_builtin_id(label: str, pkg: str) -> Option<graphite.AppId> {
+    if ci_contains(label.clone(), "calendar") || ci_contains(pkg.clone(), "calendar") {
+        .Some(graphite.AppId.Calendar)
+    } else if ci_contains(label.clone(), "carplay")
+        || ci_contains(label.clone(), "zlink")
+        || ci_contains(pkg.clone(), "zlink")
+        || ci_contains(pkg.clone(), "carlink")
+    {
+        .Some(graphite.AppId.CarPlay)
+    } else if ci_contains(label.clone(), "clock")
+        || ci_contains(pkg.clone(), "deskclock")
+        || ci_contains(pkg.clone(), "clock")
+    {
+        .Some(graphite.AppId.Clock)
+    } else if ci_contains(label.clone(), "equalizer")
+        || ci_contains(label.clone(), "audiofx")
+        || ci_contains(pkg.clone(), "equalizer")
+    {
+        .Some(graphite.AppId.Equalizer)
+    } else if ci_contains(label.clone(), "files")
+        || ci_contains(pkg.clone(), "filemanager")
+        || ci_contains(pkg.clone(), "documentsui")
+    {
+        .Some(graphite.AppId.Files)
+    } else if ci_contains(label.clone(), "gallery")
+        || ci_contains(label.clone(), "photos")
+        || ci_contains(pkg.clone(), "gallery")
+    {
+        .Some(graphite.AppId.Gallery)
+    } else if ci_contains(label.clone(), "maps")
+        || ci_contains(label.clone(), "waze")
+        || ci_contains(label.clone(), "osmand")
+        || ci_contains(pkg.clone(), "maps")
+    {
+        .Some(graphite.AppId.Maps)
+    } else if ci_contains(label.clone(), "music")
+        || ci_contains(label.clone(), "spotify")
+        || ci_contains(label.clone(), "poweramp")
+        || ci_contains(pkg.clone(), "music")
+    {
+        .Some(graphite.AppId.Music)
+    } else if ci_contains(label.clone(), "newpipe") || ci_contains(pkg.clone(), "newpipe") {
+        .Some(graphite.AppId.NewPipe)
+    } else if ci_contains(label.clone(), "youtube") || ci_contains(pkg.clone(), "youtube") {
+        .Some(graphite.AppId.YouTube)
+    } else if ci_contains(label.clone(), "terminal")
+        || ci_contains(label.clone(), "dev tools")
+        || ci_contains(pkg.clone(), "development")
+        || ci_contains(pkg.clone(), "termux")
+    {
+        .Some(graphite.AppId.Terminal)
+    } else if ci_contains(label.clone(), "settings") || ci_contains(pkg.clone(), ".settings") {
+        .Some(graphite.AppId.Settings)
     } else {
-        graphite.PhosphorIcon.SquaresFour
+        .None
     }
 }
 
-priv fn app_filter_pill<Msg: std.Clone>(
+@derive(Copy, Eq)
+priv enum CustomAppGlyph {
+    None
+    Camera
+    Contacts
+    Globe
+}
+
+priv fn app_custom_glyph(label: str, pkg: str) -> (CustomAppGlyph, ui.Color) {
+    if ci_contains(label.clone(), "camera") || ci_contains(pkg.clone(), "camera") {
+        (CustomAppGlyph.Camera, ui.Color.srgb(0x76u8, 0xD2u8, 0xB0u8, 1.0))
+    } else if ci_contains(label.clone(), "contact")
+        || ci_contains(label.clone(), "people")
+        || ci_contains(pkg.clone(), "contacts")
+    {
+        (CustomAppGlyph.Contacts, ui.Color.srgb(0xA7u8, 0xB4u8, 0xC4u8, 1.0))
+    } else if ci_contains(label.clone(), "locale")
+        || ci_contains(label.clone(), "language")
+        || ci_contains(pkg.clone(), "customlocale")
+    {
+        (CustomAppGlyph.Globe, ui.Color.srgb(0x82u8, 0xAAu8, 0xFFu8, 1.0))
+    } else {
+        (CustomAppGlyph.None, graphite.c_hero_badge())
+    }
+}
+
+priv fn draw_custom_app_glyph<Msg>(
     mut v: ui.View<Msg>,
-    filter: AppFilter,
-    active: AppFilter,
+    key: str,
+    glyph: CustomAppGlyph,
+    size: f32,
+    color: ui.Color,
+) {
+    v.canvas_static(key, ui.Size.new(size, size)) { mut c =>
+        let s = size / 24.0
+        let st = ui.canvas.StrokeStyle {
+            width: std.num.max<f32>(1.5, 1.85 * s)
+            ink: color
+            caps: ui.CAP_ROUND
+        }
+        match glyph {
+            CustomAppGlyph.Camera => {
+                // Rounded camera body + top viewfinder trapezoid + centered circular lens.
+                c.line(ui.canvas.Pt.new(4.5 * s, 7.5 * s), ui.canvas.Pt.new(8.0 * s, 7.5 * s), st)
+                c.line(ui.canvas.Pt.new(8.0 * s, 7.5 * s), ui.canvas.Pt.new(9.5 * s, 5.0 * s), st)
+                c.line(ui.canvas.Pt.new(9.5 * s, 5.0 * s), ui.canvas.Pt.new(14.5 * s, 5.0 * s), st)
+                c.line(ui.canvas.Pt.new(14.5 * s, 5.0 * s), ui.canvas.Pt.new(16.0 * s, 7.5 * s), st)
+                c.line(ui.canvas.Pt.new(16.0 * s, 7.5 * s), ui.canvas.Pt.new(19.5 * s, 7.5 * s), st)
+                c.arc(ui.canvas.Pt.new(19.5 * s, 9.5 * s), 2.0 * s, -1.57080, 0.0, st)
+                c.line(ui.canvas.Pt.new(21.5 * s, 9.5 * s), ui.canvas.Pt.new(21.5 * s, 17.5 * s), st)
+                c.arc(ui.canvas.Pt.new(19.5 * s, 17.5 * s), 2.0 * s, 0.0, 1.57080, st)
+                c.line(ui.canvas.Pt.new(19.5 * s, 19.5 * s), ui.canvas.Pt.new(4.5 * s, 19.5 * s), st)
+                c.arc(ui.canvas.Pt.new(4.5 * s, 17.5 * s), 2.0 * s, 1.57080, 3.14159, st)
+                c.line(ui.canvas.Pt.new(2.5 * s, 17.5 * s), ui.canvas.Pt.new(2.5 * s, 9.5 * s), st)
+                c.arc(ui.canvas.Pt.new(4.5 * s, 9.5 * s), 2.0 * s, 3.14159, 4.71239, st)
+                c.arc(ui.canvas.Pt.new(12.0 * s, 13.5 * s), 3.4 * s, 0.0, 6.28318, st)
+            }
+            CustomAppGlyph.Contacts => {
+                // Person silhouette: circular head + clean curved shoulders arc.
+                c.arc(ui.canvas.Pt.new(12.0 * s, 8.2 * s), 3.8 * s, 0.0, 6.28318, st)
+                c.arc(ui.canvas.Pt.new(12.0 * s, 21.5 * s), 7.6 * s, 3.56, 5.86, st)
+            }
+            CustomAppGlyph.Globe => {
+                // Globe: outer circle, horizontal equator, and twin vertical meridian arcs.
+                c.arc(ui.canvas.Pt.new(12.0 * s, 12.0 * s), 9.0 * s, 0.0, 6.28318, st)
+                c.line(ui.canvas.Pt.new(3.2 * s, 12.0 * s), ui.canvas.Pt.new(20.8 * s, 12.0 * s), st)
+                c.arc(ui.canvas.Pt.new(18.0 * s, 12.0 * s), 10.8167 * s, 2.1588, 4.1244, st)
+                c.arc(ui.canvas.Pt.new(6.0 * s, 12.0 * s), 10.8167 * s, -0.9828, 0.9828, st)
+            }
+            CustomAppGlyph.None => {}
+        }
+    }
+}
+
+priv fn app_entry_phosphor(label: str, pkg: str, category: str) -> (graphite.PhosphorIcon, ui.Color) {
+    if ci_contains(label.clone(), "download") || ci_contains(pkg.clone(), "download") {
+        (graphite.PhosphorIcon.DownloadSimple, ui.Color.srgb(0x6Fu8, 0xB3u8, 0xF2u8, 1.0))
+    } else if ci_contains(label.clone(), "calculator") || ci_contains(pkg.clone(), "calculator") {
+        (graphite.PhosphorIcon.DotsNine, ui.Color.srgb(0xE8u8, 0xB8u8, 0x6Du8, 1.0))
+    } else if ci_contains(label.clone(), "phone")
+        || ci_contains(label.clone(), "dialer")
+        || ci_contains(pkg.clone(), "dialer")
+    {
+        (graphite.PhosphorIcon.SpeakerHigh, ui.Color.srgb(0x76u8, 0xD2u8, 0xB0u8, 1.0))
+    } else if ci_contains(label.clone(), "video")
+        || ci_contains(label.clone(), "movie")
+        || ci_contains(label.clone(), "vlc")
+        || ci_contains(pkg.clone(), "vlc")
+    {
+        (graphite.PhosphorIcon.FilmStrip, ui.Color.srgb(0xE0u8, 0x7Au8, 0x5Fu8, 1.0))
+    } else if ci_contains(label.clone(), "browser")
+        || ci_contains(label.clone(), "chrome")
+        || ci_contains(label.clone(), "firefox")
+    {
+        (graphite.PhosphorIcon.WifiHigh, ui.Color.srgb(0x6Fu8, 0xB3u8, 0xF2u8, 1.0))
+    } else if ci_contains(label.clone(), "radio") || ci_contains(label.clone(), "podcast") {
+        (graphite.PhosphorIcon.Waveform, ui.Color.srgb(0xC7u8, 0x92u8, 0xEAu8, 1.0))
+    } else if ci_contains(label.clone(), "obd")
+        || ci_contains(label.clone(), "torque")
+        || ci_contains(label.clone(), "car")
+    {
+        (graphite.PhosphorIcon.Car, ui.Color.srgb(0x76u8, 0xD2u8, 0xB0u8, 1.0))
+    } else if ci_contains(label.clone(), "api") || ci_contains(label.clone(), "demo") {
+        (graphite.PhosphorIcon.PlayCircle, ui.Color.srgb(0x82u8, 0xAAu8, 0xFFu8, 1.0))
+    } else if category == "Nav" {
+        (graphite.PhosphorIcon.NavigationArrow, ui.Color.srgb(0x76u8, 0xD2u8, 0xB0u8, 1.0))
+    } else if category == "Media" {
+        (graphite.PhosphorIcon.MusicNotes, ui.Color.srgb(0xE0u8, 0x7Au8, 0x5Fu8, 1.0))
+    } else {
+        (graphite.PhosphorIcon.SquaresFour, graphite.c_hero_badge())
+    }
+}
+
+priv fn app_filter_item<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    active: bool,
     msg: Msg,
 ) {
-    let is_active = filter == active
-    let st = v.style(ui.Style {
-        bg: .Some(if is_active { graphite.c_line() } else { graphite.c_base() })
-        pressed_bg: .Some(graphite.c_raised())
+    let item_st = v.style(ui.Style {
+        bg: if active { .Some(graphite.c_line()) } else { .None }
+        pressed_bg: if active { .None } else { .Some(graphite.c_raised()) }
         radius: 9.0
     })
-    let txt = v.style(ui.Style {
-        color: .Some(if is_active { graphite.c_ink() } else { graphite.c_quiet() })
-        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+    let txt_st = v.style(ui.Style {
+        color: .Some(if active { graphite.c_ink() } else { graphite.c_quiet() })
+        font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
     })
     v.row(
-        app_filter_key(filter),
+        key,
         ui.Box {
-            w: .Fixed { pt: APP_LIB_FILTER_PILL_W }
-            h: .Fixed { pt: APP_LIB_FILTER_PILL_H }
+            w: .Fixed { pt: 104.0 }
+            h: .Fixed { pt: 40.0 }
             align: .Center
             justify: .Center
-            style: st
+            style: item_st
         },
     ) { mut v =>
         v.on_click(msg.clone())
-        v.text("lbl", app_filter_label(filter), txt)
+        v.text("lbl", label, txt_st)
     }
 }
 
-/// Dynamic scrollable App Library with search, filter pills, pinned favorites, and Manage buttons.
+priv fn app_filter_choice<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    active: AppFilter,
+    on_all: Msg,
+    on_pinned: Msg,
+    on_user: Msg,
+    on_system: Msg,
+) {
+    let tray_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        radius: 12.0
+        pad: ui.Insets.all(3.0)
+    })
+    v.row("filters", ui.Box { w: .Hug, h: .Hug, style: tray_st }) { mut v =>
+        app_filter_item(mut v, "filter_all", "All", active == AppFilter.All, on_all)
+        app_filter_item(mut v, "filter_pinned", "Pinned", active == AppFilter.Pinned, on_pinned)
+        app_filter_item(mut v, "filter_user", "User", active == AppFilter.User, on_user)
+        app_filter_item(mut v, "filter_system", "System", active == AppFilter.System, on_system)
+    }
+}
+
+priv fn app_search_bar<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    query: str,
+    on_edit: Msg,
+    on_clear: Msg,
+) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        radius: 12.0
+        pad: ui.Insets { left: 16.0, top: 0.0, right: 6.0, bottom: 0.0 }
+    })
+    let query_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let clear_st = v.style(ui.Style {
+        bg: .Some(graphite.c_raised())
+        pressed_bg: .Some(graphite.c_raised_pressed())
+        radius: 12.0
+    })
+    let clear_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(20.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    v.row(
+        "search_bar",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 46.0 }
+            gap: 10.0
+            align: .Center
+            style: bar_st
+        },
+    ) { mut v =>
+        let field = v.open_row("field", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 10.0, align: .Center })
+        v.on_click(on_edit.clone())
+        graphite.phosphor_icon(mut v, "ic", graphite.PhosphorIcon.MagnifyingGlass, 20.0, graphite.c_quiet())
+        v.text("query", query, query_st)
+        v.end(move field)
+        let clear = v.open_row(
+            "clear_search",
+            ui.Box {
+                w: .Fixed { pt: 44.0 }
+                h: .Fixed { pt: 44.0 }
+                align: .Center
+                justify: .Center
+                style: clear_st
+            },
+        )
+        v.on_click(on_clear.clone())
+        v.text("x", "×", clear_txt_st)
+        v.end(move clear)
+    }
+}
+
+/// Dynamic App Library with clean header, Choice filter strip, 3-column app tiles,
+/// live search bar, pinned favorites, and a `•••` details affordance per app.
 pub fn draw_app_library_dynamic<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
@@ -695,96 +1011,58 @@ pub fn draw_app_library_dynamic<Msg: std.Clone>(
     let _ = carplay_connected
     let root_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
-        pad: ui.Insets {
-            left: graphite.SPACE_EDGE
-            top: 18.0
-            right: graphite.SPACE_EDGE
-            bottom: graphite.SPACE_EDGE
-        }
+        pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 26.0 }
     })
     let title_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
-        font: graphite.font_heading()
+        font: app_title_font()
         text_trim: ui.TextTrim.Cap
     })
     let clk_st = v.style(ui.Style {
         color: .Some(graphite.c_quiet())
-        font: graphite.font_mono(20.0)
+        font: app_clock_font()
         text_trim: ui.TextTrim.Cap
     })
-    let label_st = v.style(ui.Style {
-        color: .Some(graphite.c_ink())
-        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
-        text_trim: ui.TextTrim.Cap
-    })
-    let sub_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
-        text_trim: ui.TextTrim.Cap
+    let search_btn_st = v.style(ui.Style {
+        bg: .Some(if model.search_query.len() > 0u64 { graphite.c_active_tint() } else { ui.Color.srgb(0x26u8, 0x26u8, 0x26u8, 1.0) })
+        pressed_bg: .Some(if model.search_query.len() > 0u64 { graphite.c_active_tint_pressed() } else { graphite.c_raised() })
+        radius: 15.0
     })
     let card_st = v.style(ui.Style {
         bg: .Some(graphite.c_panel())
         radius: 16.0
-        pad: ui.Insets.xy(12.0, 10.0)
+        pad: ui.Insets.xy(20.0, 0.0)
     })
     let open_st = v.style(ui.Style {
+        pressed_opacity: .Some(0.72)
+        clip_children: true
+    })
+    let more_st = v.style(ui.Style {
         pressed_bg: .Some(graphite.c_raised())
-        radius: 10.0
+        radius: 12.0
     })
     let icon_box_st = v.style(ui.Style {
         bg: .Some(graphite.c_raised())
-        radius: 12.0
+        radius: 14.0
     })
-    let search_btn_st = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(0x26u8, 0x26u8, 0x26u8, 1.0))
-        pressed_bg: .Some(graphite.c_raised())
-        radius: 15.0
-    })
-    let manage_st = v.style(ui.Style {
-        bg: .Some(graphite.c_raised())
-        pressed_bg: .Some(graphite.c_line())
-        radius: 12.0
-        pad: ui.Insets.xy(10.0, 0.0)
-    })
-    let manage_txt = v.style(ui.Style {
+    let label_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
-        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+        font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD)
         text_trim: ui.TextTrim.Cap
     })
-    let chip_st = v.style(ui.Style {
-        bg: .Some(graphite.c_active_tint())
-        radius: 12.0
-        pad: ui.Insets.xy(12.0, 0.0)
-    })
-    let chip_txt = v.style(ui.Style {
-        color: .Some(graphite.c_ink())
-        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+    let empty_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
     })
 
-    v.col(key, ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
-        v.row(
-            "hdr",
-            ui.Box {
-                w: .Fill
-                h: .Fixed { pt: graphite.HEADER_HEIGHT }
-                align: .Center
-                justify: .SpaceBetween
-            },
-        ) { mut v =>
-            v.row("left", ui.Box { w: .Hug, h: .Hug, gap: graphite.SPACE_GAP, align: .Center }) { mut v =>
-                graphite.back_button(mut v, "back", actions.on_back.clone())
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                draw_app_back(mut v, "back", actions.on_back.clone())
                 v.text("title", "App library", title_st)
             }
-            v.row("status", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-                if clock.len() > 0u64 {
-                    v.text("clock", clock.clone(), clk_st)
-                }
-            }
-            v.row(
-                "filter",
-                ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center },
-            ) { mut v =>
+            v.row("right", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
                 v.row(
                     "search_btn",
                     ui.Box {
@@ -798,126 +1076,133 @@ pub fn draw_app_library_dynamic<Msg: std.Clone>(
                     v.on_click(actions.on_search.clone())
                     graphite.phosphor_icon(mut v, "ic", graphite.PhosphorIcon.MagnifyingGlass, 24.0, graphite.c_ink())
                 }
-                app_filter_pill(mut v, .All, model.filter, actions.on_filter_all.clone())
-                app_filter_pill(mut v, .Pinned, model.filter, actions.on_filter_pinned.clone())
-                app_filter_pill(mut v, .User, model.filter, actions.on_filter_user.clone())
-                app_filter_pill(mut v, .System, model.filter, actions.on_filter_system.clone())
-            }
-        }
-
-        if model.search_query.len() > 0u64 {
-            v.row(
-                "search_chip",
-                ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Start },
-            ) { mut v =>
-                v.row(
-                    "chip",
-                    ui.Box {
-                        w: .Hug
-                        h: .Fixed { pt: 32.0 }
-                        gap: 10.0
-                        align: .Center
-                        justify: .Center
-                        style: chip_st
-                    },
-                ) { mut v =>
-                    v.on_click(actions.on_clear_search.clone())
-                    v.text("lbl", "Search: ${model.search_query}", chip_txt)
-                    v.text("clear", "×", chip_txt)
+                if clock.len() > 0u64 {
+                    v.text("clock", clock.clone(), clk_st)
                 }
             }
         }
 
+        v.row("spacer_filter", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 } }) { mut v => {} }
+        v.row(
+            "filter_strip",
+            ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 12.0, align: .Center, justify: .Start },
+        ) { mut v =>
+            app_filter_choice(
+                mut v,
+                model.filter,
+                actions.on_filter_all.clone(),
+                actions.on_filter_pinned.clone(),
+                actions.on_filter_user.clone(),
+                actions.on_filter_system.clone(),
+            )
+            if model.search_query.len() > 0u64 {
+                app_search_bar(
+                    mut v,
+                    model.search_query.clone(),
+                    actions.on_search.clone(),
+                    actions.on_clear_search.clone(),
+                )
+            }
+        }
+        v.row("spacer_grid", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 } }) { mut v => {} }
+
         let visible = AppsModel.filtered_indices(model)
         let count = visible.len()
         if count == 0u64 {
-            v.col(
-                "empty",
-                ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center },
-            ) { mut v =>
-                v.text("lbl", "No apps match this view", sub_st)
+            v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("lbl", "No apps match this view", empty_st)
             }
         } else {
-            let row_count = (count + APP_CARD_COLS - 1u64) / APP_CARD_COLS
-            let grid_g = v.open_scroll("grid", ui.Box { w: .Fill, h: .Fill, gap: APP_CARD_GAP })
+            let row_count = (count + 2u64) / 3u64
+            let grid_g = v.open_scroll("grid", ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
             let r: i32 = 0
             let visible_ix: u64 = 0u64
             while r.to_u64() < row_count {
                 let ru = r.to_u64()
                 let row_g = v.open_row(
                     row_key_for(ru),
-                    ui.Box { w: .Fill, h: .Hug, gap: APP_CARD_GAP, align: .Start },
+                    ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Start },
                 )
                 let c: i32 = 0
-                while c.to_u64() < APP_CARD_COLS {
+                while c < 3 {
                     if visible_ix < count {
                         let source_idx = visible[visible_ix]
                         let e = model.entries[source_idx]
                         let launch_msg = on_launch(e.package_name.clone())
                         let manage_msg = on_manage(e.package_name.clone())
                         let tile_key = "tile_${visible_ix}"
-                        let card_g = v.open_col(
+                        let tile_g = v.open_row(
                             tile_key,
                             ui.Box {
                                 w: .Fill
-                                h: .Fixed { pt: APP_CARD_H }
-                                gap: 8.0
+                                h: .Fixed { pt: 128.0 }
+                                gap: 12.0
+                                align: .Center
+                                justify: .SpaceBetween
                                 style: card_st
                             },
                         )
                         let open_g = v.open_row(
                             "open",
-                            ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: open_st },
+                            ui.Box { w: .Fill, h: .Fixed { pt: 128.0 }, gap: 16.0, align: .Center, style: open_st },
                         )
                         v.on_click(launch_msg.clone())
-                        let ib_g = v.open_row(
-                            "ic_box",
+                        match app_builtin_id(e.label.clone(), e.package_name.clone()) {
+                            .Some(builtin_id) => {
+                                graphite.app_key(mut v, "ic_box", builtin_id, 52.0, launch_msg.clone())
+                            }
+                            .None => {
+                                let custom = app_custom_glyph(e.label.clone(), e.package_name.clone())
+                                let ib_g = v.open_row(
+                                    "ic_box",
+                                    ui.Box {
+                                        w: .Fixed { pt: 52.0 }
+                                        h: .Fixed { pt: 52.0 }
+                                        align: .Center
+                                        justify: .Center
+                                        style: icon_box_st
+                                    },
+                                )
+                                v.on_click(launch_msg.clone())
+                                if custom.0 != CustomAppGlyph.None {
+                                    draw_custom_app_glyph(mut v, "ic", custom.0, 24.0, custom.1)
+                                } else {
+                                    let pair = app_entry_phosphor(
+                                        e.label.clone(),
+                                        e.package_name.clone(),
+                                        e.category_tag.clone(),
+                                    )
+                                    graphite.phosphor_icon(mut v, "ic", pair.0, 24.0, pair.1)
+                                }
+                                v.end(move ib_g)
+                            }
+                        }
+                        let copy_g = v.open_row("copy", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+                        v.on_click(launch_msg.clone())
+                        v.text("lbl", e.label.clone(), label_st)
+                        if e.favorite {
+                            draw_app_star(mut v, "star", 14.0, graphite.c_hero_badge())
+                        }
+                        v.end(move copy_g)
+                        v.end(move open_g)
+
+                        let more_g = v.open_row(
+                            "more",
                             ui.Box {
                                 w: .Fixed { pt: 44.0 }
                                 h: .Fixed { pt: 44.0 }
                                 align: .Center
                                 justify: .Center
-                                style: icon_box_st
-                            },
-                        )
-                        graphite.phosphor_icon(mut v, "ic", app_category_icon(e.category_tag.clone()), 24.0, graphite.c_active_soft())
-                        v.end(move ib_g)
-                        let copy_g = v.open_col("copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 })
-                        v.text("lbl", e.label.clone(), label_st)
-                        v.text("sub", e.category_tag.clone(), sub_st)
-                        v.end(move copy_g)
-                        v.end(move open_g)
-
-                        let act_g = v.open_row(
-                            "actions",
-                            ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, justify: .SpaceBetween },
-                        )
-                        let fav_row = v.open_row("fav", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center })
-                        if e.favorite {
-                            draw_app_star(mut v, "star", 16.0, graphite.c_active_soft())
-                            v.text("pin_lbl", "Pinned", sub_st)
-                        } else {
-                            v.text("ver", "v${e.version}", sub_st)
-                        }
-                        v.end(move fav_row)
-                        let mg = v.open_row(
-                            "manage",
-                            ui.Box {
-                                w: .Hug
-                                h: .Fixed { pt: 34.0 }
-                                align: .Center
-                                justify: .Center
-                                style: manage_st
+                                style: more_st
                             },
                         )
                         v.on_click(manage_msg.clone())
-                        v.text("lbl", "Manage", manage_txt)
-                        v.end(move mg)
-                        v.end(move act_g)
-                        v.end(move card_g)
+                        draw_more_dots(mut v, "dots", 20.0, graphite.c_quiet())
+                        v.end(move more_g)
+                        v.end(move tile_g)
                         visible_ix += 1u64
                     } else {
-                        let sp = v.open_col("spacer_${c}", ui.Box { w: .Fill, h: .Hug })
+                        let sp = v.open_col("spacer_${c}", ui.Box { w: .Fill, h: .Fixed { pt: 128.0 } })
                         v.end(move sp)
                     }
                     c += 1
@@ -930,52 +1215,52 @@ pub fn draw_app_library_dynamic<Msg: std.Clone>(
     }
 }
 
-priv fn app_detail_button<Msg: std.Clone>(
+priv fn app_meta_text(e: AppEntry) -> str {
+    if e.is_system {
+        "Version ${e.version} · System app"
+    } else {
+        "Version ${e.version} · User app"
+    }
+}
+
+priv fn app_manage_row<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
     label: str,
-    tone: graphite.CompactTone,
-    width: f32,
-    enabled: bool,
+    status: str,
+    danger: bool,
     msg: Msg,
 ) {
-    if enabled {
-        graphite.compact_button(mut v, key, label, tone, true, width, false, msg)
-    } else {
-        let txt = v.style(ui.Style {
-            color: .Some(graphite.c_muted())
-            font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
-            text_trim: ui.TextTrim.Cap
-        })
-        let body_st = v.style(ui.Style {
-            bg: .Some(graphite.c_raised())
-            radius: 12.0
-            opacity: 0.38
-            pad: ui.Insets.xy(16.0, 0.0)
-        })
-        v.row(
-            key,
-            ui.Box {
-                w: if width > 0.0 { .Fixed { pt: width } } else { .Hug }
-                h: .Fixed { pt: 56.0 }
-                align: .Center
-                justify: .Center
-            },
-        ) { mut v =>
-            v.row(
-                "body",
-                ui.Box {
-                    w: if width > 0.0 { .Fill } else { .Hug }
-                    h: .Fixed { pt: 56.0 }
-                    align: .Center
-                    justify: .Center
-                    style: body_st
-                },
-            ) { mut v =>
-                v.text("lbl", label, txt)
-            }
+    let lbl_st = v.style(ui.Style {
+        color: .Some(if danger { graphite.c_danger() } else { graphite.c_ink() })
+        font: ui.Font.sized(19.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let status_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let row = v.open_row(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 68.0 }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+            pad: ui.Insets.xy(4.0, 0.0)
+        },
+    )
+    v.on_click(msg.clone())
+    v.text("lbl", label, lbl_st)
+    v.row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        if status.len() > 0u64 {
+            v.text("status", status, status_st)
         }
+        graphite.phosphor_icon(mut v, "chev", graphite.PhosphorIcon.CaretRight, 18.0, graphite.c_quiet())
     }
+    v.end(move row)
 }
 
 pub fn app_details_modal<Msg: std.Clone>(
@@ -985,14 +1270,15 @@ pub fn app_details_modal<Msg: std.Clone>(
     on_close: Msg,
     on_launch: Msg,
     on_toggle_favorite: Msg,
+    manage_open: bool,
+    on_open_manage: Msg,
+    on_close_manage: Msg,
     on_force_stop: Msg,
     on_clear_cache: Msg,
     on_uninstall: Msg,
 ) {
     let e_label = entry.label.clone()
-    let e_pkg = entry.package_name.clone()
     let e_ver = entry.version.clone()
-    let e_cat = entry.category_tag.clone()
     let e_sys = entry.is_system
     let e_prot = entry.is_protected
     let e_fav = entry.favorite
@@ -1009,7 +1295,10 @@ pub fn app_details_modal<Msg: std.Clone>(
         border_w: 1.0
         border: .Some(ui.Color.srgb(0x34u8, 0x34u8, 0x34u8, 1.0))
         radius: graphite.RADIUS_PANEL
-        pad: ui.Insets.all(20.0)
+        pad: ui.Insets.all(22.0)
+        shadow_blur: 32.0
+        shadow_dy: 12.0
+        shadow_alpha: 0.40
     })
     let title_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
@@ -1022,25 +1311,18 @@ pub fn app_details_modal<Msg: std.Clone>(
         }
         text_trim: ui.TextTrim.Cap
     })
-    let mono_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: graphite.font_mono(16.0)
-        text_trim: ui.TextTrim.Cap
-    })
     let meta_st = v.style(ui.Style {
         color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
+        font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
     })
-    let badge_st = v.style(ui.Style {
-        bg: .Some(graphite.c_raised())
-        radius: 10.0
-        pad: ui.Insets.xy(10.0, 4.0)
-    })
-    let badge_txt = v.style(ui.Style {
+    let row_lbl_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
-        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+        font: ui.Font.sized(19.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
+    })
+    let divider_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0x36u8, 0x36u8, 0x36u8, 1.0))
     })
 
     let root_g = v.open_col(key, ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
@@ -1057,57 +1339,118 @@ pub fn app_details_modal<Msg: std.Clone>(
 
     let card_g = v.open_col(
         "card",
-        ui.Box { w: .Fixed { pt: 620.0 }, h: .Hug, gap: 20.0, style: card_st },
+        ui.Box { w: .Fixed { pt: 540.0 }, h: .Hug, gap: 20.0, style: card_st },
     )
 
-    let hdr_g = v.open_row("header", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center })
-    v.text("title", e_label.clone(), title_st)
-    v.end(move hdr_g)
-
-    let body_g = v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 12.0 })
-    let info_g = v.open_col("info", ui.Box { w: .Fill, h: .Hug, gap: 6.0 })
-    v.text("pkg", e_pkg.clone(), mono_st)
-    v.text("meta", "Version ${e_ver} · ${e_cat}", meta_st)
-    let badges_g = v.open_row("badges", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center })
-    if e_sys {
-        let sb = v.open_row("sys_badge", ui.Box { w: .Hug, h: .Hug, style: badge_st })
-        v.text("lbl", "System app", badge_txt)
-        v.end(move sb)
-    }
-    if e_prot {
-        let pb = v.open_row("prot_badge", ui.Box { w: .Hug, h: .Hug, style: badge_st })
-        v.text("lbl", "Protected", badge_txt)
-        v.end(move pb)
-    }
-    v.end(move badges_g)
-    v.end(move info_g)
-
-    let actions_g = v.open_col("actions", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
-    let row1_g = v.open_row("row_primary", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center })
-    app_detail_button(mut v, "launch", "Launch", graphite.CompactTone.Primary, 0.0, true, on_launch.clone())
-    let fav_label = if e_fav { "Unpin favorite" } else { "Pin favorite" }
-    app_detail_button(mut v, "favorite", fav_label, graphite.CompactTone.Normal, 0.0, true, on_toggle_favorite.clone())
-    v.end(move row1_g)
-    let row2_g = v.open_row("row_manage", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center })
-    app_detail_button(mut v, "force_stop", "Force stop", graphite.CompactTone.Danger, 0.0, !e_prot, on_force_stop.clone())
-    app_detail_button(mut v, "clear_cache", "Clear cache", graphite.CompactTone.Normal, 0.0, !e_prot, on_clear_cache.clone())
-    app_detail_button(mut v, "uninstall", "Uninstall", graphite.CompactTone.Danger, 0.0, !e_prot && !e_sys, on_uninstall.clone())
-    v.end(move row2_g)
-    v.end(move actions_g)
-    v.end(move body_g)
-
-    let foot_g = v.open_row("footer", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .End })
+    let hdr_g = v.open_row(
+        "header",
+        ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, justify: .SpaceBetween },
+    )
+    v.text("title", if manage_open { "Manage app" } else { e_label.clone() }, title_st)
     graphite.compact_button(
         mut v,
         "close",
         "Close",
         graphite.CompactTone.Normal,
-        true,
+        false,
         0.0,
         false,
         on_close.clone(),
     )
-    v.end(move foot_g)
+    v.end(move hdr_g)
+
+    let body_g = v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
+    if !manage_open {
+        v.text("meta", app_meta_text(entry), meta_st)
+        let launch_wrap = v.open_row(
+            "launch_wrap",
+            ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } },
+        )
+        graphite.compact_button(
+            mut v,
+            "launch",
+            "Launch",
+            graphite.CompactTone.Primary,
+            true,
+            496.0,
+            false,
+            on_launch.clone(),
+        )
+        v.end(move launch_wrap)
+
+        let options_g = v.open_col(
+            "options",
+            ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } },
+        )
+        let pin_g = v.open_row(
+            "pin_row",
+            ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 68.0 }
+                gap: 12.0
+                align: .Center
+                justify: .SpaceBetween
+                pad: ui.Insets.xy(4.0, 0.0)
+            },
+        )
+        v.text("lbl", "Pin to favorites", row_lbl_st)
+        graphite.toggle(mut v, "toggle", e_fav, on_toggle_favorite.clone())
+        v.end(move pin_g)
+        v.rect("pin_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: divider_st })
+
+        let manage_g = v.open_row(
+            "manage_row",
+            ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 68.0 }
+                gap: 12.0
+                align: .Center
+                justify: .SpaceBetween
+                pad: ui.Insets.xy(4.0, 0.0)
+            },
+        )
+        v.on_click(on_open_manage.clone())
+        v.text("lbl", "Manage app", row_lbl_st)
+        graphite.phosphor_icon(mut v, "chev", graphite.PhosphorIcon.CaretRight, 18.0, graphite.c_quiet())
+        v.end(move manage_g)
+        v.end(move options_g)
+    } else {
+        v.text("meta", "${e_label} · Version ${e_ver}", meta_st)
+        let options_g = v.open_col(
+            "manage_options",
+            ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } },
+        )
+        app_manage_row(
+            mut v,
+            "force_stop",
+            "Force stop",
+            if e_prot { "Protected" } else { "" },
+            false,
+            on_force_stop.clone(),
+        )
+        v.rect("div_1", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: divider_st })
+        app_manage_row(
+            mut v,
+            "clear_cache",
+            "Clear cache",
+            if e_prot { "Protected" } else { "" },
+            false,
+            on_clear_cache.clone(),
+        )
+        v.rect("div_2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: divider_st })
+        app_manage_row(
+            mut v,
+            "uninstall",
+            "Uninstall",
+            if e_prot { "Protected" } else if e_sys { "System app" } else { "" },
+            !e_prot && !e_sys,
+            on_uninstall.clone(),
+        )
+        v.rect("div_3", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: divider_st })
+        app_manage_row(mut v, "back", "‹ Back to app", "", false, on_close_manage.clone())
+        v.end(move options_g)
+    }
+    v.end(move body_g)
     v.end(move card_g)
 
     let right_g = v.open_row("scrim_right", ui.Box { w: .Fill, h: .Fill })

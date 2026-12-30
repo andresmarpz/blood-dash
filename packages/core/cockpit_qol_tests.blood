@@ -169,7 +169,7 @@ test "SpeedTrip cycles Trip/Compass/OBD and speed alert fires once per excursion
     assert cq_action_count(h) == 2u64
 }
 
-test "SpeedTrip renders Compass row, mode pill, and alert limit badge within the home card" {
+test "SpeedTrip renders spacious Compass columns without mode or reset pills and keeps alert limit badge" {
     let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
     defer sc.close()
     let sh = ui.FakeShell {}
@@ -189,25 +189,38 @@ test "SpeedTrip renders Compass row, mode pill, and alert limit badge within the
     cq_step(mut sc, m, mut sh, txt)
     let card_id = ui.key("home_stack").child("root").child("main").child("speed")
     let card_r = cq_rect(sc, card_id)
-    let mode_pill_r = cq_rect(sc, card_id.child("dial_wrap").child("dial_chrome").child("mode_pill"))
-    let reset_r = cq_rect(sc, card_id.child("dial_wrap").child("dial_chrome").child("reset_btn"))
     let badge_r = cq_rect(sc, card_id.child("dial_wrap").child("readout").child("limit_badge"))
-    let compass_row_r = cq_rect(sc, card_id.child("trip").child("compass_row"))
+    let compass_row = card_id.child("trip").child("compass_row")
+    let compass_row_r = cq_rect(sc, compass_row)
     assert card_r.w > 300.0 && card_r.h > 200.0
-    assert mode_pill_r.w > 0.0 && reset_r.w > 0.0 && badge_r.w > 0.0
+    assert badge_r.w > 0.0
+    assert sc.rect_of(card_id.child("dial_wrap").child("dial_chrome")) is .None
+    assert sc.rect_of(card_id.child("dial_wrap").child("mode_pill")) is .None
+    assert sc.rect_of(card_id.child("dial_wrap").child("reset_btn")) is .None
     assert compass_row_r.w > 0.0 && compass_row_r.x + compass_row_r.w <= card_r.x + card_r.w
     assert badge_r.x >= card_r.x && badge_r.x + badge_r.w <= card_r.x + card_r.w
-    let h_id = card_id.child("trip").child("compass_row").child("heading")
-    let a_id = card_id.child("trip").child("compass_row").child("alt")
-    let s_id = card_id.child("trip").child("compass_row").child("sats")
-    let mx_id = card_id.child("trip").child("compass_row").child("max")
-    let hr = cq_rect(sc, h_id)
-    let ar = cq_rect(sc, a_id)
-    let sr = cq_rect(sc, s_id)
-    let mr = cq_rect(sc, mx_id)
-    assert hr.w > 0.0 && ar.w > 0.0 && sr.w > 0.0 && mr.w > 0.0
-    assert hr.x + hr.w <= ar.x && ar.x + ar.w <= sr.x && sr.x + sr.w <= mr.x
-    assert mr.x + mr.w <= compass_row_r.x + compass_row_r.w
+    let hr = cq_rect(sc, compass_row.child("heading"))
+    let ar = cq_rect(sc, compass_row.child("alt"))
+    assert hr.w > 0.0 && ar.w > 0.0
+    assert hr.x + hr.w < ar.x
+    assert ar.x + ar.w <= compass_row_r.x + compass_row_r.w
+    assert sc.rect_of(compass_row.child("sats")) is .None
+    assert sc.rect_of(compass_row.child("max")) is .None
+
+    // OBD mode shows only the two spacious columns Coolant and Battery.
+    m.speed_card_mode = 2
+    m.obd_connected = true
+    m.obd_coolant_c = 88
+    m.obd_battery_tenths = 142
+    m.gps_state = graphite.GpsState.SignalLost
+    m.obd_ecu_speed_kmh = 72
+    cq_step(mut sc, m, mut sh, txt)
+    let obd_row = card_id.child("trip").child("obd_row")
+    let cr = cq_rect(sc, obd_row.child("coolant"))
+    let br = cq_rect(sc, obd_row.child("battery"))
+    assert cr.w > 0.0 && br.w > 0.0 && cr.x + cr.w < br.x
+    assert sc.rect_of(obd_row.child("rpm")) is .None
+    assert sc.rect_of(obd_row.child("dtcs")) is .None
 }
 
 test "HomePlayer swipes left/right for media transport and title tap toggles play/pause" {
@@ -331,26 +344,41 @@ test "Settings, Files, and App Library headers omit the CarPlay return pill and 
     // Files header omits the pill.
     m.screen = Screen.Files
     cq_step(mut sc, m, mut sh, txt)
-    let files_hdr = ui.key("files_stack").child("files").child("root").child("hdr")
+    let files_root = ui.key("files_stack").child("files").child("root")
+    let files_hdr = files_root.child("hdr")
     assert cq_rect_opt(sc, files_hdr.child("right").child("carplay_return")) is .None
     let files_left_r = cq_rect(sc, files_hdr.child("left"))
     let files_clock_r = cq_rect(sc, files_hdr.child("right").child("clock"))
     let files_search_r = cq_rect(sc, files_hdr.child("right").child("search"))
-    assert !cq_overlap(files_left_r, files_clock_r)
-    assert files_clock_r.x + files_clock_r.w <= files_search_r.x + 0.5
-    assert files_search_r.x + files_search_r.w <= 1024.0
+    let files_more_r = cq_rect(sc, files_hdr.child("right").child("more"))
+    assert !cq_overlap(files_left_r, files_search_r)
+    assert files_search_r.x + files_search_r.w <= files_more_r.x + 0.5
+    assert files_more_r.x + files_more_r.w <= files_clock_r.x + 0.5
+    assert files_clock_r.x + files_clock_r.w <= 1024.0
+    let files_body = files_root.child("body")
+    let files_rail_r = cq_rect(sc, files_body.child("rail"))
+    let files_pane_r = cq_rect(sc, files_body.child("pane"))
+    assert std.f32.abs(files_rail_r.x - 24.0) < 0.5 && files_rail_r.w == 244.0
+    assert std.f32.abs(files_pane_r.x - 300.0) < 0.5 && files_pane_r.w == 700.0
 
     // App Library header omits the pill.
     m.screen = Screen.AppLibrary
     cq_step(mut sc, m, mut sh, txt)
-    let lib_hdr = ui.key("app_lib_stack").child("app_lib").child("hdr")
+    let lib_root = ui.key("app_lib_stack").child("app_lib")
+    let lib_hdr = lib_root.child("hdr")
     assert cq_rect_opt(sc, lib_hdr.child("status").child("carplay_return")) is .None
+    assert sc.rect_of(lib_hdr.child("filter")) is .None
     let lib_left_r = cq_rect(sc, lib_hdr.child("left"))
-    let lib_clock_r = cq_rect(sc, lib_hdr.child("status").child("clock"))
-    let lib_filter_r = cq_rect(sc, lib_hdr.child("filter"))
-    assert lib_left_r.x + lib_left_r.w <= lib_clock_r.x + 0.5
-    assert lib_clock_r.x + lib_clock_r.w <= lib_filter_r.x + 0.5
-    assert lib_filter_r.x + lib_filter_r.w <= 1024.0
+    let lib_clock_r = cq_rect(sc, lib_hdr.child("right").child("clock"))
+    let lib_search_r = cq_rect(sc, lib_hdr.child("right").child("search_btn"))
+    assert lib_left_r.x + lib_left_r.w <= lib_search_r.x + 0.5
+    assert lib_search_r.x + lib_search_r.w <= lib_clock_r.x + 0.5
+    assert lib_clock_r.x + lib_clock_r.w <= 1024.0
+    let lib_filters_r = cq_rect(sc, lib_root.child("filter_strip"))
+    assert std.f32.abs(lib_filters_r.y - 96.0) < 1.0
+    assert lib_filters_r.h == 46.0
+    let lib_choice_r = cq_rect(sc, lib_root.child("filter_strip").child("filters"))
+    assert lib_choice_r.w == 422.0
 }
 
 test "customizable Dock and Quick Shade slots cycle, dispatch custom actions, reset, and persist slot 28" {

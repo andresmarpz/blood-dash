@@ -149,18 +149,29 @@ test "app library renders dynamic grid, filters, live search, launch command, an
     let grid = root.child("grid")
     assert library_test_rect_opt(sc, grid.child("row_0").child("tile_0")) is .Some
     assert library_test_rect_opt(sc, grid.child("row_3").child("tile_9")) is .Some
+    assert library_test_rect_opt(sc, root.child("hdr").child("filter")) is .None
+    assert library_test_rect_opt(sc, root.child("hdr").child("right").child("search_btn")) is .Some
+    assert library_test_rect_opt(sc, root.child("hdr").child("right").child("clock")) is .Some
+    let filters = root.child("filter_strip").child("filters")
+    assert library_test_rect_opt(sc, filters.child("filter_all")) is .Some
+    assert library_test_rect_opt(sc, filters.child("filter_system")) is .Some
+    let choice_r = library_test_rect_opt(sc, filters)
+    match choice_r {
+        .Some(r) => assert r.w == 422.0 && r.h == 46.0
+        .None => assert false
+    }
 
-    // Filter pill switches to Pinned and shows only the 2 favorites.
-    library_test_click(mut sc, mut m, root.child("hdr").child("filter").child("filter_pinned"))
+    // Filter Choice switches to Pinned and shows only the 2 favorites.
+    library_test_click(mut sc, mut m, filters.child("filter_pinned"))
     assert m.apps.filter == AppFilter.Pinned
     assert AppsModel.visible_count(m.apps) == 2u64
     library_test_step(mut sc, m, mut sh, txt)
     assert library_test_rect_opt(sc, grid.child("row_0").child("tile_1")) is .Some
     assert library_test_rect_opt(sc, grid.child("row_0").child("tile_2")) is .None
 
-    // Search opens the keyboard and filters live, with a clear chip.
-    library_test_click(mut sc, mut m, root.child("hdr").child("filter").child("filter_all"))
-    library_test_click(mut sc, mut m, root.child("hdr").child("filter").child("search_btn"))
+    // Search opens the keyboard and filters live, with an embedded clear bar.
+    library_test_click(mut sc, mut m, filters.child("filter_all"))
+    library_test_click(mut sc, mut m, root.child("hdr").child("right").child("search_btn"))
     assert m.keyboard.open && m.keyboard.purpose_id == KEY_PURPOSE_APP_SEARCH
     let cmds = ui.Cmds.new<DashMsg>()
     on(mut m, DashMsg.KeyChar { ch: "s" }, mut cmds)
@@ -171,9 +182,17 @@ test "app library renders dynamic grid, filters, live search, launch command, an
     on(mut m, DashMsg.KeySubmit, mut cmds)
     assert !m.keyboard.open
     library_test_step(mut sc, m, mut sh, txt)
-    assert library_test_rect_opt(sc, root.child("search_chip")) is .Some
-    library_test_click(mut sc, mut m, root.child("search_chip").child("chip"))
+    let search_bar = root.child("filter_strip").child("search_bar")
+    assert library_test_rect_opt(sc, search_bar) is .Some
+    library_test_click(mut sc, mut m, search_bar.child("clear_search"))
     assert m.apps.search_query == ""
+
+    // Clean tiles show only icon + name (+ star) + ••• affordance, never version/category/Manage.
+    let clean_tile = grid.child("row_0").child("tile_0")
+    assert library_test_rect_opt(sc, clean_tile.child("actions")) is .None
+    assert library_test_rect_opt(sc, clean_tile.child("open").child("copy").child("sub")) is .None
+    assert library_test_rect_opt(sc, clean_tile.child("open").child("copy").child("lbl")) is .Some
+    assert library_test_rect_opt(sc, clean_tile.child("more")) is .Some
 
     // Launch tile emits CMD_APP_LAUNCH with the package name.
     library_test_step(mut sc, m, mut sh, txt)
@@ -182,19 +201,57 @@ test "app library renders dynamic grid, filters, live search, launch command, an
     assert m.pending_commands[0u64].cmd_id == CMD_APP_LAUNCH
     assert m.pending_commands[0u64].payload == "com.zjinnova.zlink"
 
-    // Manage opens the centered App Details modal for the protected app.
+    // Subtle ••• affordance opens the centered App Details dialog for the protected app.
     library_test_step(mut sc, m, mut sh, txt)
-    let manage_id = grid.child("row_0").child("tile_0").child("actions").child("manage")
-    assert library_test_rect_opt(sc, manage_id) is .Some
-    library_test_tap(mut sc, mut m, manage_id)
+    let more_id = grid.child("row_0").child("tile_0").child("more")
+    assert library_test_rect_opt(sc, more_id) is .Some
+    library_test_tap(mut sc, mut m, more_id)
     assert m.apps.details_open
     assert m.apps.details_package == "com.zjinnova.zlink"
     library_test_step(mut sc, m, mut sh, txt)
     let dlg = ui.key("app_lib_stack").child("app_details_dlg")
     let card = dlg.child("mid").child("card")
-    assert library_test_rect_opt(sc, card.child("body").child("info").child("badges").child("prot_badge")) is .Some
-    assert library_test_rect_opt(sc, card.child("body").child("actions").child("row_manage").child("force_stop")) is .Some
-    assert library_test_rect_opt(sc, card.child("body").child("actions").child("row_manage").child("uninstall")) is .Some
+    match library_test_rect_opt(sc, card) {
+        .Some(r) => assert r.w == 540.0
+        .None => assert false
+    }
+    assert library_test_rect_opt(sc, card.child("header").child("close")) is .Some
+    assert library_test_rect_opt(sc, card.child("body").child("meta")) is .Some
+    assert library_test_rect_opt(sc, card.child("body").child("pkg")) is .None
+    let launch_id = card.child("body").child("launch_wrap").child("launch")
+    match library_test_rect_opt(sc, launch_id) {
+        .Some(r) => assert r.w == 496.0 && r.h == 56.0
+        .None => assert false
+    }
+    let pin_row = card.child("body").child("options").child("pin_row")
+    match library_test_rect_opt(sc, pin_row) {
+        .Some(r) => assert r.h == 68.0
+        .None => assert false
+    }
+    assert library_test_rect_opt(sc, pin_row.child("toggle")) is .Some
+    let manage_row = card.child("body").child("options").child("manage_row")
+    match library_test_rect_opt(sc, manage_row) {
+        .Some(r) => assert r.h == 68.0
+        .None => assert false
+    }
+    assert library_test_rect_opt(sc, card.child("body").child("actions")) is .None
+
+    // Manage app opens the clean sub-view with separate action rows.
+    library_test_dispatch(mut sc, mut m, ui.Input.Tick { now_ns: 500_000_000u64 })
+    library_test_step(mut sc, m, mut sh, txt)
+    library_test_click(mut sc, mut m, manage_row)
+    assert m.apps.manage_open
+    library_test_step(mut sc, m, mut sh, txt)
+    let mopts = card.child("body").child("manage_options")
+    assert library_test_rect_opt(sc, mopts.child("force_stop")) is .Some
+    assert library_test_rect_opt(sc, mopts.child("clear_cache")) is .Some
+    assert library_test_rect_opt(sc, mopts.child("uninstall")) is .Some
+    assert library_test_rect_opt(sc, mopts.child("back")) is .Some
+    library_test_click(mut sc, mut m, mopts.child("back"))
+    assert !m.apps.manage_open
+    library_test_step(mut sc, m, mut sh, txt)
+    library_test_click(mut sc, mut m, card.child("header").child("close"))
+    assert !m.apps.details_open
 
     // Protected apps refuse destructive commands honestly.
     m.pending_commands = []
@@ -211,6 +268,8 @@ test "app library renders dynamic grid, filters, live search, launch command, an
     m.apps.search_query = ""
 
     // Back closes the modal; Home resume and Reverse also close it.
+    on(mut m, DashMsg.AppsOpenDetails { package: "com.android.settings" }, mut cmds)
+    assert m.apps.details_open
     assert nav_back(mut m)
     assert !m.apps.details_open
     on(mut m, DashMsg.AppsOpenDetails { package: "com.android.settings" }, mut cmds)
@@ -270,7 +329,7 @@ test "App Details modal blocks Quick Shade, scroll, and touch drag; touch scroll
     assert !can_touch_scroll(m2, 500.0, 300.0)
 }
 
-test "app detail destructive actions honor Motion Lock and emit UTF-8 app commands when parked" {
+test "app detail destructive actions honor Motion Lock, confirm individually, and emit UTF-8 commands when parked" {
     let m = DashModel.new()
     m.apps.default_home = false
     let cmds = ui.Cmds.new<DashMsg>()
@@ -283,8 +342,16 @@ test "app detail destructive actions honor Motion Lock and emit UTF-8 app comman
     m.speed_kmh = 0.0
     m.gps_state = graphite.GpsState.Parked
     on(mut m, DashMsg.AppsForceStop { package: "com.spotify.music" }, mut cmds)
+    assert m.confirm_kind == ConfirmKind.AppForceStop
+    assert confirm_title(ConfirmKind.AppForceStop, confirm_subject_name(m)) == "Force stop Spotify?"
+    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
     on(mut m, DashMsg.AppsClearCache { package: "com.spotify.music" }, mut cmds)
+    assert m.confirm_kind == ConfirmKind.AppClearCache
+    assert confirm_subject_name(m) == "Spotify"
+    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
     on(mut m, DashMsg.AppsUninstall { package: "com.spotify.music" }, mut cmds)
+    assert m.confirm_kind == ConfirmKind.AppUninstall
+    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
     assert m.pending_commands.len() == 3u64
     assert m.pending_commands[0u64].cmd_id == CMD_APP_FORCE_STOP
     assert m.pending_commands[1u64].cmd_id == CMD_APP_CLEAR_CACHE
@@ -297,6 +364,8 @@ test "app detail destructive actions honor Motion Lock and emit UTF-8 app comman
     assert m.pending_commands.len() == 0u64
     assert std.text.contains(m.status_toast, "System")
     on(mut m, DashMsg.AppsForceStop { package: "com.android.documentsui" }, mut cmds)
+    assert m.confirm_kind == ConfirmKind.AppForceStop
+    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
     assert m.pending_commands.len() == 1u64
     assert m.pending_commands[0u64].cmd_id == CMD_APP_FORCE_STOP
 
@@ -337,23 +406,34 @@ test "Files search filters live via keyboard, clears on root switch, and preserv
     on(mut m, DashMsg.KeySubmit, mut cmds)
     assert !m.keyboard.open
     library_test_step(mut sc, m, mut sh, txt)
+    let pane = root.child("body").child("pane")
     assert library_test_rect_opt(sc, list.index(0u64)) is .Some
     assert library_test_rect_opt(sc, list.index(1u64)) is .None
-    assert library_test_rect_opt(sc, root.child("body").child("pane").child("toolbar").child("search_chip")) is .Some
+    assert library_test_rect_opt(sc, pane.child("toolbar")) is .None
+    assert library_test_rect_opt(sc, pane.child("search_bar")) is .Some
+    assert library_test_rect_opt(sc, pane.child("search_bar").child("clear_btn")) is .Some
 
-    // Clear chip restores all entries.
-    library_test_click(mut sc, mut m, root.child("body").child("pane").child("toolbar").child("search_chip"))
+    // Embedded clear restores all entries.
+    library_test_click(mut sc, mut m, pane.child("search_bar").child("clear_btn"))
     assert m.files.search_query == ""
     library_test_step(mut sc, m, mut sh, txt)
     assert library_test_rect_opt(sc, list.index(1u64)) is .Some
 
-    // Kind filter still cycles independently.
-    library_test_click(mut sc, mut m, root.child("body").child("pane").child("toolbar").child("kind_filter"))
+    // Kind filter still cycles independently from the More menu.
+    library_test_click(mut sc, mut m, root.child("hdr").child("right").child("more"))
+    assert m.files.modal == FilesModal.More
+    library_test_step(mut sc, m, mut sh, txt)
+    library_test_dispatch(mut sc, mut m, ui.Input.Tick { now_ns: 500_000_000u64 })
+    library_test_step(mut sc, m, mut sh, txt)
+    let more_card = ui.key("files_stack").child("files").child("more_dlg").child("mid").child("card")
+    library_test_click(mut sc, mut m, more_card.child("body").child("menu").child("file_type"))
     assert m.files.kind_filter == .Folders
     assert m.files.search_query == ""
     library_test_step(mut sc, m, mut sh, txt)
     assert library_test_rect_opt(sc, list.index(0u64)) is .Some
     assert library_test_rect_opt(sc, list.index(1u64)) is .None
+    library_test_click(mut sc, mut m, more_card.child("footer").child("close"))
+    assert m.files.modal == FilesModal.None
 
     // Root switch resets search_query.
     m.files.search_query = "night"
@@ -519,10 +599,18 @@ test "USB Eject shows guarded confirm dialog on mounted USB root and emits eject
     FilesModel.push_host_entry(mut m.files, .Audio, "Song.mp3", "5 MB", 0)
     FilesModel.commit_host(mut m.files)
     library_test_step(mut sc, m, mut sh, txt)
-    let pane = ui.key("files_stack").child("files").child("root").child("body").child("pane")
-    let eject = pane.child("toolbar").child("eject_usb")
+    let root = ui.key("files_stack").child("files").child("root")
+    library_test_click(mut sc, mut m, root.child("hdr").child("right").child("more"))
+    assert m.files.modal == FilesModal.More
+    library_test_step(mut sc, m, mut sh, txt)
+    library_test_dispatch(mut sc, mut m, ui.Input.Tick { now_ns: 500_000_000u64 })
+    library_test_step(mut sc, m, mut sh, txt)
+    let more_card = ui.key("files_stack").child("files").child("more_dlg").child("mid").child("card")
+    let menu = more_card.child("body").child("menu")
+    let eject = menu.child("eject_usb")
     assert library_test_rect_opt(sc, eject) is .Some
     library_test_click(mut sc, mut m, eject)
+    assert m.files.modal == FilesModal.None
     assert m.confirm_kind == ConfirmKind.EjectUsb
     assert confirm_title(ConfirmKind.EjectUsb, "") == "Eject USB drive?"
     assert confirm_button_label(ConfirmKind.EjectUsb) == "Eject"
@@ -536,10 +624,13 @@ test "USB Eject shows guarded confirm dialog on mounted USB root and emits eject
     assert m.pending_actions[0u64] == ACTION_FILES_EJECT_USB
     assert ACTION_FILES_EJECT_USB == 7311
 
-    // Unmounted USB root hides the Eject button.
+    // Unmounted USB root hides the Eject row in More.
     m.files.usb_mounted = false
     library_test_step(mut sc, m, mut sh, txt)
-    assert library_test_rect_opt(sc, eject) is .None
+    library_test_click(mut sc, mut m, root.child("hdr").child("right").child("more"))
+    library_test_step(mut sc, m, mut sh, txt)
+    let more_card2 = ui.key("files_stack").child("files").child("more_dlg").child("mid").child("card")
+    assert library_test_rect_opt(sc, more_card2.child("body").child("menu").child("eject_usb")) is .None
     on(mut m, DashMsg.FilesOpenEject, mut cmds)
     assert m.confirm_kind == ConfirmKind.None
     assert std.text.contains(m.status_toast, "No USB")
@@ -664,4 +755,36 @@ test "Settings System General scrolls by touch drag to reach the Home Default la
     }) { .Some(v) => v, .None => ui.Rect.zero() }
     assert row_after.y < y_before - 80.0
     assert row_after.y >= 0.0 && row_after.y + row_after.h <= 600.0
+}
+
+
+test "Files More New folder opens the Qwerty keyboard and Select files replaces the header" {
+    let sc = ui.Scene.open<DashMsg>(512u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Files
+    m.gps_state = graphite.GpsState.Parked
+    m.speed_kmh = 0.0
+    library_test_step(mut sc, m, mut sh, txt)
+
+    let root = ui.key("files_stack").child("files").child("root")
+    library_test_click(mut sc, mut m, root.child("hdr").child("right").child("more"))
+    library_test_step(mut sc, m, mut sh, txt)
+    library_test_dispatch(mut sc, mut m, ui.Input.Tick { now_ns: 100_000_000u64 })
+    library_test_step(mut sc, m, mut sh, txt)
+    let more_card = ui.key("files_stack").child("files").child("more_dlg").child("mid").child("card")
+    let menu = more_card.child("body").child("menu")
+    assert library_test_rect_opt(sc, menu.child("file_type")) is .Some
+    assert library_test_rect_opt(sc, menu.child("sort")) is .Some
+    assert library_test_rect_opt(sc, menu.child("select_files")) is .Some
+    assert library_test_rect_opt(sc, menu.child("new_folder")) is .Some
+
+    library_test_click(mut sc, mut m, menu.child("new_folder"))
+    assert m.keyboard.open
+    assert m.files.modal == FilesModal.None
+    assert m.keyboard.title == "New folder"
+    assert m.keyboard.mode == graphite.KeyboardMode.Qwerty
+    assert m.keyboard.purpose_id == KEY_PURPOSE_FILES_MKDIR
 }

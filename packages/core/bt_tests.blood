@@ -334,21 +334,36 @@ test "active call banner exposes audio route and DTMF keypad; digits emit 5205 a
     defer sc2.close()
     btt_step(mut sc2, mut m, mut sh, txt)
     let keypad = ui.key("home_stack").child("dtmf_keypad")
-    let card = keypad.child("card")
-    assert sc2.rect_of(card) is .Some
-    assert sc2.rect_of(card.child("header").child("hide_btn")) is .Some
-    assert sc2.rect_of(card.child("sent_box").child("sent")) is .Some
-    assert sc2.rect_of(card.child("row_0").child("k_1")) is .Some
-    assert sc2.rect_of(card.child("row_3").child("k_#")) is .Some
+    let card = keypad.child("mid").child("card")
+    match sc2.rect_of(card) {
+        .Some(cr) => {
+            assert cr.w == 460.0
+            assert cr.x > 250.0 && cr.x + cr.w < 774.0
+            assert cr.y >= 0.0 && cr.y + cr.h <= 600.0
+        }
+        .None => assert false
+    }
+    assert sc2.rect_of(card.child("header").child("title")) is .Some
+    assert sc2.rect_of(card.child("body").child("sent_box").child("sent")) is .Some
+    let keypad_grid = card.child("body").child("keypad")
+    assert sc2.rect_of(keypad_grid.child("row_0").child("k_1")) is .Some
+    assert sc2.rect_of(keypad_grid.child("row_3").child("k_#")) is .Some
+    assert sc2.rect_of(card.child("footer").child("hide_btn")) is .Some
+    assert sc2.rect_of(card.child("footer").child("hangup")) is .Some
+    let key_r = match sc2.rect_of(keypad_grid.child("row_0").child("k_1")) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    assert key_r.h == 64.0
 
-    btt_dispatch(mut sc2, mut m, ui.Input.Activate { id: card.child("row_0").child("k_1") })
+    btt_dispatch(mut sc2, mut m, ui.Input.Activate { id: keypad_grid.child("row_0").child("k_1") })
     assert m.call_dtmf_sent == "1"
     assert m.pending_commands.len() == 1u64
     assert m.pending_commands[0u64].cmd_id == CMD_BT_SEND_DTMF
     assert CMD_BT_SEND_DTMF == 5205
     assert m.pending_commands[0u64].payload == "1"
 
-    btt_dispatch(mut sc2, mut m, ui.Input.Activate { id: card.child("row_1").child("k_5") })
+    btt_dispatch(mut sc2, mut m, ui.Input.Activate { id: keypad_grid.child("row_1").child("k_5") })
     assert m.call_dtmf_sent == "15"
     assert m.pending_commands.len() == 2u64
     assert m.pending_commands[1u64].payload == "5"
@@ -359,7 +374,7 @@ test "active call banner exposes audio route and DTMF keypad; digits emit 5205 a
     assert m.pending_commands.len() == 2u64
 
     // Hide button closes the keypad and wipes the sent display.
-    btt_dispatch(mut sc2, mut m, ui.Input.Activate { id: card.child("header").child("hide_btn") })
+    btt_dispatch(mut sc2, mut m, ui.Input.Activate { id: card.child("footer").child("hide_btn") })
     assert !m.call_dtmf_open
     assert m.call_dtmf_sent == ""
 
@@ -521,13 +536,17 @@ test "active call banner at 1024x600 uses compact pills and keeps long caller te
     m.call_muted = false
     btt_step(mut sc, mut m, mut sh, txt)
 
-    let banner = ui.key("home_stack").child("root").child("topbar").child("call_banner")
+    let topbar = ui.key("home_stack").child("root").child("topbar")
+    let banner = topbar.child("call_banner")
     let info = banner.child("info")
     let actions = banner.child("actions")
     let route = actions.child("route")
     let keypad = actions.child("keypad")
     let mute = actions.child("mute")
     let hangup = actions.child("hangup")
+
+    // Active call replaces the entire Home toolbar (no unrelated tools alongside it).
+    assert sc.rect_of(topbar.child("tools")) is .None
 
     let info_r = match sc.rect_of(info) {
         .Some(r) => r
@@ -541,13 +560,13 @@ test "active call banner at 1024x600 uses compact pills and keeps long caller te
         .Some(r) => r
         .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     }
-    let sub_r = match sc.rect_of(info.child("sub")) {
+    let elapsed_r = match sc.rect_of(info.child("elapsed")) {
         .Some(r) => r
         .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     }
     assert info_r.x + info_r.w <= actions_r.x + 0.5
     assert caller_r.x + caller_r.w <= actions_r.x + 0.5
-    assert sub_r.x + sub_r.w <= actions_r.x + 0.5
+    assert elapsed_r.x + elapsed_r.w <= actions_r.x + 0.5
 
     let route_r = match sc.rect_of(route) {
         .Some(r) => r
@@ -565,10 +584,8 @@ test "active call banner at 1024x600 uses compact pills and keeps long caller te
         .Some(r) => r
         .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     }
-    assert route_r.w == 68.0
-    assert keypad_r.w == 52.0
-    assert mute_r.w == 78.0
-    assert hangup_r.w == 84.0
+    assert route_r.h == 56.0 && keypad_r.h == 56.0 && mute_r.h == 56.0 && hangup_r.h == 56.0
+    assert route_r.w > 0.0 && keypad_r.w > 0.0 && mute_r.w > 0.0 && hangup_r.w > 0.0
 
     let fitted = fit_call_caller("Alexander Maximilian von Habsburg-Lothringen")
     assert fitted.len() < "Alexander Maximilian von Habsburg-Lothringen".len()

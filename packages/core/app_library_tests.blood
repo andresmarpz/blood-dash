@@ -53,9 +53,10 @@ fn app_lib_center_of(sc: ui.Scene<AppLibTestMsg>, id: ui.Id) -> (f32, f32) {
 }
 
 fn draw_app_lib_test(s: AppLibTestState, mut v: ui.View<AppLibTestMsg>) {
-    draw_app_library(
+    draw_app_library_clock(
         mut v,
         "app_lib",
+        "22:45",
         s.category,
         AppLibTestMsg.Back,
         AppLibTestMsg.CycleFilter,
@@ -126,7 +127,7 @@ test "apps_for_category returns alphabetical order and partitions all 12 apps" {
     assert next_app_category(AppCategory.Utilities) == AppCategory.All
 }
 
-test "app library renders all 12 tiles in 2x6 grid with dimensions and dispatches clicks" {
+test "app library renders 12 tiles in clean 3-column grid with filter strip" {
     let sc: ui.Scene<AppLibTestMsg> = ui.Scene.open(512u64, 1024.0, 600.0)
     let sh = ui.FakeShell {}
     let text = DashText.new()
@@ -145,31 +146,52 @@ test "app library renders all 12 tiles in 2x6 grid with dimensions and dispatche
     }
 
     let hdr_id = root_id.child("hdr")
-    let filter_id = hdr_id.child("filter")
-    match sc.rect_of(filter_id) {
+    assert sc.rect_of(hdr_id.child("filter")) is .None
+    assert sc.rect_of(hdr_id.child("left").child("back")) is .Some
+    assert sc.rect_of(hdr_id.child("right").child("clock")) is .Some
+
+    let filter_strip = root_id.child("filter_strip")
+    match sc.rect_of(filter_strip.child("cycle_filter")) {
         .Some(r) => {
-            assert r.w == APP_LIB_FILTER_W
-            assert r.h == APP_LIB_FILTER_H
+            assert r.h == 46.0
+            assert r.w == 318.0
         }
         .None => assert false
     }
 
-    // Verify all 12 tiles render at 112px icon size and dispatch launch clicks.
+    // Verify all 12 tiles render as 128px panel cards with 52px icon boxes and launch clicks.
     let all = apps_for_category(AppCategory.All)
     let i: i32 = 0
     while i < 12 {
         let id = all[i.to_u64()]
-        let row = i.to_u64() / APP_LIB_COLS
-        let tid = tile_id_for(row, id)
-        let icon_id = tid.child("icon")
-        match sc.rect_of(icon_id) {
+        let row = i.to_u64() / 3u64
+        let tid = ui.key("app_lib")
+            .child("grid")
+            .child(row_key_for(row))
+            .child(graphite.app_key_name(id))
+        match sc.rect_of(tid) {
             .Some(r) => {
-                assert r.w == APP_LIB_TILE_SIZE
-                assert r.h == APP_LIB_TILE_SIZE
+                assert r.h == 128.0
+                assert r.w > 300.0
             }
             .None => assert false
         }
-        let (ax, ay) = app_lib_center_of(sc, icon_id)
+        let box_r = match sc.rect_of(tid.child("ic_box")) {
+            .Some(r) => r
+            .None => ui.Rect.zero()
+        }
+        assert box_r.w == 52.0 && box_r.h == 52.0
+        if row == 3u64 && (i % 3) == 0 {
+            sc.input_with(
+                mut s,
+                ui.Input.Wheel { x: 512.0, y: 300.0, dy: 220.0, dx: 0.0, precise: true },
+                draw_app_lib_test,
+                app_lib_test_on,
+            )
+            sc.invalidate()
+            let _ = sc.step_with(s, mut sh, text, draw_app_lib_test)
+        }
+        let (ax, ay) = app_lib_center_of(sc, tid)
         app_lib_click_at(mut sc, mut s, ax, ay)
         assert s.launched == .Some(id)
         sc.step_with(s, mut sh, text, draw_app_lib_test)
@@ -184,16 +206,16 @@ test "app library renders all 12 tiles in 2x6 grid with dimensions and dispatche
     assert s.back_count == 1
 }
 
-test "app library filter pill cycles categories and filters grid tiles" {
+test "app library filter strip cycles categories and filters 3-column grid tiles" {
     let sc: ui.Scene<AppLibTestMsg> = ui.Scene.open(512u64, 1024.0, 600.0)
     let sh = ui.FakeShell {}
     let text = DashText.new()
     let s = AppLibTestState {}
 
     sc.step_with(s, mut sh, text, draw_app_lib_test)
-    let filter_id = ui.key("app_lib").child("hdr").child("filter")
+    let filter_id = ui.key("app_lib").child("filter_strip").child("cycle_filter")
 
-    // Cycle All -> Media (5 tiles, single row).
+    // Cycle All -> Media (5 tiles, 2 rows).
     let (fx, fy) = app_lib_center_of(sc, filter_id)
     app_lib_click_at(mut sc, mut s, fx, fy)
     assert s.filter_count == 1
@@ -201,25 +223,25 @@ test "app library filter pill cycles categories and filters grid tiles" {
     sc.step_with(s, mut sh, text, draw_app_lib_test)
 
     assert sc.rect_of(tile_id_for(0u64, graphite.AppId.Music)) is .Some
-    assert sc.rect_of(tile_id_for(0u64, graphite.AppId.YouTube)) is .Some
+    assert sc.rect_of(tile_id_for(1u64, graphite.AppId.YouTube)) is .Some
     assert sc.rect_of(tile_id_for(0u64, graphite.AppId.Settings)) is .None
 
-    // Cycle Media -> Utilities (7 tiles across 2 rows).
+    // Cycle Media -> Utilities (7 tiles, 3 rows).
     app_lib_click_at(mut sc, mut s, fx, fy)
     assert s.filter_count == 2
     assert s.category == AppCategory.Utilities
     sc.step_with(s, mut sh, text, draw_app_lib_test)
 
-    assert sc.rect_of(tile_id_for(0u64, graphite.AppId.Settings)) is .Some
-    assert sc.rect_of(tile_id_for(1u64, graphite.AppId.Terminal)) is .Some
+    assert sc.rect_of(tile_id_for(1u64, graphite.AppId.Settings)) is .Some
+    assert sc.rect_of(tile_id_for(2u64, graphite.AppId.Terminal)) is .Some
     assert sc.rect_of(tile_id_for(0u64, graphite.AppId.Music)) is .None
 
-    // Cycle Utilities -> All (12 tiles).
+    // Cycle Utilities -> All (12 tiles, 4 rows).
     app_lib_click_at(mut sc, mut s, fx, fy)
     assert s.filter_count == 3
     assert s.category == AppCategory.All
     sc.step_with(s, mut sh, text, draw_app_lib_test)
-    assert sc.rect_of(tile_id_for(1u64, graphite.AppId.YouTube)) is .Some
+    assert sc.rect_of(tile_id_for(3u64, graphite.AppId.YouTube)) is .Some
 }
 
 test "app package validation rejects traversal and malformed segments" {

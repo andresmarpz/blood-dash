@@ -1145,6 +1145,13 @@ public class BluetoothBridge {
     }
 
     public synchronized void setPreferredMac(String rawMac) {
+        if (rawMac == null || rawMac.trim().length() == 0) {
+            preferredMac = "";
+            prefs.edit().putString(PREF_PREFERRED_MAC, "").apply();
+            statusToast = "Preferred phone cleared";
+            notifyState();
+            return;
+        }
         String mac = normalizeMac(rawMac);
         if (mac.length() != 12) {
             statusToast = "Invalid device address";

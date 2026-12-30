@@ -224,12 +224,13 @@ test "dash_get_tint_mode returns 0/1/2 for Neutral Warm Red under manual, headli
     assert dash_get_tint_mode(h) == 0
 }
 
-test "Night Panel quick-shade entry, pill play/pause, outside tap swallow, and modal guards" {
+test "Night Panel quick-shade tile entry, pill play/pause, outside tap swallow, and modal guards" {
     let h = dash_init(1024, 600)
     let _ = dash_frame(h, 0u64)
-    // Open quick shade from runtime model and render.
+    // Open quick shade with Night Panel assigned as the first tile and render.
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
         rt.model.quick_shade_open = true
+        rt.model.shade_slots = [4, 5, 6, 7]
         rt.model.pending_actions = []
         rt.scene.invalidate()
         1
@@ -237,24 +238,29 @@ test "Night Panel quick-shade entry, pill play/pause, outside tap swallow, and m
     let _ = dash_frame(h, 16_000_000u64)
     let _ = dash_frame(h, 600_000_000u64)
     let np_btn_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |mut rt| {
-        let id = ui.key("home_stack").child("quick_shade").child("band").child("card").child("header").child("actions").child("night_panel")
+        let id = ui.key("home_stack").child("quick_shade").child("band").child("card").child("tiles").child("night_panel")
         match rt.scene.rect_of(id) {
             .Some(r) => r.w > 0.0 && r.h > 0.0,
             .None => false
         }
     }) { .Some(v) => v, .None => false }
     assert np_btn_ok
-    // Tap the Night Panel button inside the quick shade header.
-    let np_hdr_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+    // The header no longer carries Night Panel; the tile does.
+    let no_header_np = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
         let id = ui.key("home_stack").child("quick_shade").child("band").child("card").child("header").child("actions").child("night_panel")
+        rt.scene.rect_of(id) is .None
+    }) { .Some(v) => v, .None => false }
+    assert no_header_np
+    let np_tile_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        let id = ui.key("home_stack").child("quick_shade").child("band").child("card").child("tiles").child("night_panel")
         match rt.scene.rect_of(id) {
             .Some(r) => r,
             .None => ui.Rect.zero()
         }
     }) { .Some(v) => v, .None => ui.Rect.zero() }
-    assert np_hdr_rect.w > 0.0
-    let _ = dash_touch(h, 0, np_hdr_rect.x + np_hdr_rect.w * 0.5, np_hdr_rect.y + np_hdr_rect.h * 0.5)
-    let _ = dash_touch(h, 2, np_hdr_rect.x + np_hdr_rect.w * 0.5, np_hdr_rect.y + np_hdr_rect.h * 0.5)
+    assert np_tile_rect.w > 0.0
+    let _ = dash_touch(h, 0, np_tile_rect.x + np_tile_rect.w * 0.5, np_tile_rect.y + np_tile_rect.h * 0.5)
+    let _ = dash_touch(h, 2, np_tile_rect.x + np_tile_rect.w * 0.5, np_tile_rect.y + np_tile_rect.h * 0.5)
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
         rt.model.pending_actions = []
         rt.scene.invalidate()

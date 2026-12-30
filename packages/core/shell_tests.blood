@@ -46,6 +46,12 @@ priv fn shell_test_rect(sc: ui.Scene<DashMsg>, id: ui.Id) -> ui.Rect {
     }
 }
 
+priv fn shell_test_style(sc: ui.Scene<DashMsg>, id: ui.Id) -> ui.Style {
+    let ix = (sc.slab.v.decl.find(id) ?? 0u32).to_u64()
+    let sid = sc.slab.v.decl.style[ix]
+    sc.slab.v.decl.styles[sid.to_u64()]
+}
+
 priv fn shell_test_clear_actions(h: u64) {
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
         rt.model.pending_actions = []
@@ -435,11 +441,19 @@ test "Notification Center UI renders in Quick Shade, badge on topbar, and dispat
 
     let badge_id = ui.key("home_stack").child("root").child("topbar").child("tools").child("notif_badge")
     assert shell_test_rect(sc, badge_id).w > 0.0
+    // Quick Shade hides the Home grab handle and fades the Home topbar away.
+    assert sc.rect_of(ui.key("home_stack").child("root").child("dock_handle_row").child("dock_handle")) is .None
 
     let card_id = ui.key("home_stack").child("quick_shade").child("band").child("card")
     let card_r = shell_test_rect(sc, card_id)
     assert card_r.w == 960.0
+    assert card_r.y == 16.0
+    assert card_r.h == 544.0
     assert card_r.y + card_r.h <= 600.0
+    assert sc.rect_of(card_id.child("grab_row").child("handle")) is .Some
+    // Home topbar fades fully out so its clock cannot bleed through the shade scrim.
+    let home_topbar = ui.key("home_stack").child("root").child("topbar")
+    assert shell_test_style(sc, home_topbar).opacity == 0.0
 
     let notifs_id = card_id.child("notifications")
     assert shell_test_rect(sc, notifs_id).h > 0.0
@@ -452,13 +466,15 @@ test "Notification Center UI renders in Quick Shade, badge on topbar, and dispat
     let hdr_r = shell_test_rect(sc, hdr_id)
     let clear_r = shell_test_rect(sc, clear_id)
     assert clear_r.w > 0.0
-    assert clear_r.h <= 30.0
-    assert clear_r.y >= hdr_r.y - 0.5
-    assert clear_r.y + clear_r.h <= hdr_r.y + hdr_r.h + 0.5
+    assert clear_r.h == 56.0
+    assert clear_r.y >= hdr_r.y - 4.5
+    assert clear_r.y + clear_r.h <= hdr_r.y + hdr_r.h + 4.5
     let notif0_r = shell_test_rect(sc, notif0)
+    assert notif0_r.h == 68.0
     assert hdr_r.y + hdr_r.h <= notif0_r.y + 0.5
     let dismiss0 = notif0.child("dismiss")
-    assert shell_test_rect(sc, dismiss0).w > 0.0
+    let dismiss0_r = shell_test_rect(sc, dismiss0)
+    assert dismiss0_r.w == 44.0 && dismiss0_r.h == 44.0
 
     // Tap dismiss on first sample notification -> removes it and queues CMD_NOTIF_DISMISS with key.
     let first_key = m.notifs[0u64].key.clone()
@@ -706,4 +722,98 @@ test "return_pill_enabled persists 1-for-1 in slot 41 and Display toggle/status 
     assert m2.pending_actions.len() == 1u64
     assert m2.pending_actions[0u64] == ACTION_RETURN_PILL_BASE + 1
     assert model_return_pill_status(m2) == "Active"
+}
+
+test "Home keeps at most one white primary: HomePlayer is subtle while CarPlay is connected" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Home
+    m.carplay_state = 2
+    shell_test_step(mut sc, m, mut sh, txt)
+    let play_id = ui.key("home_stack").child("root").child("main").child("player").child("transport").child("group").child("play_pause")
+    assert shell_test_style(sc, play_id).bg == .Some(ui.Color.srgb(0x3Au8, 0x3Du8, 0x45u8, 1.0))
+
+    m.carplay_state = 0
+    shell_test_step(mut sc, m, mut sh, txt)
+    assert shell_test_style(sc, play_id).bg == .Some(ui.Color.srgb(0xF7u8, 0xF7u8, 0xF7u8, 1.0))
+}
+
+test "Quick Shade shows 3 notifications inside the 600px viewport" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.quick_shade_open = true
+    m.notifs.push(NotifItem {
+        key: "demo:third"
+        app_name: "Maps"
+        title: "Traffic ahead"
+        text: "Slowdown in 2 km"
+        time_label: "12m"
+        clearable: true
+    })
+    shell_test_step(mut sc, m, mut sh, txt)
+    let card_id = ui.key("home_stack").child("quick_shade").child("band").child("card")
+    let card_r = shell_test_rect(sc, card_id)
+    assert card_r.y == 16.0
+    assert card_r.y + card_r.h <= 600.0
+    assert card_r.h <= 584.0
+    let notifs_id = card_id.child("notifications")
+    let hdr_r = shell_test_rect(sc, notifs_id.child("notif_hdr"))
+    assert hdr_r.h == 56.0
+    let notif1_r = shell_test_rect(sc, notifs_id.child("notif_1"))
+    assert notif1_r.h == 68.0
+    assert sc.rect_of(notifs_id.child("notif_more")) is .Some
+}
+
+test "Active call stays beneath Quick Shade and DTMF while Incoming call interrupts on top" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+
+    // Active call on Settings with Quick Shade open: tapping Quick Shade Power opens Power dialog
+    // rather than hitting the Active call banner's Hang up button beneath it.
+    let m = DashModel.new()
+    m.screen = Screen.Settings
+    m.call_state = CallState.Active
+    m.quick_shade_open = true
+    shell_test_step(mut sc, m, mut sh, txt)
+    let pwr_id = ui.key("settings_stack").child("quick_shade").child("band").child("card").child("header").child("actions").child("power")
+    let pwr_r = shell_test_rect(sc, pwr_id)
+    assert pwr_r.w > 0.0
+    let px = pwr_r.x + pwr_r.w * 0.5
+    let py = pwr_r.y + 8.0
+    shell_test_dispatch(mut sc, mut m, ui.Input.Down { x: px, y: py })
+    shell_test_dispatch(mut sc, mut m, ui.Input.Up { x: px, y: py })
+    assert m.power_dialog_open
+    assert m.call_state == CallState.Active
+
+    // Active call on Home with DTMF keypad open: global_call_banner does not cover DTMF dialog.
+    let m_dtmf = DashModel.new()
+    m_dtmf.screen = Screen.Home
+    m_dtmf.call_state = CallState.Active
+    m_dtmf.call_dtmf_open = true
+    shell_test_step(mut sc, m_dtmf, mut sh, txt)
+    assert sc.rect_of(ui.key("home_stack").child("global_call_banner")) is .None
+
+    // Incoming call over an open blocking modal on Home: global_call_banner renders on top so
+    // tapping Answer at its screen coordinates answers the call instead of being swallowed below.
+    let m_in = DashModel.new()
+    m_in.screen = Screen.Home
+    m_in.call_state = CallState.Incoming
+    m_in.power_dialog_open = true
+    shell_test_step(mut sc, m_in, mut sh, txt)
+    let ans_id = ui.key("home_stack").child("global_call_banner").child("call").child("actions").child("answer")
+    let ans_r = shell_test_rect(sc, ans_id)
+    assert ans_r.w > 0.0
+    let ax = ans_r.x + ans_r.w * 0.5
+    let ay = ans_r.y + ans_r.h * 0.5
+    shell_test_dispatch(mut sc, mut m_in, ui.Input.Down { x: ax, y: ay })
+    shell_test_dispatch(mut sc, mut m_in, ui.Input.Up { x: ax, y: ay })
+    assert m_in.call_state == CallState.Active
 }

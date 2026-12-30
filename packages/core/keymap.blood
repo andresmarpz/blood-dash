@@ -260,8 +260,24 @@ pub fn execute_keymap_action(mut s: DashModel, action: i32) {
             let _ = nav_back(mut s)
         }
         3 => {
-            s.dock_open = false
-            s.quick_shade_open = !s.quick_shade_open
+            if s.quick_shade_open {
+                s.quick_shade_open = false
+            } else {
+                let blocked = s.confirm_kind != ConfirmKind.None
+                    || s.power_dialog_open
+                    || s.keyboard.open
+                    || s.call_dtmf_open
+                    || s.eq_presets_open
+                    || s.timezone_picker_open
+                    || s.night_panel_open
+                    || s.apps.details_open
+                    || (s.screen == Screen.Files && !(s.files.modal is .None))
+                    || s.call_state == CallState.Incoming
+                if !blocked {
+                    s.dock_open = false
+                    s.quick_shade_open = true
+                }
+            }
         }
         4 => {
             let was_muted = s.muted

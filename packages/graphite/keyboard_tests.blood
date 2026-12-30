@@ -241,6 +241,8 @@ test "keyboard overlay renders qwerty and numeric layouts within 1024x600 and di
     let events_before = ts.events
     sc.invalidate()
     sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    let q_clear_r = kb_rect(sc, panel.child("preview").child("clear"))
+    assert q_clear_r.w == 44.0 && q_clear_r.h == 44.0
     kb_click(mut sc, mut ts, panel.child("header").child("hdr_buttons").child("submit"))
     assert ts.events == events_before
     assert ts.submit_count == 0
@@ -269,12 +271,16 @@ test "keyboard overlay renders qwerty and numeric layouts within 1024x600 and di
     assert sc.rect_of(panel.child("row2").child("k_@")) is .Some
     assert sc.rect_of(panel.child("row3").child("k_!")) is .Some
 
-    // Numeric PIN layout.
+    // Numeric PIN layout: Show/Hide is the sole trailing preview control, 44px tall.
     ts.k.open_pin(4, "Bluetooth PIN", "Lifan 320", "", 4, 8, "Pair")
     assert ts.k.open && ts.k.mode == KeyboardMode.NumericPin
     sc.invalidate()
     sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
     assert sc.rect_of(panel) is .Some
+    assert sc.rect_of(panel.child("preview").child("clear")) is .None
+    let pin_show_r = kb_rect(sc, panel.child("preview").child("reveal"))
+    assert pin_show_r.w == 84.0 && pin_show_r.h == 44.0
+    assert kb_rect(sc, panel.child("preview")).h == 60.0
     assert sc.rect_of(panel.child("keypad")) is .Some
     assert sc.rect_of(panel.child("keypad").child("pin_row_0")) is .Some
     assert sc.rect_of(panel.child("keypad").child("pin_row_0").child("k_1")) is .Some
@@ -292,6 +298,9 @@ test "keyboard overlay renders qwerty and numeric layouts within 1024x600 and di
     assert ts.k.value == "1"
     sc.invalidate()
     sc.step_outline_with(ts, mut sh, txt, kb_test_draw)
+    // The masked PIN input keeps Show/Hide as its only trailing control even with digits.
+    assert sc.rect_of(panel.child("preview").child("clear")) is .None
+    assert sc.rect_of(panel.child("preview").child("reveal")) is .Some
     kb_click(mut sc, mut ts, panel.child("keypad").child("pin_row_1").child("k_5"))
     assert ts.k.value == "15"
     assert !ts.k.can_submit()

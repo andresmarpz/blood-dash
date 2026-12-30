@@ -161,8 +161,9 @@ public class ObdBridge {
                 int take = Math.min(payload, buffer.length);
                 System.arraycopy(raw, 2, buffer, 0, take);
                 if (take < payload) {
-                    pendingOff = 2 + take;
-                    pendingLen = n;
+                    System.arraycopy(raw, 2 + take, pending, 0, payload - take);
+                    pendingOff = 0;
+                    pendingLen = payload - take;
                 }
                 return take;
             }

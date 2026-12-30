@@ -208,18 +208,25 @@ pub fn dash_set_call(handle: u64, state: i32, elapsed_s: i32, muted: i32) -> i32
         let reset_route = st == CallState.None && rt.model.call_audio_on_phone
         let close_night_panel = (st == CallState.Incoming || st == CallState.Active)
             && rt.model.night_panel_open
+        let close_incoming_overlays = st == CallState.Incoming
+            && (rt.model.quick_shade_open || rt.model.dock_open)
         if rt.model.call_state != st
             || rt.model.call_elapsed_s != el
             || rt.model.call_muted != mu
             || close_keypad
             || reset_route
             || close_night_panel
+            || close_incoming_overlays
         {
             rt.model.call_state = st
             rt.model.call_elapsed_s = el
             rt.model.call_muted = mu
             if close_night_panel {
                 rt.model.night_panel_open = false
+            }
+            if close_incoming_overlays {
+                rt.model.quick_shade_open = false
+                rt.model.dock_open = false
             }
             if close_keypad {
                 rt.model.call_dtmf_open = false
@@ -1390,9 +1397,12 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
                     rt.scene.invalidate()
                 }
             } else if slot == 23 {
-                if rt.model.bt_preferred_mac != s {
+                let changed = rt.model.bt_preferred_mac != s
+                if changed {
                     rt.model.bt_preferred_mac = s
-                    bt_sync_preferred_idx(mut rt.model)
+                }
+                bt_sync_preferred_idx(mut rt.model)
+                if changed {
                     rt.scene.invalidate()
                 }
             } else if slot == 24 {
@@ -1621,9 +1631,12 @@ priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
     if x < 280.0 {
         return false
     }
+    let sound_balance = m.settings_section == graphite.SettingsSection.SoundEq
+        && m.sound_sub == SoundSub.Main
+        && m.sound_tab == graphite.SoundTab.Balance
     match m.screen {
         Screen.Files => m.files.modal is .None
-        Screen.Settings => m.settings_section != graphite.SettingsSection.About
+        Screen.Settings => m.settings_section != graphite.SettingsSection.About && !sound_balance
         _ => false
     }
 }
@@ -1703,6 +1716,22 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
                 rt.scroll_last_y = y
             } else {
                 rt.scroll_touch_active = false
+            }
+            if rt.scroll_touch_active
+                && rt.model.screen == Screen.Settings
+                && rt.model.settings_section == graphite.SettingsSection.SoundEq
+                && rt.model.sound_sub == SoundSub.Main
+                && rt.model.sound_tab == graphite.SoundTab.Eq
+            {
+                let plot_id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("sound").child("equalizer_section").child("equalizer").child("card").child("eq_pad").child("plot_row").child("plot")
+                match rt.scene.rect_of(plot_id) {
+                    .Some(pr) => {
+                        if pr.contains(x, y) {
+                            rt.scroll_touch_active = false
+                        }
+                    }
+                    .None => {}
+                }
             }
             rt.player_swipe_active = false
             rt.player_swipe_consumed = false
@@ -3791,7 +3820,7 @@ test "dash_set_gps accepts all five states and dash_set_gps_extra stores telemet
     }) { .Some(v) => v, .None => false }
 }
 
-test "host SpeedTrip requests location when GPS off and cycles Trip/Compass with reset pill" {
+test "host SpeedTrip requests location when GPS off and cycles Trip/Compass/OBD without reset pill" {
     let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
     defer sc.close()
     let sh = ui.FakeShell {}
@@ -3825,21 +3854,10 @@ test "host SpeedTrip requests location when GPS off and cycles Trip/Compass with
     dispatch_dash(mut sc, mut m, ui.Input.Activate { id: speed_id })
     assert m.speed_card_mode == 0
 
-    // Compact Reset pill stays one tap away and opens the reset confirmation.
+    // The old mode/reset chrome is gone; tapping the card only cycles modes.
     step_home(mut sc, m, mut sh, txt)
-    let reset_id = speed_id.child("dial_wrap").child("dial_chrome").child("reset_btn")
-    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: reset_id })
-    assert m.confirm_kind == ConfirmKind.ResetTrip
-
-    step_home(mut sc, m, mut sh, txt)
-    let confirm_id = ui.key("home_stack").child("confirm_dlg").child("mid").child("card").child("footer").child("confirm")
-    assert sc.rect_of(confirm_id) is .Some
-    dispatch_dash(mut sc, mut m, ui.Input.Tick { now_ns: 500_000_000u64 })
-    step_home(mut sc, m, mut sh, txt)
-    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: confirm_id })
+    assert sc.rect_of(speed_id.child("dial_wrap").child("dial_chrome")) is .None
     assert m.confirm_kind == ConfirmKind.None
-    assert m.pending_actions.len() == 1u64
-    assert m.pending_actions[0u64] == ACTION_GPS_RESET_TRIP
 
     m.gps_state = graphite.GpsState.Parked
     m.pending_actions = []
@@ -3973,4 +3991,331 @@ test "dash_set_reverse_active clears transient overlays and dash_set_screen_off 
         !rt.model.screen_off && rt.model.brightness == 100
     }) { .Some(v) => v, .None => false }
     assert on
+}
+
+priv fn runtime_rect(h: u64, id: ui.Id) -> ui.Rect {
+    match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        match rt.scene.rect_of(id) {
+            .Some(r) => r
+            .None => ui.Rect.zero()
+        }
+    }) {
+        .Some(r) => r
+        .None => ui.Rect.zero()
+    }
+}
+
+test "clearing preferred phone clears selection and keeps Phone 0 unpreferred" {
+    let h = dash_init(1024, 600)
+    let initial = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.host_bt_active && bt_phone_preferred(rt.model, 0)
+    }) { .Some(v) => v, .None => false }
+    assert initial
+    assert dash_set_string(h, 23, 0u64, 0) == 1
+    let cleared = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.host_bt_active
+            && rt.model.bt_preferred_mac.len() == 0u64
+            && rt.model.preferred_phone_idx == -1
+            && !bt_phone_preferred(rt.model, 0)
+            && !bt_phone_preferred(rt.model, 1)
+    }) { .Some(v) => v, .None => false }
+    assert cleared
+}
+
+test "Sound Balance disables touch scroll and EQ plot drag does not scroll" {
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 0u64)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.SoundEq
+        rt.model.sound_sub = SoundSub.Main
+        rt.model.sound_tab = graphite.SoundTab.Balance
+        rt.scene.invalidate()
+        1
+    })
+    let balance_blocked = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !can_touch_scroll(rt.model, 600.0, 320.0)
+    }) { .Some(v) => v, .None => false }
+    assert balance_blocked
+
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.sound_tab = graphite.SoundTab.Eq
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let plot_id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("sound").child("equalizer_section").child("equalizer").child("card").child("eq_pad").child("plot_row").child("plot")
+    let plot = runtime_rect(h, plot_id)
+    assert plot.w > 0.0 && plot.h == graphite.EQ_COMPACT_PLOT_H
+    let readout_id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("sound").child("equalizer_section").child("equalizer").child("card").child("eq_pad").child("readouts").child("cols").child("treble").child("val")
+    let readout = runtime_rect(h, readout_id)
+    assert readout.w > 0.0 && readout.y + readout.h <= 580.0
+    let card_id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("sound").child("equalizer_section").child("equalizer").child("card")
+    let card = runtime_rect(h, card_id)
+    assert card.w > 0.0 && card.y + card.h <= 580.0
+
+    let cx = plot.x + plot.w * 0.5
+    let cy = plot.y + plot.h * 0.5
+    let _ = dash_touch(h, 0, cx, cy)
+    let _ = dash_touch(h, 1, cx, cy - 24.0)
+    let _ = dash_touch(h, 1, cx, cy - 48.0)
+    let no_scroll = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.scroll_touch_active && !rt.scroll_dragging
+    }) { .Some(v) => v, .None => false }
+    assert no_scroll
+    let _ = dash_touch(h, 2, cx, cy - 48.0)
+}
+
+test "thermal guard uses effective brightness when lowering Day or Night brightness" {
+    let m = DashModel.new()
+    m.day_brightness = 86
+    m.night_brightness = 28
+    m.brightness = 60
+    m.thermal_throttle_active = true
+    m.health_cpu_temp_c = 80
+    m.pending_actions = []
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    on(mut m, DashMsg.SetDayBrightness { pct: 30 }, mut cmds)
+    assert m.brightness == 30
+    assert m.pending_actions.len() == 2u64
+    assert m.pending_actions[0u64] == 5030
+    assert m.pending_actions[1u64] == 2030
+
+    m.pending_actions = []
+    on(mut m, DashMsg.SetDayBrightness { pct: 85 }, mut cmds)
+    assert m.brightness == 60
+    assert m.pending_actions.len() == 2u64
+    assert m.pending_actions[0u64] == 5085
+    assert m.pending_actions[1u64] == 2060
+
+    m.day_brightness = 85
+    m.night_brightness = 24
+    m.night_dim = true
+    m.brightness = 60
+    m.pending_actions = []
+    on(mut m, DashMsg.SetDayBrightness { pct: 85 }, mut cmds)
+    assert m.brightness == 24
+    assert m.pending_actions.len() == 2u64
+    assert m.pending_actions[0u64] == 5085
+    assert m.pending_actions[1u64] == 2024
+
+    m.pending_actions = []
+    on(mut m, DashMsg.SetNightBrightness { pct: 20 }, mut cmds)
+    assert m.brightness == 20
+    assert m.pending_actions.len() == 2u64
+    assert m.pending_actions[0u64] == 5220
+    assert m.pending_actions[1u64] == 2020
+
+    m.pending_actions = []
+    on(mut m, DashMsg.SetNightBrightness { pct: 85 }, mut cmds)
+    assert m.brightness == 60
+    assert m.pending_actions.len() == 2u64
+    assert m.pending_actions[0u64] == 5285
+    assert m.pending_actions[1u64] == 2060
+}
+
+test "incoming call dismisses shade and dock before presenting the call banner" {
+    let h = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.quick_shade_open = true
+        rt.model.dock_open = true
+        rt.model.night_panel_open = true
+        rt.scene.invalidate()
+        1
+    })
+    assert dash_set_call(h, 1, 0, 0) == 1
+    let closed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.call_state == CallState.Incoming
+            && !rt.model.quick_shade_open
+            && !rt.model.dock_open
+            && !rt.model.night_panel_open
+    }) { .Some(v) => v, .None => false }
+    assert closed
+}
+
+test "incoming call renders above modals and DTMF renders above Quick Shade" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.call_state = CallState.Incoming
+    m.screen = Screen.Settings
+    m.quick_shade_open = true
+    m.power_dialog_open = true
+    m.confirm_kind = ConfirmKind.Shutdown
+    m.eq_presets_open = true
+    m.timezone_picker_open = true
+    m.pending_actions = []
+    step_home(mut sc, m, mut sh, txt)
+    let banner = ui.key("settings_stack").child("global_call_banner")
+    assert sc.rect_of(banner) is .Some
+    let answer = banner.child("call").child("actions").child("answer")
+    let ar = rect_of_dash(sc, answer)
+    assert ar.w > 0.0 && ar.h > 0.0
+    dispatch_dash(mut sc, mut m, ui.Input.Down { x: ar.x + ar.w * 0.5, y: ar.y + ar.h * 0.5 })
+    dispatch_dash(mut sc, mut m, ui.Input.Up { x: ar.x + ar.w * 0.5, y: ar.y + ar.h * 0.5 })
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_CALL_ANSWER
+
+    let hm = DashModel.new()
+    hm.call_state = CallState.Incoming
+    hm.screen = Screen.Home
+    hm.quick_shade_open = true
+    step_home(mut sc, hm, mut sh, txt)
+    let home_banner = ui.key("home_stack").child("global_call_banner")
+    assert sc.rect_of(home_banner) is .Some
+    assert sc.rect_of(home_banner.child("call").child("actions").child("answer")) is .Some
+
+    let dm = DashModel.new()
+    dm.screen = Screen.Home
+    dm.call_state = CallState.Active
+    dm.call_dtmf_open = true
+    dm.quick_shade_open = true
+    let sc3 = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc3.close()
+    step_home(mut sc3, dm, mut sh, txt)
+    let key_id = ui.key("home_stack").child("dtmf_keypad").child("mid").child("card").child("body").child("keypad").child("row_0").child("k_1")
+    let kr = rect_of_dash(sc3, key_id)
+    assert kr.w > 0.0 && kr.h > 0.0
+    dispatch_dash(mut sc3, mut dm, ui.Input.Down { x: kr.x + kr.w * 0.5, y: kr.y + kr.h * 0.5 })
+    dispatch_dash(mut sc3, mut dm, ui.Input.Up { x: kr.x + kr.w * 0.5, y: kr.y + kr.h * 0.5 })
+    assert dm.call_dtmf_sent == "1"
+    assert dm.quick_shade_open
+}
+
+test "keymap Quick Shade refuses to open while a higher-priority modal is active" {
+    let m = DashModel.new()
+    m.screen = Screen.Home
+    m.dock_open = true
+    execute_keymap_action(mut m, 3)
+    assert m.quick_shade_open && !m.dock_open
+    m.quick_shade_open = false
+    m.dock_open = false
+
+    m.confirm_kind = ConfirmKind.Shutdown
+    execute_keymap_action(mut m, 3)
+    assert !m.quick_shade_open
+    m.confirm_kind = ConfirmKind.None
+
+    m.power_dialog_open = true
+    execute_keymap_action(mut m, 3)
+    assert !m.quick_shade_open
+    m.power_dialog_open = false
+
+    m.keyboard.open = true
+    execute_keymap_action(mut m, 3)
+    assert !m.quick_shade_open
+    m.keyboard.open = false
+
+    m.call_dtmf_open = true
+    execute_keymap_action(mut m, 3)
+    assert !m.quick_shade_open
+    m.call_dtmf_open = false
+
+    m.eq_presets_open = true
+    execute_keymap_action(mut m, 3)
+    assert !m.quick_shade_open
+    m.eq_presets_open = false
+
+    m.timezone_picker_open = true
+    execute_keymap_action(mut m, 3)
+    assert !m.quick_shade_open
+    m.timezone_picker_open = false
+
+    m.night_panel_open = true
+    execute_keymap_action(mut m, 3)
+    assert !m.quick_shade_open
+    m.night_panel_open = false
+
+    m.apps.details_open = true
+    execute_keymap_action(mut m, 3)
+    assert !m.quick_shade_open
+    m.apps.details_open = false
+
+    m.screen = Screen.Files
+    m.files.modal = .CopyDest
+    execute_keymap_action(mut m, 3)
+    assert !m.quick_shade_open
+    m.files.modal = .None
+    m.screen = Screen.Home
+
+    m.call_state = CallState.Incoming
+    execute_keymap_action(mut m, 3)
+    assert !m.quick_shade_open
+    m.call_state = CallState.None
+
+    // Closing an already-open shade stays allowed even behind another modal.
+    m.quick_shade_open = true
+    m.power_dialog_open = true
+    execute_keymap_action(mut m, 3)
+    assert !m.quick_shade_open
+    m.power_dialog_open = false
+}
+
+test "status toast renders above open App Details modal" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Settings
+    m.apps.details_open = true
+    m.status_toast = "App cache cleared"
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("settings_stack").child("status_toast_overlay").child("pill")) is .Some
+}
+
+test "Back steps out of App Details Manage and stops BT scan on Pairing exit" {
+    let h = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.AppLibrary
+        rt.model.apps.details_open = true
+        rt.model.apps.manage_open = true
+        rt.model.pending_actions = []
+        1
+    })
+    assert dash_nav_back(h) == 1
+    let manage_closed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.screen == Screen.AppLibrary
+            && rt.model.apps.details_open
+            && !rt.model.apps.manage_open
+            && rt.model.pending_actions.len() == 0u64
+    }) { .Some(v) => v, .None => false }
+    assert manage_closed
+    assert dash_nav_back(h) == 1
+    let details_closed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.screen == Screen.AppLibrary && !rt.model.apps.details_open
+    }) { .Some(v) => v, .None => false }
+    assert details_closed
+
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.Connections
+        rt.model.connections_sub = ConnectionsSubView.Pairing
+        rt.model.bt_scanning = true
+        rt.model.pending_actions = []
+        1
+    })
+    assert dash_nav_back(h) == 1
+    let scan_stopped = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.screen == Screen.Settings
+            && rt.model.connections_sub == ConnectionsSubView.Overview
+            && !rt.model.bt_scanning
+            && rt.model.pending_actions.len() == 1u64
+            && rt.model.pending_actions[0u64] == ACTION_BT_SCAN_STOP
+    }) { .Some(v) => v, .None => false }
+    assert scan_stopped
+
+    let m = DashModel.new()
+    m.connections_sub = ConnectionsSubView.Pairing
+    m.bt_scanning = true
+    m.pending_actions = []
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.CancelPairing, mut cmds)
+    assert m.connections_sub == ConnectionsSubView.Overview
+    assert !m.bt_scanning
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_BT_SCAN_STOP
 }

@@ -138,7 +138,47 @@ pub fn fit_call_caller(caller: str) -> str {
     "${prefix}…"
 }
 
-/// Top-bar Bluetooth call banner (`56px` height) occupying the left portion of the Home top bar.
+priv fn call_active_button<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    active: bool,
+    msg: Msg,
+) {
+    let inner_st = v.style(ui.Style {
+        bg: .Some(if active { graphite.c_active_tint() } else { graphite.c_raised() })
+        pressed_bg: .Some(if active { graphite.c_active_tint_pressed() } else { graphite.c_line() })
+        radius: 12.0
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    v.row(
+        key,
+        ui.Box { w: .Hug, h: .Fixed { pt: 56.0 }, align: .Center, justify: .Center },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        v.row(
+            "body",
+            ui.Box {
+                w: .Hug
+                h: .Fixed { pt: 44.0 }
+                align: .Center
+                justify: .Center
+                style: inner_st
+            },
+        ) { mut v =>
+            v.text("lbl", label, txt_st)
+        }
+    }
+}
+
+/// Top-bar Bluetooth call banner (`56px` height). Incoming calls keep the compact
+/// Decline/Answer actions; an active call replaces the full Home top toolbar with a
+/// `976px` glass bar using active tint controls and a single Danger Hang up action.
 /// Renders nothing when `props.state` is `CallState.None`.
 pub fn call_topbar_banner<Msg: std.Clone>(
     mut v: ui.View<Msg>,
@@ -150,18 +190,8 @@ pub fn call_topbar_banner<Msg: std.Clone>(
     }
 
     let is_incoming = props.state is .Incoming
-    let bar_st = v.style(ui.Style {
-        bg: .Some(graphite.c_panel())
-        radius: 16.0
-        pad: ui.Insets.xy(16.0, 0.0)
-    })
     let info_st = v.style(ui.Style {
         clip_children: true
-    })
-    let caller_st = v.style(ui.Style {
-        color: .Some(graphite.c_ink())
-        font: graphite.font_body_strong()
-        text_trim: ui.TextTrim.Cap
     })
     let sub_st = v.style(ui.Style {
         color: .Some(graphite.c_quiet())
@@ -169,23 +199,33 @@ pub fn call_topbar_banner<Msg: std.Clone>(
         text_trim: ui.TextTrim.Cap
     })
 
-    v.row(
-        key,
-        ui.Box {
-            w: .Fill
-            h: .Fixed { pt: 56.0 }
-            gap: 12.0
-            align: .Center
-            justify: .SpaceBetween
-            style: bar_st
-        },
-    ) { mut v =>
-        v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: info_st }) { mut v =>
-            v.text("caller", fit_call_caller(props.caller), caller_st)
-            v.text("sub", call_subtitle(props.state, props.elapsed_s), sub_st)
-        }
-        v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            if is_incoming {
+    if is_incoming {
+        let bar_st = v.style(ui.Style {
+            bg: .Some(graphite.c_panel())
+            radius: 16.0
+            pad: ui.Insets.xy(16.0, 0.0)
+        })
+        let caller_st = v.style(ui.Style {
+            color: .Some(graphite.c_ink())
+            font: graphite.font_body_strong()
+            text_trim: ui.TextTrim.Cap
+        })
+        v.row(
+            key,
+            ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 56.0 }
+                gap: 12.0
+                align: .Center
+                justify: .SpaceBetween
+                style: bar_st
+            },
+        ) { mut v =>
+            v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: info_st }) { mut v =>
+                v.text("caller", fit_call_caller(props.caller), caller_st)
+                v.text("sub", call_subtitle(props.state, props.elapsed_s), sub_st)
+            }
+            v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 graphite.compact_button(
                     mut v,
                     "decline",
@@ -206,52 +246,80 @@ pub fn call_topbar_banner<Msg: std.Clone>(
                     false,
                     props.on_answer.clone(),
                 )
-            } else {
-                match props.on_audio_route.clone() {
-                    .Some(route_msg) => {
-                        let route_lbl = if props.call_audio_on_phone { "Phone" } else { "Car" }
-                        let route_tone = if props.call_audio_on_phone {
-                            graphite.CompactTone.Primary
-                        } else {
-                            graphite.CompactTone.Normal
-                        }
-                        graphite.compact_button(mut v, "route", route_lbl, route_tone, true, 68.0, false, route_msg)
-                    }
-                    .None => {}
-                }
-                match props.on_keypad_toggle.clone() {
-                    .Some(kp_msg) => {
-                        let kp_tone = if props.dtmf_open {
-                            graphite.CompactTone.Primary
-                        } else {
-                            graphite.CompactTone.Normal
-                        }
-                        graphite.compact_button(mut v, "keypad", "#", kp_tone, true, 52.0, false, kp_msg)
-                    }
-                    .None => {}
-                }
-                let mute_lbl = if props.call_muted { "Unmute" } else { "Mute" }
-                graphite.compact_button(
-                    mut v,
-                    "mute",
-                    mute_lbl,
-                    graphite.CompactTone.Normal,
-                    true,
-                    78.0,
-                    false,
-                    props.on_mute.clone(),
-                )
-                graphite.compact_button(
-                    mut v,
-                    "hangup",
-                    "Hang up",
-                    graphite.CompactTone.Danger,
-                    true,
-                    84.0,
-                    false,
-                    props.on_hangup.clone(),
-                )
             }
+        }
+        return
+    }
+
+    let bar_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        radius: 16.0
+        pad: ui.Insets { left: 20.0, top: 0.0, right: 8.0, bottom: 0.0 }
+    })
+    let caller_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font {
+            scale: 22.0 / 13.0
+            size_pt: 22.0
+            face: ui.FACE_BOLD
+            explicit_face: true
+            letter_spacing: -0.02 * 22.0
+        }
+        text_trim: ui.TextTrim.Cap
+    })
+    let elapsed_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font {
+            scale: 18.0 / 13.0
+            size_pt: 18.0
+            face: ui.FACE_MEDIUM
+            explicit_face: true
+            tabular_digits: true
+        }
+        text_trim: ui.TextTrim.Cap
+    })
+
+    v.row(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 56.0 }
+            gap: 16.0
+            align: .Center
+            justify: .SpaceBetween
+            style: bar_st
+        },
+    ) { mut v =>
+        v.row("info", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center, style: info_st }) { mut v =>
+            v.text("caller", fit_call_caller(props.caller), caller_st)
+            v.text("elapsed", format_call_elapsed(props.elapsed_s), elapsed_st)
+        }
+        v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            match props.on_audio_route.clone() {
+                .Some(route_msg) => {
+                    let route_lbl = if props.call_audio_on_phone { "Phone" } else { "Car" }
+                    call_active_button(mut v, "route", route_lbl, props.call_audio_on_phone, route_msg)
+                }
+                .None => {}
+            }
+            match props.on_keypad_toggle.clone() {
+                .Some(kp_msg) => {
+                    call_active_button(mut v, "keypad", "Keypad", props.dtmf_open, kp_msg)
+                }
+                .None => {}
+            }
+            let mute_lbl = if props.call_muted { "Unmute" } else { "Mute" }
+            call_active_button(mut v, "mute", mute_lbl, props.call_muted, props.on_mute.clone())
+            graphite.compact_button(
+                mut v,
+                "hangup",
+                "Hang up",
+                graphite.CompactTone.Danger,
+                false,
+                0.0,
+                false,
+                props.on_hangup.clone(),
+            )
         }
     }
 }
@@ -295,6 +363,9 @@ pub enum ConfirmKind {
     RestoreSettings
     ClearObdDtcs
     ClearTrips
+    AppForceStop
+    AppClearCache
+    AppUninstall
 }
 
 pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
@@ -312,6 +383,9 @@ pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
         ConfirmKind.RestoreSettings => "Restore settings?"
         ConfirmKind.ClearObdDtcs => "Clear OBD-II fault codes?"
         ConfirmKind.ClearTrips => "Clear trip history?"
+        ConfirmKind.AppForceStop => "Force stop ${subject}?"
+        ConfirmKind.AppClearCache => "Clear cache for ${subject}?"
+        ConfirmKind.AppUninstall => "Uninstall ${subject}?"
     }
 }
 
@@ -330,6 +404,9 @@ pub fn confirm_body(kind: ConfirmKind) -> str {
         ConfirmKind.RestoreSettings => "Settings from blood-dash-settings.json will replace current audio, display and system preferences."
         ConfirmKind.ClearObdDtcs => "Stored emissions fault codes will be erased from the engine control unit. Only do this when parked."
         ConfirmKind.ClearTrips => "All archived trips will be permanently removed."
+        ConfirmKind.AppForceStop => "The app will be closed. Unsaved work in the app may be lost."
+        ConfirmKind.AppClearCache => "Temporary files will be removed. Accounts and settings stay intact."
+        ConfirmKind.AppUninstall => "The app will be removed from this head unit. You can reinstall it later."
     }
 }
 
@@ -348,13 +425,16 @@ pub fn confirm_button_label(kind: ConfirmKind) -> str {
         ConfirmKind.RestoreSettings => "Restore"
         ConfirmKind.ClearObdDtcs => "Clear codes"
         ConfirmKind.ClearTrips => "Clear history"
+        ConfirmKind.AppForceStop => "Force stop"
+        ConfirmKind.AppClearCache => "Clear cache"
+        ConfirmKind.AppUninstall => "Uninstall"
     }
 }
 
 pub fn confirm_button_tone(kind: ConfirmKind) -> graphite.CompactTone {
     match kind {
-        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule | ConfirmKind.EjectUsb | ConfirmKind.RestoreSettings | ConfirmKind.ClearObdDtcs | ConfirmKind.ClearTrips => graphite.CompactTone.Danger
-        ConfirmKind.MotionLockOverride => graphite.CompactTone.Primary
+        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule | ConfirmKind.EjectUsb | ConfirmKind.RestoreSettings | ConfirmKind.ClearObdDtcs | ConfirmKind.ClearTrips | ConfirmKind.AppForceStop | ConfirmKind.AppUninstall => graphite.CompactTone.Danger
+        ConfirmKind.MotionLockOverride | ConfirmKind.AppClearCache => graphite.CompactTone.Primary
         _ => graphite.CompactTone.Primary
     }
 }
@@ -837,11 +917,9 @@ pub struct QuickShadeProps {
     pub brightness: i32
     pub vol_media: i32
     pub muted: bool
-    pub solar_summary: str = ""
     pub shade_slots: [i32; 4] = [0, 1, 2, 3]
     pub notifs: Vec<NotifItem> = []
     pub notif_access_granted: bool = true
-    pub telemetry: str = ""
 }
 
 pub struct QuickShadeCallbacks<Msg> {
@@ -863,9 +941,8 @@ pub struct QuickShadeCallbacks<Msg> {
 
 priv fn c_shade_tile_active() -> ui.Color { ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0) }
 priv fn c_shade_tile_active_pressed() -> ui.Color { ui.Color.srgb(0x2Du8, 0x52u8, 0x80u8, 1.0) }
-priv fn c_shade_tile_inactive() -> ui.Color { ui.Color.srgb(0x2Au8, 0x2Au8, 0x2Au8, 1.0) }
-priv fn c_shade_tile_inactive_pressed() -> ui.Color { ui.Color.srgb(0x36u8, 0x36u8, 0x36u8, 1.0) }
 priv fn c_shade_tile_active_sub() -> ui.Color { ui.Color.srgb(0xC6u8, 0xDFu8, 0xFDu8, 1.0) }
+priv fn c_shade_backdrop() -> ui.Color { ui.Color.srgb(0x00u8, 0x00u8, 0x00u8, 0.90) }
 
 priv fn shade_key_for_id(id: i32) -> str {
     match clamp_shade_tile(id) {
@@ -889,11 +966,9 @@ priv fn shade_tile<Msg: std.Clone>(
     active: bool,
     on_click: Option<Msg>,
 ) {
-    let bg = if active { c_shade_tile_active() } else { c_shade_tile_inactive() }
-    let pressed_bg = if active { c_shade_tile_active_pressed() } else { c_shade_tile_inactive_pressed() }
     let tile_st = v.style(ui.Style {
-        bg: .Some(bg)
-        pressed_bg: .Some(pressed_bg)
+        bg: .Some(if active { c_shade_tile_active() } else { graphite.c_panel() })
+        pressed_bg: .Some(if active { c_shade_tile_active_pressed() } else { graphite.c_raised() })
         radius: 16.0
         pad: ui.Insets.xy(16.0, 0.0)
     })
@@ -903,7 +978,7 @@ priv fn shade_tile<Msg: std.Clone>(
         text_trim: ui.TextTrim.Cap
     })
     let sub_st = v.style(ui.Style {
-        color: .Some(if active { c_shade_tile_active_sub() } else { graphite.c_muted() })
+        color: .Some(if active { c_shade_tile_active_sub() } else { graphite.c_quiet() })
         font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
     })
@@ -912,7 +987,7 @@ priv fn shade_tile<Msg: std.Clone>(
         key,
         ui.Box {
             w: .Fill
-            h: .Fixed { pt: 78.0 }
+            h: .Fixed { pt: 76.0 }
             gap: 12.0
             align: .Center
             style: tile_st
@@ -939,7 +1014,7 @@ priv fn shade_grab_handle<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, on_clos
     let close_drag = on_close.clone()
     let grab_row = v.open_row(
         key,
-        ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, justify: .Center, align: .Center },
+        ui.Box { w: .Fill, h: .Fixed { pt: 12.0 }, justify: .Center, align: .Center },
     )
     v.on_click(move close_tap)
     v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
@@ -982,19 +1057,19 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     }
 
     let backdrop_st = v.style(ui.Style {
-        bg: .Some(c_overlay_backdrop())
+        bg: .Some(c_shade_backdrop())
         overlay: true
         blocks_input: true
         fade_enter: true
         fade_exit: true
     })
     let card_st = v.style(ui.Style {
-        bg: .Some(graphite.c_panel())
+        bg: .Some(graphite.c_base())
         radius: graphite.RADIUS_PANEL
         pad: ui.Insets.all(16.0)
-        shadow_blur: 20.0
-        shadow_dy: 8.0
-        shadow_alpha: 0.45
+        shadow_blur: 36.0
+        shadow_dy: 14.0
+        shadow_alpha: 0.80
     })
     let clock_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
@@ -1003,17 +1078,7 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     })
     let date_st = v.style(ui.Style {
         color: .Some(graphite.c_quiet())
-        font: graphite.font_meta()
-        text_trim: ui.TextTrim.Cap
-    })
-    let solar_pill_st = v.style(ui.Style {
-        bg: .Some(graphite.c_base())
-        corners: ui.CornerShape.Capsule
-        pad: ui.Insets.xy(12.0, 0.0)
-    })
-    let solar_txt_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        font: ui.Font.sized(18.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
     })
 
@@ -1043,9 +1108,9 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     let band = v.open_row("band", ui.Box { w: .Fill, h: .Hug, align: .Start })
     overlay_scrim_band(mut v, "scrim_left", cb.on_close.clone())
 
-    let card = v.open_col("card", ui.Box { w: .Fixed { pt: 960.0 }, h: .Hug, gap: 10.0, style: card_st })
+    let card = v.open_col("card", ui.Box { w: .Fixed { pt: 960.0 }, h: .Hug, gap: 12.0, style: card_st })
 
-    // 1. Header row: clock + date on left, Settings + Power on right
+    // 1. Header row: clock + date on left, Settings + Power on right.
     let hdr = v.open_row(
         "header",
         ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .SpaceBetween },
@@ -1053,24 +1118,9 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     let time_grp = v.open_row("time_grp", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center })
     v.text("clock", props.clock, clock_st)
     v.text("date", props.date, date_st)
-    if props.solar_summary.len() > 0u64 {
-        let solar_pill = v.open_row("solar_pill", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: solar_pill_st })
-        v.text("txt", props.solar_summary, solar_txt_st)
-        v.end(move solar_pill)
-    }
     v.end(move time_grp)
 
     let hdr_btns = v.open_row("actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center })
-    graphite.compact_button(
-        mut v,
-        "night_panel",
-        "Night Panel",
-        graphite.CompactTone.Normal,
-        false,
-        0.0,
-        false,
-        cb.on_open_night_panel.clone(),
-    )
     graphite.compact_button(
         mut v,
         "settings",
@@ -1094,8 +1144,8 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     v.end(move hdr_btns)
     v.end(move hdr)
 
-    // 2. 4 Quick-Toggle Tiles row (user-configurable slots)
-    let tiles = v.open_row("tiles", ui.Box { w: .Fill, h: .Fixed { pt: 78.0 }, gap: 12.0, align: .Center })
+    // 2. 4 equal Quick-Toggle Tiles row (user-configurable slots).
+    let tiles = v.open_row("tiles", ui.Box { w: .Fill, h: .Fixed { pt: 76.0 }, gap: 12.0, align: .Center })
     let slot_ids = props.shade_slots
     let t = 0u64
     while t < 4u64 {
@@ -1145,7 +1195,7 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     }
     v.end(move tiles)
 
-    // 3. 2 Side-by-Side Interactive Sliders row
+    // 3. 2 equal interactive slider cards row.
     let sliders = v.open_row("sliders", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center })
     graphite.level(
         mut v,
@@ -1153,45 +1203,40 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
         "Brightness",
         props.brightness,
         graphite.LevelIcon.Brightness,
-        452.0,
+        457.0,
         on_set_brightness,
     )
     graphite.level(
         mut v,
         "volume",
-        "Volume",
+        "Media volume",
         vol_val,
         graphite.LevelIcon.Volume,
-        452.0,
+        457.0,
         on_set_volume,
     )
     v.end(move sliders)
 
-    // 4. Compact Notifications section (live Android stream / preview samples)
+    // 4. Notifications section (up to 2 generous 68px rows).
     let notif_count = props.notifs.len()
     let notif_hdr_st = v.style(ui.Style {
         color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
-        text_trim: ui.TextTrim.Cap
-    })
-    let notif_count_st = v.style(ui.Style {
-        color: .Some(graphite.c_active())
-        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
         text_trim: ui.TextTrim.Cap
     })
     let notif_row_st = v.style(ui.Style {
-        bg: .Some(graphite.c_base())
-        radius: 14.0
-        pad: ui.Insets.xy(12.0, 0.0)
+        bg: .Some(graphite.c_panel())
+        radius: 16.0
+        pad: ui.Insets { left: 18.0, top: 0.0, right: 12.0, bottom: 0.0 }
     })
     let notif_title_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
-        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
         text_trim: ui.TextTrim.Cap
     })
     let notif_meta_st = v.style(ui.Style {
         color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
     })
     let notif_body_st = v.style(ui.Style {
@@ -1200,22 +1245,11 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     let notif_dismiss_st = v.style(ui.Style {
         bg: .Some(graphite.c_raised())
         pressed_bg: .Some(graphite.c_raised_pressed())
-        radius: 10.0
+        radius: 12.0
     })
     let notif_dismiss_txt_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
-        text_trim: ui.TextTrim.Cap
-    })
-    let clear_all_st = v.style(ui.Style {
-        bg: .Some(graphite.c_raised())
-        pressed_bg: .Some(graphite.c_raised_pressed())
-        radius: 9.0
-        pad: ui.Insets.xy(12.0, 0.0)
-    })
-    let clear_all_txt_st = v.style(ui.Style {
-        color: .Some(graphite.c_quiet())
-        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(20.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
     })
     let access_st = v.style(ui.Style {
@@ -1229,30 +1263,23 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
         text_trim: ui.TextTrim.Cap
     })
 
-    let notif_sec = v.open_col("notifications", ui.Box { w: .Fill, h: .Hug, gap: 8.0 })
-    let hdr_row = v.open_row("notif_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, justify: .SpaceBetween })
-    let hdr_left = v.open_row("notif_hdr_left", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center })
-    v.text("notif_title", "Notifications", notif_hdr_st)
-    if notif_count > 0u64 {
-        v.text("count", notif_badge_label(notif_count), notif_count_st)
-    }
-    v.end(move hdr_left)
+    let notif_sec = v.open_col("notifications", ui.Box { w: .Fill, h: .Hug, gap: 6.0 })
+    let hdr_row = v.open_row("notif_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .SpaceBetween })
+    let title_txt = "Notifications (${notif_count})"
+    v.text("notif_title", title_txt, notif_hdr_st)
     if notif_count > 0u64 {
         match cb.on_clear_notifs.clone() {
             .Some(clear_msg) => {
-                let clear_btn = v.open_row(
+                graphite.compact_button(
+                    mut v,
                     "clear_all",
-                    ui.Box {
-                        w: .Hug
-                        h: .Fixed { pt: 28.0 }
-                        align: .Center
-                        justify: .Center
-                        style: clear_all_st
-                    },
+                    "Clear all",
+                    graphite.CompactTone.Normal,
+                    false,
+                    0.0,
+                    false,
+                    clear_msg,
                 )
-                v.on_click(clear_msg)
-                v.text("lbl", "Clear all", clear_all_txt_st)
-                v.end(move clear_btn)
             }
             .None => {}
         }
@@ -1289,13 +1316,14 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
                 "notif_${ni}",
                 ui.Box {
                     w: .Fill
-                    h: .Fixed { pt: 46.0 }
-                    gap: 10.0
+                    h: .Fixed { pt: 68.0 }
+                    gap: 12.0
                     align: .Center
+                    justify: .SpaceBetween
                     style: notif_row_st
                 },
             )
-            let body = v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: notif_body_st })
+            let body = v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: notif_body_st })
             v.text("title", item.title.clone(), notif_title_st)
             let meta_line = if item.text.len() > 0u64 {
                 "${item.app_name} · ${item.time_label} · ${item.text}"
@@ -1310,8 +1338,8 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
                         let dismiss_btn = v.open_row(
                             "dismiss",
                             ui.Box {
-                                w: .Fixed { pt: 30.0 }
-                                h: .Fixed { pt: 30.0 }
+                                w: .Fixed { pt: 44.0 }
+                                h: .Fixed { pt: 44.0 }
                                 align: .Center
                                 justify: .Center
                                 style: notif_dismiss_st
@@ -1337,19 +1365,7 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     }
     v.end(move notif_sec)
 
-    // 5. Mono live telemetry footer (omitted fields keep the line clean)
-    if props.telemetry.len() > 0u64 {
-        let tele_st = v.style(ui.Style {
-            color: .Some(graphite.c_quiet())
-            font: graphite.font_mono(14.0)
-            text_trim: ui.TextTrim.Cap
-        })
-        let foot = v.open_row("telemetry", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center })
-        v.text("txt", props.telemetry.clone(), tele_st)
-        v.end(move foot)
-    }
-
-    // 6. Bottom grab handle row
+    // 5. Bottom grab handle row.
     shade_grab_handle(mut v, "grab_row", cb.on_close.clone())
 
     v.end(move card)
@@ -1469,11 +1485,24 @@ pub fn timezone_picker_overlay<Msg: std.Clone>(
     let mid_g = v.open_row("mid", ui.Box { w: .Fill, h: .Hug, align: .Center })
     overlay_scrim_band(mut v, "scrim_left", on_close.clone())
 
+    let matched = filtered_timezones(props.query.clone())
+    let list_h: f32 = if matched.len() == 0u64 {
+        80.0
+    } else if matched.len() == 1u64 {
+        72.0
+    } else if matched.len() == 2u64 {
+        148.0
+    } else if matched.len() == 3u64 {
+        224.0
+    } else {
+        280.0
+    }
+
     let card = v.open_col(
         "card",
         ui.Box {
             w: .Fixed { pt: 680.0 }
-            h: .Fixed { pt: 520.0 }
+            h: .Hug
             gap: 10.0
             style: card_st
         },
@@ -1512,8 +1541,7 @@ pub fn timezone_picker_overlay<Msg: std.Clone>(
     }
     v.end(move search_row)
 
-    let list_g = v.open_scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 8.0 })
-    let matched = filtered_timezones(props.query.clone())
+    let list_g = v.open_scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: list_h }, gap: 8.0 })
     if matched.len() == 0u64 {
         v.row("empty", ui.Box { w: .Fill, h: .Fixed { pt: 80.0 }, align: .Center, justify: .Center }) { mut v =>
             v.text("lbl", "No matching timezones", empty_st)
@@ -1741,22 +1769,25 @@ pub fn wake_shield_overlay<Msg: std.Clone>(
 }
 // ---------- 6. In-Call DTMF Keypad ----------
 
-/// Compact floating Graphite keypad for navigating IVR menus during an active call.
+/// Centered opaque Graphite DTMF dialog for navigating IVR menus during an active call.
 /// Renders nothing when `open` is false. Each digit key dispatches `on_digit`.
 pub fn call_dtmf_keypad<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
     open: bool,
+    caller: str,
+    elapsed_s: i32,
     sent: str,
     on_digit: |str| -> Msg,
     on_hide: Msg,
+    on_hangup: Msg,
 ) {
     if !open {
         return
     }
 
     let backdrop_st = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(0x00u8, 0x00u8, 0x00u8, 0.22))
+        bg: .Some(ui.Color.srgb(0x00u8, 0x00u8, 0x00u8, 0.67))
         overlay: true
         blocks_input: true
         fade_enter: true
@@ -1767,76 +1798,73 @@ pub fn call_dtmf_keypad<Msg: std.Clone>(
         border_w: 1.0
         border: .Some(c_overlay_border())
         radius: graphite.RADIUS_PANEL
-        pad: ui.Insets.all(16.0)
-        shadow_blur: 24.0
-        shadow_dy: 8.0
-        shadow_alpha: 0.48
+        pad: ui.Insets.all(18.0)
+        shadow_blur: 32.0
+        shadow_dy: 12.0
+        shadow_alpha: 0.40
     })
     let title_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
-        font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD)
+        font: ui.Font {
+            scale: 26.0 / 13.0
+            size_pt: 26.0
+            face: ui.FACE_SEMIBOLD
+            explicit_face: true
+            letter_spacing: -0.03 * 26.0
+        }
         text_trim: ui.TextTrim.Cap
     })
     let sent_box_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
-        radius: 10.0
-        pad: ui.Insets.xy(12.0, 0.0)
+        radius: 14.0
+        pad: ui.Insets.xy(16.0, 0.0)
     })
     let sent_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
-        font: graphite.font_mono(18.0)
+        font: ui.Font {
+            scale: 28.0 / 13.0
+            size_pt: 28.0
+            face: ui.FACE_TABULAR_MONO
+            explicit_face: true
+            tabular_digits: true
+            letter_spacing: 0.08 * 28.0
+        }
+        text_trim: ui.TextTrim.Cap
+    })
+    let key_st = v.style(ui.Style {
+        bg: .Some(graphite.c_raised())
+        pressed_bg: .Some(graphite.c_raised_pressed())
+        radius: 14.0
+    })
+    let key_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD)
         text_trim: ui.TextTrim.Cap
     })
 
-    let root = v.open_col(
-        key,
-        ui.Box {
-            w: .Fill
-            h: .Fill
-            align: .End
-            justify: .End
-            pad: ui.Insets { left: 0.0, top: 0.0, right: 24.0, bottom: 20.0 }
-            style: backdrop_st
-        },
-    )
+    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
     defer v.end(move root)
 
-    let card = v.open_col(
-        "card",
-        ui.Box {
-            w: .Fixed { pt: 300.0 }
-            h: .Hug
-            gap: 10.0
-            style: card_st
-        },
-    )
-    defer v.end(move card)
+    overlay_scrim_band(mut v, "scrim_top", on_hide.clone())
 
-    let hdr = v.open_row(
-        "header",
-        ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 10.0, align: .Center, justify: .SpaceBetween },
-    )
-    v.text("title", "In-call keypad", title_st)
-    graphite.compact_button(
-        mut v,
-        "hide_btn",
-        "Hide",
-        graphite.CompactTone.Normal,
-        false,
-        84.0,
-        false,
-        on_hide.clone(),
-    )
+    let mid_g = v.open_row("mid", ui.Box { w: .Fill, h: .Hug, align: .Center })
+    overlay_scrim_band(mut v, "scrim_left", on_hide.clone())
+
+    let card = v.open_col("card", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, gap: 20.0, style: card_st })
+
+    let hdr = v.open_row("header", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center })
+    let title_txt = "${caller} · ${format_call_elapsed(elapsed_s)}"
+    v.text("title", title_txt, title_st)
     v.end(move hdr)
 
+    let body = v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
     let sent_box = v.open_row(
         "sent_box",
         ui.Box {
             w: .Fill
-            h: .Fixed { pt: 40.0 }
-            gap: 8.0
+            h: .Fixed { pt: 54.0 }
             align: .Center
-            justify: .Start
+            justify: .Center
             style: sent_box_st
         },
     )
@@ -1844,6 +1872,7 @@ pub fn call_dtmf_keypad<Msg: std.Clone>(
     v.text("sent", shown, sent_st)
     v.end(move sent_box)
 
+    let keypad = v.open_col("keypad", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
     let rows: [[str; 3]; 4] = [
         ["1", "2", "3"],
         ["4", "5", "6"],
@@ -1855,26 +1884,61 @@ pub fn call_dtmf_keypad<Msg: std.Clone>(
         let row = rows[r]
         let row_g = v.open_row(
             "row_${r}",
-            ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 8.0, align: .Center, justify: .SpaceBetween },
+            ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, gap: 10.0, align: .Center },
         )
         let c: u64 = 0u64
         while c < 3u64 {
             let digit = row[c]
-            graphite.compact_button(
-                mut v,
+            let key_g = v.open_row(
                 "k_${digit}",
-                digit,
-                graphite.CompactTone.Normal,
-                false,
-                80.0,
-                false,
-                on_digit(digit),
+                ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 64.0 }
+                    align: .Center
+                    justify: .Center
+                    style: key_st
+                },
             )
+            v.on_click(on_digit(digit))
+            v.text("lbl", digit, key_txt_st)
+            v.end(move key_g)
             c += 1u64
         }
         v.end(move row_g)
         r += 1u64
     }
+    v.end(move keypad)
+    v.end(move body)
+
+    let foot = v.open_row("footer", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .End })
+    graphite.compact_button(
+        mut v,
+        "hide_btn",
+        "Hide keypad",
+        graphite.CompactTone.Normal,
+        false,
+        0.0,
+        false,
+        on_hide.clone(),
+    )
+    graphite.compact_button(
+        mut v,
+        "hangup",
+        "Hang up",
+        graphite.CompactTone.Danger,
+        false,
+        0.0,
+        false,
+        on_hangup.clone(),
+    )
+    v.end(move foot)
+
+    v.end(move card)
+
+    overlay_scrim_band(mut v, "scrim_right", on_hide.clone())
+    v.end(move mid_g)
+
+    overlay_scrim_band(mut v, "scrim_bottom", on_hide.clone())
 }
 
 // ---------- 5D. Offline Trips & Parked Modal ----------

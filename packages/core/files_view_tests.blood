@@ -16,6 +16,11 @@ priv enum FilesMsg {
     ConfirmCopy
     ConfirmDelete
     CancelModal
+    OpenMore
+    ClearSearch
+    CycleKindFilter
+    PrevPage
+    NextPage
 }
 
 priv struct FilesTestState {
@@ -35,6 +40,7 @@ priv fn make_actions() -> FilesViewActions<FilesMsg> {
     FilesViewActions<FilesMsg> {
         on_back: .Back
         on_search: .Search
+        on_open_more: .Some(.OpenMore)
         on_toggle_sort: .ToggleSort
         on_toggle_select: .ToggleSelect
         on_open_copy: .OpenCopy
@@ -46,13 +52,18 @@ priv fn make_actions() -> FilesViewActions<FilesMsg> {
         on_confirm_copy: .ConfirmCopy
         on_confirm_delete: .ConfirmDelete
         on_cancel_modal: .CancelModal
+        on_cycle_kind_filter: .Some(.CycleKindFilter)
+        on_clear_search: .Some(.ClearSearch)
+        on_prev_page: .Some(.PrevPage)
+        on_next_page: .Some(.NextPage)
     }
 }
 
 priv fn draw_test_files(s: FilesTestState, mut v: ui.View<FilesMsg>) {
-    draw_files_view(
+    draw_files_view_clock(
         mut v,
         "files_screen",
+        "22:45",
         s.files,
         make_actions(),
         |root| FilesMsg.SelectRoot { root },
@@ -69,7 +80,10 @@ priv fn on_test_files(
         .Back => s.backed_out = true
         .Search => s.searches = s.searches + 1
         .ToggleSort => FilesModel.toggle_sort(mut s.files)
-        .ToggleSelect => FilesModel.toggle_select_mode(mut s.files)
+        .ToggleSelect => {
+            s.files.modal = .None
+            FilesModel.toggle_select_mode(mut s.files)
+        }
         .OpenCopy => FilesModel.open_copy_modal(mut s.files)
         .OpenDelete => FilesModel.open_delete_modal(mut s.files)
         .DoneSelect => {
@@ -97,6 +111,17 @@ priv fn on_test_files(
             let _ = FilesModel.delete_selected(mut s.files)
         }
         .CancelModal => FilesModel.close_modal(mut s.files)
+        .OpenMore => s.files.modal = .More
+        .ClearSearch => s.files.search_query = ""
+        .CycleKindFilter => {
+            let _ = FilesModel.cycle_kind_filter(mut s.files)
+        }
+        .PrevPage => {
+            let _ = FilesModel.prev_page(mut s.files)
+        }
+        .NextPage => {
+            let _ = FilesModel.next_page(mut s.files)
+        }
     }
     cmds
 }
@@ -160,7 +185,7 @@ test "files demo model populates internal and usb entries spec" {
     assert m.copy_target == .Internal
 }
 
-test "files view renders 1024x600 layout, switches roots, and sorts entries" {
+test "files view renders 1024x600 layout, clean header, More menu, roots, and sort" {
     let s = make_test_state()
     let w = ui.Scene.open<FilesMsg>(256u64, 1024.0, 600.0)
     let sh = ui.FakeShell {}
@@ -176,18 +201,42 @@ test "files view renders 1024x600 layout, switches roots, and sorts entries" {
     assert w.slab.laid.target[fnode_ix(w, hdr)].h == FILES_HEADER_H
     assert w.slab.laid.target[fnode_ix(w, rail)].w == FILES_RAIL_W
     assert w.slab.laid.target[fnode_ix(w, rail.child("internal"))].h == FILES_RAIL_ITEM_H
-    assert w.slab.laid.target[fnode_ix(w, list.index(0u64))].h == FILES_ROW_H
+    assert FILES_RAIL_ITEM_H == 60.0
     assert fnode_style(w, rail.child("internal")).bg == .Some(graphite.c_raised())
+    assert fnode_style(w, list).bg == .Some(graphite.c_panel())
 
-    // Normal mode shows Search, Sort, Select icon buttons at 52x52.
-    let search_btn = hdr.child("right").child("search")
+    // Pane matches Settings geometry at x=300 width 700 and rows are 68px tall.
+    match w.rect_of(pane) {
+        .Some(pr) => {
+            assert std.f32.abs(pr.x - 300.0) < 0.5
+            assert pr.w == 700.0
+        }
+        .None => assert false
+    }
+    assert w.slab.laid.target[fnode_ix(w, list.index(0u64))].h == FILES_ROW_H
+    assert FILES_ROW_H == 68.0
+
+    // Regular header: Back + Files on left, Search + More + Clock on right.
+    assert w.slab.laid.target[fnode_ix(w, hdr.child("left").child("back"))].w == 56.0
+    let right = hdr.child("right")
+    let search_btn = right.child("search")
+    let more_btn = right.child("more")
+    let clock_id = right.child("clock")
     let sr = w.slab.laid.target[fnode_ix(w, search_btn)]
     assert sr.w == FILES_ICON_BTN_SZ && sr.h == FILES_ICON_BTN_SZ
+    assert w.slab.laid.target[fnode_ix(w, more_btn)].w == FILES_ICON_BTN_SZ
+    assert w.slab.laid.target[fnode_ix(w, clock_id)].w > 0.0
+    assert sr.x < w.slab.laid.target[fnode_ix(w, more_btn)].x
+    assert w.slab.laid.target[fnode_ix(w, more_btn)].x < w.slab.laid.target[fnode_ix(w, clock_id)].x
+    assert w.slab.v.decl.find(hdr.child("right").child("sort")) is .None
+    assert w.slab.v.decl.find(hdr.child("right").child("select")) is .None
+    assert w.slab.v.decl.find(pane.child("toolbar")) is .None
+    assert fnode_style(w, search_btn).bg == .Some(ui.Color.srgb(0x26u8, 0x26u8, 0x26u8, 1.0))
 
     // No dropped canvas primitives anywhere in the initial render.
     let canvases = w.slab.v.decl.canvases
     let ci: i32 = 0
-    let ctotal: i32 = canvases.len().to_i32()
+    let ctotal = canvases.len().to_i32()
     while ci < ctotal {
         assert canvases[ci.to_u64()].dropped == 0u32
         ci = ci + 1
@@ -204,13 +253,20 @@ test "files view renders 1024x600 layout, switches roots, and sorts entries" {
     assert s.last_opened_idx == 1
     assert FilesModel.selected_count(s.files) == 0
 
-    // Toggle sort reverses order deterministically.
-    fclick(mut w, mut s, hdr.child("right").child("sort"))
+    // Sort toggles from the More menu.
+    fclick(mut w, mut s, right.child("more"))
+    settle_modal(mut w, mut s, mut sh, 500_000_000u64)
+    assert s.files.modal == .More
+    let more_card = ui.key("files_screen").child("more_dlg").child("mid").child("card")
+    fclick(mut w, mut s, more_card.child("body").child("menu").child("sort"))
     assert !s.files.sort_asc
     assert s.files.entries[0u64].name == "Weekend mix.mp3"
     assert s.files.entries[5u64].name == "Albums"
+    fclick(mut w, mut s, more_card.child("footer").child("close"))
+    assert s.files.modal == .None
 
     // Search & back buttons dispatch.
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
     fclick(mut w, mut s, hdr.child("right").child("search"))
     assert s.searches == 1
     fclick(mut w, mut s, hdr.child("left").child("back"))
@@ -228,13 +284,20 @@ test "files select mode highlights selected rows and drives Copy modal" {
     let right = root.child("hdr").child("right")
     let list = root.child("body").child("pane").child("list")
 
-    // Enter select mode.
-    fclick(mut w, mut s, right.child("select"))
-    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    // Enter select mode from the More menu; selection toolbar replaces the regular header.
+    fclick(mut w, mut s, right.child("more"))
+    settle_modal(mut w, mut s, mut sh, 100_000_000u64)
+    let more_card = ui.key("files_screen").child("more_dlg").child("mid").child("card")
+    fclick(mut w, mut s, more_card.child("body").child("menu").child("select_files"))
+    settle_modal(mut w, mut s, mut sh, 200_000_000u64)
     assert s.files.select_mode
+    assert s.files.modal == .None
     assert w.slab.v.decl.find(right.child("copy")) is .Some(_)
     assert w.slab.v.decl.find(right.child("delete")) is .Some(_)
     assert w.slab.v.decl.find(right.child("done")) is .Some(_)
+    assert w.slab.v.decl.find(right.child("search")) is .None
+    assert w.slab.v.decl.find(right.child("more")) is .None
+    assert w.slab.v.decl.find(right.child("clock")) is .None
 
     // Opening Copy with 0 selected does nothing.
     fclick(mut w, mut s, right.child("copy"))
@@ -254,7 +317,7 @@ test "files select mode highlights selected rows and drives Copy modal" {
 
     // Open Copy destination modal, pick Downloads, and confirm.
     fclick(mut w, mut s, right.child("copy"))
-    settle_modal(mut w, mut s, mut sh, 500_000_000u64)
+    settle_modal(mut w, mut s, mut sh, 300_000_000u64)
     assert s.files.modal == .CopyDest
 
     let copy_dlg = ui.key("files_screen").child("copy_dlg").child("mid").child("card")
@@ -282,9 +345,13 @@ test "files Delete modal cancels cleanly and removes selected entries on confirm
     let right = root.child("hdr").child("right")
     let list = root.child("body").child("pane").child("list")
 
-    // Enter select mode and pick 2 items.
-    fclick(mut w, mut s, right.child("select"))
-    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    // Enter select mode from More and pick 2 items.
+    fclick(mut w, mut s, right.child("more"))
+    settle_modal(mut w, mut s, mut sh, 100_000_000u64)
+    let more_card = ui.key("files_screen").child("more_dlg").child("mid").child("card")
+    fclick(mut w, mut s, more_card.child("body").child("menu").child("select_files"))
+    settle_modal(mut w, mut s, mut sh, 200_000_000u64)
+    assert s.files.select_mode
     fclick(mut w, mut s, list.index(0u64))
     fclick(mut w, mut s, list.index(4u64))
     let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
@@ -292,7 +359,7 @@ test "files Delete modal cancels cleanly and removes selected entries on confirm
 
     // Open Delete modal and cancel — entries stay intact.
     fclick(mut w, mut s, right.child("delete"))
-    settle_modal(mut w, mut s, mut sh, 500_000_000u64)
+    settle_modal(mut w, mut s, mut sh, 300_000_000u64)
     assert s.files.modal == .DeleteConfirm
     let del_dlg = ui.key("files_screen").child("delete_dlg").child("mid").child("card")
     fclick(mut w, mut s, del_dlg.child("footer").child("cancel"))
@@ -303,7 +370,7 @@ test "files Delete modal cancels cleanly and removes selected entries on confirm
     // Re-open Delete modal and confirm — 2 items removed, selection cleared.
     let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
     fclick(mut w, mut s, right.child("delete"))
-    settle_modal(mut w, mut s, mut sh, 1_000_000_000u64)
+    settle_modal(mut w, mut s, mut sh, 900_000_000u64)
     fclick(mut w, mut s, del_dlg.child("footer").child("confirm"))
     assert s.files.modal == .None
     assert !s.files.select_mode
@@ -313,8 +380,12 @@ test "files Delete modal cancels cleanly and removes selected entries on confirm
 
     // Exiting select mode via Done clears any active selection.
     let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
-    fclick(mut w, mut s, right.child("select"))
-    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    fclick(mut w, mut s, right.child("more"))
+    settle_modal(mut w, mut s, mut sh, 1_500_000_000u64)
+    let more_card2 = ui.key("files_screen").child("more_dlg").child("mid").child("card")
+    fclick(mut w, mut s, more_card2.child("body").child("menu").child("select_files"))
+    settle_modal(mut w, mut s, mut sh, 1_700_000_000u64)
+    assert s.files.select_mode
     fclick(mut w, mut s, list.index(0u64))
     assert FilesModel.selected_count(s.files) == 1
     let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
@@ -396,4 +467,79 @@ test "files kind filter shows only matching rows and preserves original row inde
 
     fclick(mut w, mut s, list.index(0u64))
     assert s.last_opened_idx == 2
+}
+
+test "files header Search highlights only for active text query and query bar is editable" {
+    let s = make_test_state()
+    s.files.kind_filter = .Folders
+    let w = ui.Scene.open<FilesMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+
+    let root = ui.key("files_screen").child("root")
+    let search_btn = root.child("hdr").child("right").child("search")
+    assert fnode_style(w, search_btn).bg == .Some(ui.Color.srgb(0x26u8, 0x26u8, 0x26u8, 1.0))
+
+    s.files.kind_filter = .All
+    s.files.search_query = "night"
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    assert fnode_style(w, search_btn).bg == .Some(ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0))
+    let bar = root.child("body").child("pane").child("search_bar")
+    assert w.slab.v.decl.find(bar.child("field").child("query")) is .Some(_)
+    assert w.slab.laid.target[fnode_ix(w, bar.child("clear_btn"))].w == 44.0
+
+    fclick(mut w, mut s, bar.child("field"))
+    assert s.searches == 1
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    fclick(mut w, mut s, bar.child("clear_btn"))
+    assert s.files.search_query == ""
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    assert w.slab.v.decl.find(bar) is .None
+    assert fnode_style(w, search_btn).bg == .Some(ui.Color.srgb(0x26u8, 0x26u8, 0x26u8, 1.0))
+}
+
+test "files pagination footer uses equal Previous and Next buttons dimmed at ends" {
+    let s = make_test_state()
+    s.files.entries = []
+    let i: i32 = 0
+    while i < 200 {
+        FilesModel.push_host_entry(mut s.files, .Audio, "Track ${i}.mp3", "3 MB", i)
+        i += 1
+    }
+    s.files.host_backed = false
+    FilesModel.commit_host(mut s.files)
+    assert FilesModel.page_count(s.files) == 3
+
+    let w = ui.Scene.open<FilesMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+
+    let pane = ui.key("files_screen").child("root").child("body").child("pane")
+    let pager = pane.child("pager")
+    let prev = pager.child("prev_page")
+    let next = pager.child("next_page")
+    assert w.slab.v.decl.find(pager.child("page_label")) is .Some(_)
+    assert w.slab.laid.target[fnode_ix(w, prev)].w == 124.0
+    assert w.slab.laid.target[fnode_ix(w, prev)].h == 56.0
+    assert w.slab.laid.target[fnode_ix(w, next)].w == 124.0
+    assert w.slab.laid.target[fnode_ix(w, next)].h == 56.0
+    assert fnode_style(w, prev.child("body")).opacity == 0.4
+    assert fnode_style(w, next.child("body")).opacity == 1.0
+
+    // Disabled Previous ignores clicks on page 1.
+    fclick(mut w, mut s, prev)
+    assert s.files.page == 0
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    fclick(mut w, mut s, next)
+    assert s.files.page == 1
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    assert fnode_style(w, prev.child("body")).opacity == 1.0
+    assert fnode_style(w, next.child("body")).opacity == 1.0
+    fclick(mut w, mut s, next)
+    assert s.files.page == 2
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    assert fnode_style(w, next.child("body")).opacity == 0.4
+    fclick(mut w, mut s, next)
+    assert s.files.page == 2
 }

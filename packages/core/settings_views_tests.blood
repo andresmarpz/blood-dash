@@ -787,7 +787,7 @@ test "sound eq tab dispatches playback, presets, compact plot drag, and reset" {
     assert s.last == SVTestMsg.OpenPresets
 
     let plot = eq_card.child("eq_pad").child("plot_row").child("plot")
-    assert scene.rect_of(plot) is .Some(r) && r.w == 610.0 && r.h == 96.0
+    assert scene.rect_of(plot) is .Some(r) && r.w == 610.0 && r.h == graphite.EQ_COMPACT_PLOT_H
     sv_drag_id(mut scene, mut s, plot, 0.5, 0.5, 0.5, 0.2, draw_test_sound)
     assert s.last is SVTestMsg.EqBand { band: 1, db: _ }
 

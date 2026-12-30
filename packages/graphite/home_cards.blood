@@ -50,6 +50,10 @@ priv fn c_prog_pause() -> ui.Color { ui.Color.srgb(0x5Bu8, 0x7Au8, 0xA6u8, 1.0) 
 priv fn c_player_divider() -> ui.Color { ui.Color.srgb(0x3Au8, 0x3Du8, 0x45u8, 1.0) }
 priv fn c_mute_active() -> ui.Color { ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0) }
 priv fn c_mute_active_pressed() -> ui.Color { ui.Color.srgb(0x2Eu8, 0x55u8, 0x85u8, 1.0) }
+priv fn c_subtle_primary() -> ui.Color { ui.Color.srgb(0x3Au8, 0x3Du8, 0x45u8, 1.0) }
+priv fn c_subtle_primary_pressed() -> ui.Color { ui.Color.srgb(0x48u8, 0x4Cu8, 0x56u8, 1.0) }
+priv fn c_metric_line() -> ui.Color { ui.Color.srgb(0x32u8, 0x35u8, 0x3Cu8, 1.0) }
+priv fn c_metric_label() -> ui.Color { ui.Color.srgb(0x9Du8, 0xA3u8, 0xAEu8, 1.0) }
 
 priv fn c_tick_unlit() -> ui.Color { ui.Color.srgb(0x44u8, 0x48u8, 0x52u8, 1.0) }
 priv fn c_tick_nofix() -> ui.Color { ui.Color.srgb(0x35u8, 0x38u8, 0x40u8, 1.0) }
@@ -428,6 +432,7 @@ pub struct HomePlayerProps<Msg> {
     pub elapsed_s: i32 = 0
     pub duration_s: i32 = 0
     pub muted: bool = false
+    pub subtle_primary: bool = false
     pub width: ui.Sizing = ui.Sizing.Fixed { pt: 576.0 }
     pub on_prev: Msg
     pub on_play_pause: Msg
@@ -586,8 +591,22 @@ pub fn home_player<Msg: std.Clone>(
 
     let transport_enabled = !is_disc
     let transport_op = if is_disc { 0.42 } else { 1.0 }
-    let play_bg = if is_disc { c_raised() } else { c_ink() }
-    let play_fg = if is_disc { c_ink() } else { c_ink_on_light() }
+    let use_white_primary = !is_disc && !props.subtle_primary
+    let play_bg = if is_disc {
+        c_raised()
+    } else if use_white_primary {
+        c_ink()
+    } else {
+        c_subtle_primary()
+    }
+    let play_pressed = if is_disc {
+        c_raised_pressed()
+    } else if use_white_primary {
+        c_white_pressed()
+    } else {
+        c_subtle_primary_pressed()
+    }
+    let play_fg = if use_white_primary { c_ink_on_light() } else { c_ink() }
     let mute_bg = if props.muted { c_mute_active() } else { c_raised() }
     let mute_pressed = if props.muted { c_mute_active_pressed() } else { c_raised_pressed() }
 
@@ -659,7 +678,7 @@ pub fn home_player<Msg: std.Clone>(
                     "play_pause",
                     164.0,
                     play_bg,
-                    c_white_pressed(),
+                    play_pressed,
                     transport_op,
                     transport_enabled,
                     props.on_play_pause.clone(),
@@ -727,16 +746,11 @@ pub struct SpeedTripProps<Msg> {
     pub alert_limit_label: str = ""
     pub heading_text: str = "—"
     pub altitude_text: str = "—"
-    pub satellites_text: str = "—"
-    pub max_speed_text: str = "—"
     pub obd_speed_fallback: bool = false
     pub obd_connected: bool = false
     pub obd_coolant_text: str = "—"
-    pub obd_rpm_text: str = "—"
     pub obd_battery_text: str = "—"
-    pub obd_dtcs_text: str = "—"
     pub on_tap: Option<Msg> = .None
-    pub on_reset: Option<Msg> = .None
 }
 
 priv fn draw_trip_stat<Msg>(
@@ -749,7 +763,7 @@ priv fn draw_trip_stat<Msg>(
     val_st: ui.StyleId,
     unit_st: ui.StyleId,
 ) {
-    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 5.0 }) { mut v =>
         v.text("lbl", label, lbl_st)
         v.row("val_row", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Baseline }) { mut v =>
             v.text("val", value, val_st)
@@ -807,11 +821,11 @@ pub fn speed_trip<Msg: std.Clone>(
     let (readout_val, readout_sub, readout_sub_col) = if obd_offline {
         ("—", "OBD offline", c_quiet())
     } else if props.obd_speed_fallback {
-        ("${speed_int}", "OBD", c_active())
+        ("${speed_int}", "${speed_unit} · OBD", c_sky_blue())
     } else {
         match props.state {
-            GpsState.Driving => ("${speed_int}", speed_unit.clone(), c_active())
-            GpsState.Parked => ("${speed_int}", speed_unit.clone(), c_active())
+            GpsState.Driving => ("${speed_int}", speed_unit.clone(), c_sky_blue())
+            GpsState.Parked => ("${speed_int}", "${speed_unit} · Ready", c_quiet())
             GpsState.Acquiring => ("—", "Acquiring GPS", c_sky_blue())
             GpsState.SignalLost => ("—", "Signal lost", c_danger())
             GpsState.GpsOff => if is_obd { ("—", "OBD ready", c_quiet()) } else { ("—", "GPS off", c_quiet()) }
@@ -837,7 +851,11 @@ pub fn speed_trip<Msg: std.Clone>(
     })
     let speed_st = v.style(ui.Style {
         color: .Some(if alert_on { c_danger() } else if has_speed { c_ink() } else { c_quiet() })
-        font: font_sized(52.0, ui.FACE_SEMIBOLD, -0.03, true)
+        font: if has_speed {
+            font_sized(64.0, ui.FACE_SEMIBOLD, -0.05, true)
+        } else {
+            font_sized(52.0, ui.FACE_SEMIBOLD, 0.02, true)
+        }
         text_trim: ui.TextTrim.Cap
     })
     let sub_st = v.style(ui.Style {
@@ -851,55 +869,24 @@ pub fn speed_trip<Msg: std.Clone>(
         text_trim: ui.TextTrim.Cap
     })
     let div_st = v.style(ui.Style {
-        bg: .Some(c_line_subtle())
+        bg: .Some(c_metric_line())
     })
     let stats_row_st = v.style(ui.Style {
         opacity: stats_opacity
     })
     let stat_lbl_st = v.style(ui.Style {
-        color: .Some(c_muted())
+        color: .Some(c_metric_label())
         font: font_sized(14.0, ui.FACE_MEDIUM, 0.0, false)
         text_trim: ui.TextTrim.Cap
     })
     let stat_val_st = v.style(ui.Style {
         color: .Some(c_ink())
-        font: font_sized(20.0, ui.FACE_SEMIBOLD, -0.01, true)
+        font: font_sized(23.0, ui.FACE_SEMIBOLD, -0.03, true)
         text_trim: ui.TextTrim.Cap
     })
     let stat_unit_st = v.style(ui.Style {
-        color: .Some(c_quiet())
+        color: .Some(c_metric_label())
         font: font_sized(14.0, ui.FACE_MEDIUM, 0.0, false)
-        text_trim: ui.TextTrim.Cap
-    })
-    let compass_lbl_st = v.style(ui.Style {
-        color: .Some(c_muted())
-        font: font_sized(12.0, ui.FACE_MEDIUM, 0.0, false)
-        text_trim: ui.TextTrim.Cap
-    })
-    let compass_val_st = v.style(ui.Style {
-        color: .Some(c_ink())
-        font: font_sized(15.0, ui.FACE_SEMIBOLD, -0.01, true)
-        text_trim: ui.TextTrim.Cap
-    })
-    let mode_pill_st = v.style(ui.Style {
-        bg: .Some(c_raised())
-        corners: ui.CornerShape.Capsule
-        pad: ui.Insets.xy(10.0, 0.0)
-    })
-    let mode_txt_st = v.style(ui.Style {
-        color: .Some(c_quiet())
-        font: font_sized(12.0, ui.FACE_SEMIBOLD, 0.04, false)
-        text_trim: ui.TextTrim.Cap
-    })
-    let reset_pill_st = v.style(ui.Style {
-        bg: .Some(c_raised())
-        pressed_bg: .Some(c_raised_pressed())
-        corners: ui.CornerShape.Capsule
-        pad: ui.Insets.xy(12.0, 0.0)
-    })
-    let reset_txt_st = v.style(ui.Style {
-        color: .Some(c_ink())
-        font: font_sized(12.0, ui.FACE_SEMIBOLD, 0.02, false)
         text_trim: ui.TextTrim.Cap
     })
     let badge_st = v.style(ui.Style {
@@ -1055,35 +1042,6 @@ pub fn speed_trip<Msg: std.Clone>(
                 }
             }
 
-            // Subtle top chrome: Trip/Compass mode pill + one-tap Reset pill.
-            v.row(
-                "dial_chrome",
-                ui.Box {
-                    w: .Fill
-                    h: .Fixed { pt: 38.0 }
-                    pad: ui.Insets { left: 18.0, top: 4.0, right: 18.0, bottom: 0.0 }
-                    align: .Start
-                    justify: .SpaceBetween
-                },
-            ) { mut v =>
-                v.row(
-                    "mode_pill",
-                    ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: mode_pill_st },
-                ) { mut v =>
-                    v.text("lbl", if is_obd { "OBD" } else if is_compass { "Compass" } else { "Trip" }, mode_txt_st)
-                }
-                if props.state != GpsState.GpsOff {
-                    if props.on_reset is .Some(reset_msg) {
-                        v.row(
-                            "reset_btn",
-                            ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: reset_pill_st },
-                        ) { mut v =>
-                            v.on_click(reset_msg.clone())
-                            v.text("lbl", "Reset", reset_txt_st)
-                        }
-                    }
-                }
-            }
         }
 
         // Bottom trip/compass telemetry row with subtle top divider.
@@ -1094,10 +1052,8 @@ pub fn speed_trip<Msg: std.Clone>(
                     "compass_row",
                     ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, style: stats_row_st },
                 ) { mut v =>
-                    draw_trip_stat(mut v, "heading", "Heading", props.heading_text.clone(), "", compass_lbl_st, compass_val_st, stat_unit_st)
-                    draw_trip_stat(mut v, "alt", "Altitude", props.altitude_text.clone(), "", compass_lbl_st, compass_val_st, stat_unit_st)
-                    draw_trip_stat(mut v, "sats", "Satellites", props.satellites_text.clone(), "", compass_lbl_st, compass_val_st, stat_unit_st)
-                    draw_trip_stat(mut v, "max", "Max speed", props.max_speed_text.clone(), "", compass_lbl_st, compass_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "heading", "Heading", props.heading_text.clone(), "", stat_lbl_st, stat_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "alt", "Altitude", props.altitude_text.clone(), "", stat_lbl_st, stat_val_st, stat_unit_st)
                 }
             } else if is_obd {
                 v.row(
@@ -1105,13 +1061,9 @@ pub fn speed_trip<Msg: std.Clone>(
                     ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, style: stats_row_st },
                 ) { mut v =>
                     let coolant_txt = if props.obd_connected { props.obd_coolant_text.clone() } else { "—" }
-                    let rpm_txt = if props.obd_connected { props.obd_rpm_text.clone() } else { "—" }
                     let batt_txt = if props.obd_connected { props.obd_battery_text.clone() } else { "—" }
-                    let dtc_txt = if props.obd_connected { props.obd_dtcs_text.clone() } else { "—" }
-                    draw_trip_stat(mut v, "coolant", "Coolant", coolant_txt, "", compass_lbl_st, stat_val_st, stat_unit_st)
-                    draw_trip_stat(mut v, "rpm", "RPM", rpm_txt, "", compass_lbl_st, stat_val_st, stat_unit_st)
-                    draw_trip_stat(mut v, "battery", "Battery", batt_txt, "", compass_lbl_st, stat_val_st, stat_unit_st)
-                    draw_trip_stat(mut v, "dtcs", "DTCs", dtc_txt, "", compass_lbl_st, stat_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "coolant", "Coolant", coolant_txt, "", stat_lbl_st, stat_val_st, stat_unit_st)
+                    draw_trip_stat(mut v, "battery", "Battery", batt_txt, "", stat_lbl_st, stat_val_st, stat_unit_st)
                 }
             } else {
                 v.row(

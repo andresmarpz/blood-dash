@@ -152,7 +152,7 @@ test "temperature formatting and Quick Shade mono footer honor Fahrenheit and om
     assert model_telemetry_footer(m) == ""
 }
 
-test "Quick Shade telemetry footer fits inside 1024x600 with notifications" {
+test "Quick Shade omits telemetry footer and fits 1024x600 with notifications" {
     let h = dash_init(1024, 600)
     let _ = dash_frame(h, 0u64)
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
@@ -177,25 +177,23 @@ test "Quick Shade telemetry footer fits inside 1024x600 with notifications" {
     let _ = dash_frame(h, 16_000_000u64)
     let _ = dash_frame(h, 16_000_000u64)
     let card_id = ui.key("home_stack").child("quick_shade").child("band").child("card")
-    let foot_id = card_id.child("telemetry")
-    let card_bounds_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
-        match rt.scene.rect_of(card_id) {
-            .Some(card_r) => card_r.x >= 0.0 && card_r.x + card_r.w <= 1024.0
-                && card_r.y >= 0.0 && card_r.y + card_r.h <= 600.0
+    let layout_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let not1 = card_id.child("notifications").child("notif_1")
+        let bounds = match rt.scene.rect_of(card_id) {
+            .Some(cr) => cr.x >= 0.0 && cr.x + cr.w <= 1024.0 && cr.y >= 0.0 && cr.y + cr.h <= 600.0
             .None => false
         }
-    }) { .Some(v) => v, .None => false }
-    assert card_bounds_ok
-    let foot_bounds_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
-        match rt.scene.rect_of(card_id) {
-            .Some(card_r) => match rt.scene.rect_of(foot_id) {
-                .Some(fr) => fr.w > 0.0 && fr.y >= card_r.y && fr.y + fr.h <= card_r.y + card_r.h
-                .None => false
-            }
-            .None => false
+        let no_telemetry = match rt.scene.rect_of(card_id.child("telemetry")) {
+            .Some(_) => false
+            .None => true
         }
+        let rows = match (rt.scene.rect_of(card_id.child("notifications").child("notif_0")), rt.scene.rect_of(not1)) {
+            (.Some(r0), .Some(r1)) => r0.h == 68.0 && r1.h == 68.0
+            _ => false
+        }
+        bounds && no_telemetry && rows
     }) { .Some(v) => v, .None => false }
-    assert foot_bounds_ok
+    assert layout_ok
 }
 
 test "System Health renders clean groups and drill-down sub-screens" {

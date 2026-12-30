@@ -337,6 +337,8 @@ pub enum DashMsg {
     AppsLaunch { package: str }
     AppsOpenDetails { package: str }
     AppsCloseDetails
+    AppsOpenManage
+    AppsCloseManage
     AppsToggleFavorite { package: str }
     AppsForceStop { package: str }
     AppsClearCache { package: str }
@@ -349,6 +351,7 @@ pub enum DashMsg {
 
     // Files browser
     FilesSelectRoot { root: StorageRoot }
+    FilesOpenMore
     FilesRowClick { idx: u64 }
     FilesCycleKindFilter
     FilesOpenSearch
@@ -422,6 +425,7 @@ pub struct DashModel {
     pub eq_presets_open: bool = false
     pub confirm_kind: ConfirmKind = ConfirmKind.None
     pub confirm_subject_idx: i32 = 0
+    pub confirm_app_pkg: str = ""
 
     // Live clock, date, timezone & sync status
     pub clock_hour: i32 = 22
@@ -735,6 +739,7 @@ pub fn bt_phone_preferred(s: DashModel, idx: i32) -> bool {
 
 pub fn bt_sync_preferred_idx(mut s: DashModel) {
     if s.bt_preferred_mac.len() == 0u64 {
+        s.preferred_phone_idx = -1
         return
     }
     let i: u64 = 0u64
@@ -745,6 +750,7 @@ pub fn bt_sync_preferred_idx(mut s: DashModel) {
         }
         i += 1u64
     }
+    s.preferred_phone_idx = -1
 }
 
 pub fn bt_dtmf_digit_valid(ch: str) -> bool {
@@ -2089,6 +2095,16 @@ priv fn preset_name_of(idx: i32) -> str {
 }
 
 priv fn confirm_subject_name(s: DashModel) -> str {
+    let is_app_action = s.confirm_kind == ConfirmKind.AppForceStop
+        || s.confirm_kind == ConfirmKind.AppClearCache
+        || s.confirm_kind == ConfirmKind.AppUninstall
+    if is_app_action && s.confirm_app_pkg.len() > 0u64 {
+        let app_idx = AppsModel.find_package(s.apps, s.confirm_app_pkg.clone())
+        if app_idx >= 0 {
+            return s.apps.entries[app_idx.to_u64()].label.clone()
+        }
+        return s.confirm_app_pkg.clone()
+    }
     let idx = clamp_i32(s.confirm_subject_idx, 0, 3).to_u64()
     let name = s.paired_phones[idx].clone()
     if name.len() > 0u64 {
@@ -2173,12 +2189,21 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
 
     v.stack("home_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("root", ui.Box { w: .Fill, h: .Fill, gap: graphite.SPACE_GAP, style: root_st }) { mut v =>
-            // Top bar (call banner replaces clock/date during Incoming or Active BT calls)
-            v.row(
-                "topbar",
-                ui.Box { w: .Fill, h: .Fixed { pt: graphite.SPACE_BUTTON }, gap: 14.0, align: .Center, justify: .SpaceBetween },
-            ) { mut v =>
-                if s.call_state != CallState.None {
+            // Top bar: Active calls replace the full toolbar; Quick Shade hides it to avoid clock bleed.
+            let topbar_st = v.style(ui.Style {
+                opacity: if s.quick_shade_open { 0.0 } else { 1.0 }
+            })
+            if s.call_state == CallState.Active {
+                v.row(
+                    "topbar",
+                    ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: graphite.SPACE_BUTTON }
+                        align: .Center
+                        justify: .SpaceBetween
+                        style: topbar_st
+                    },
+                ) { mut v =>
                     call_topbar_banner(
                         mut v,
                         "call_banner",
@@ -2197,54 +2222,87 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                             on_keypad_toggle: .Some(DashMsg.ToggleCallKeypad)
                         },
                     )
-                } else {
-                    v.row("clock_grp", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Baseline }) { mut v =>
-                        v.on_click(DashMsg.OpenQuickShade)
-                        v.text("clock", format_clock(s.clock_hour, s.clock_minute, s.clock_24h), clock_st)
-                        v.text("date", format_date(s.weekday, s.date_month, s.date_day), date_st)
-                    }
                 }
-                v.row("tools", ui.Box { w: .Hug, h: .Hug, gap: graphite.SPACE_TOOLBAR, align: .Center }) { mut v =>
-                    if s.notifs.len() > 0u64 {
-                        let badge_st = v.style(ui.Style {
-                            bg: .Some(graphite.c_active())
-                            corners: ui.CornerShape.Capsule
-                        })
-                        let badge_txt_st = v.style(ui.Style {
-                            color: .Some(graphite.c_ink())
-                            font: graphite.font_mono(13.0)
-                            text_trim: ui.TextTrim.Cap
-                        })
-                        let badge = v.open_row(
-                            "notif_badge",
-                            ui.Box {
-                                w: .Fixed { pt: 44.0 }
-                                h: .Fixed { pt: 44.0 }
-                                align: .Center
-                                justify: .Center
+            } else {
+                v.row(
+                    "topbar",
+                    ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: graphite.SPACE_BUTTON }
+                        gap: 14.0
+                        align: .Center
+                        justify: .SpaceBetween
+                        style: topbar_st
+                    },
+                ) { mut v =>
+                    if s.call_state != CallState.None {
+                        call_topbar_banner(
+                            mut v,
+                            "call_banner",
+                            CallBannerProps<DashMsg> {
+                                state: s.call_state
+                                caller: s.call_caller.clone()
+                                elapsed_s: s.call_elapsed_s
+                                call_muted: s.call_muted
+                                on_answer: DashMsg.AnswerCall
+                                on_decline: DashMsg.DeclineOrHangupCall
+                                on_mute: DashMsg.ToggleCallMute
+                                on_hangup: DashMsg.DeclineOrHangupCall
+                                call_audio_on_phone: s.call_audio_on_phone
+                                dtmf_open: s.call_dtmf_open
+                                on_audio_route: .Some(DashMsg.ToggleCallAudioRoute)
+                                on_keypad_toggle: .Some(DashMsg.ToggleCallKeypad)
                             },
                         )
-                        v.on_click(DashMsg.OpenQuickShade)
-                        v.row(
-                            "dot",
-                            ui.Box {
-                                w: .Fixed { pt: 24.0 }
-                                h: .Fixed { pt: 24.0 }
-                                align: .Center
-                                justify: .Center
-                                style: badge_st
-                            },
-                        ) { mut v =>
-                            v.text("count", notif_badge_label(s.notifs.len()), badge_txt_st)
+                    } else {
+                        v.row("clock_grp", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Baseline }) { mut v =>
+                            v.on_click(DashMsg.OpenQuickShade)
+                            v.text("clock", format_clock(s.clock_hour, s.clock_minute, s.clock_24h), clock_st)
+                            v.text("date", format_date(s.weekday, s.date_month, s.date_day), date_st)
                         }
-                        v.end(move badge)
                     }
-                    graphite.tool(mut v, "wifi", graphite.ToolAction.WiFi, s.wifi_enabled && s.wifi_connected, DashMsg.ToggleWifi)
-                    graphite.tool(mut v, "bt", graphite.ToolAction.Bluetooth, s.bt_state == 2, DashMsg.OpenBluetoothSettings)
-                    graphite.tool(mut v, "dim", graphite.ToolAction.Sleep, s.night_dim, DashMsg.ToggleNightDim)
-                    graphite.tool(mut v, "apps", graphite.ToolAction.Apps, false, DashMsg.OpenAppLibrary)
-                    graphite.tool(mut v, "settings", graphite.ToolAction.Settings, false, DashMsg.OpenSettings)
-                    graphite.tool(mut v, "power", graphite.ToolAction.Power, s.power_dialog_open, DashMsg.OpenPowerDialog)
+                    v.row("tools", ui.Box { w: .Hug, h: .Hug, gap: graphite.SPACE_TOOLBAR, align: .Center }) { mut v =>
+                        if s.notifs.len() > 0u64 {
+                            let badge_st = v.style(ui.Style {
+                                bg: .Some(graphite.c_active())
+                                corners: ui.CornerShape.Capsule
+                            })
+                            let badge_txt_st = v.style(ui.Style {
+                                color: .Some(graphite.c_ink())
+                                font: graphite.font_mono(13.0)
+                                text_trim: ui.TextTrim.Cap
+                            })
+                            let badge = v.open_row(
+                                "notif_badge",
+                                ui.Box {
+                                    w: .Fixed { pt: 44.0 }
+                                    h: .Fixed { pt: 44.0 }
+                                    align: .Center
+                                    justify: .Center
+                                },
+                            )
+                            v.on_click(DashMsg.OpenQuickShade)
+                            v.row(
+                                "dot",
+                                ui.Box {
+                                    w: .Fixed { pt: 24.0 }
+                                    h: .Fixed { pt: 24.0 }
+                                    align: .Center
+                                    justify: .Center
+                                    style: badge_st
+                                },
+                            ) { mut v =>
+                                v.text("count", notif_badge_label(s.notifs.len()), badge_txt_st)
+                            }
+                            v.end(move badge)
+                        }
+                        graphite.tool(mut v, "wifi", graphite.ToolAction.WiFi, s.wifi_enabled && s.wifi_connected, DashMsg.ToggleWifi)
+                        graphite.tool(mut v, "bt", graphite.ToolAction.Bluetooth, s.bt_state == 2, DashMsg.OpenBluetoothSettings)
+                        graphite.tool(mut v, "dim", graphite.ToolAction.Sleep, s.night_dim, DashMsg.ToggleNightDim)
+                        graphite.tool(mut v, "apps", graphite.ToolAction.Apps, false, DashMsg.OpenAppLibrary)
+                        graphite.tool(mut v, "settings", graphite.ToolAction.Settings, false, DashMsg.OpenSettings)
+                        graphite.tool(mut v, "power", graphite.ToolAction.Power, s.power_dialog_open, DashMsg.OpenPowerDialog)
+                    }
                 }
             }
 
@@ -2295,6 +2353,7 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                         elapsed_s: player_elapsed
                         duration_s: player_duration
                         muted: s.muted
+                        subtle_primary: projection_state_of(s.carplay_state) == graphite.ProjectionState.Connected
                         on_prev: DashMsg.MediaPrev
                         on_play_pause: DashMsg.MediaPlayPause
                         on_next: DashMsg.MediaNext
@@ -2319,16 +2378,11 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                         alert_limit_label: speed_alert_badge_text(s.speed_alert_kmh, s.unit_imperial)
                         heading_text: compass_heading_label(s.gps_heading_deg)
                         altitude_text: compass_altitude_label(s.gps_altitude_m, s.unit_imperial)
-                        satellites_text: compass_satellites_label(s.gps_satellites)
-                        max_speed_text: compass_max_speed_label(s.trip_max_kmh, s.unit_imperial)
                         obd_speed_fallback: model_obd_speed_fallback(s)
                         obd_connected: s.obd_connected
                         obd_coolant_text: model_obd_coolant_text(s)
-                        obd_rpm_text: model_obd_rpm_short(s)
                         obd_battery_text: model_obd_battery_text(s)
-                        obd_dtcs_text: model_obd_dtcs_short(s)
                         on_tap: .Some(DashMsg.DemoCycleSpeed)
-                        on_reset: .Some(DashMsg.OpenConfirm { kind: ConfirmKind.ResetTrip, subject_idx: 0 })
                     },
                 )
             }
@@ -2359,7 +2413,9 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                         _ => .None
                     }
                 })
-                v.rect("dock_handle", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 4.0 }, style: handle_st })
+                if !s.quick_shade_open {
+                    v.rect("dock_handle", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 4.0 }, style: handle_st })
+                }
             }
         }
 
@@ -3018,11 +3074,9 @@ priv fn draw_quick_shade(s: DashModel, mut v: ui.View<DashMsg>) {
             brightness: s.brightness
             vol_media: s.vol_media
             muted: s.muted
-            solar_summary: model_solar_shade_summary(s)
             shade_slots: s.shade_slots
             notifs: notif_list
             notif_access_granted: s.notif_access_granted
-            telemetry: model_telemetry_footer(s)
         },
         QuickShadeCallbacks<DashMsg> {
             on_close: DashMsg.CloseQuickShade
@@ -3080,7 +3134,6 @@ priv fn draw_status_toast(s: DashModel, mut v: ui.View<DashMsg>) {
         || s.timezone_picker_open
         || s.keyboard.open
         || s.call_dtmf_open
-        || s.apps.details_open
         || (s.screen == Screen.Files && !(s.files.modal is .None))
     {
         return
@@ -3233,9 +3286,12 @@ priv fn draw_call_keypad(s: DashModel, mut v: ui.View<DashMsg>) {
         mut v,
         "dtmf_keypad",
         true,
+        s.call_caller.clone(),
+        s.call_elapsed_s,
         s.call_dtmf_sent.clone(),
         |ch| DashMsg.SendCallDtmf { ch: ch.clone() },
         DashMsg.CloseCallKeypad,
+        DashMsg.DeclineOrHangupCall,
     )
 }
 
@@ -3255,15 +3311,31 @@ priv fn draw_keyboard(s: DashModel, mut v: ui.View<DashMsg>) {
     )
 }
 
+priv fn home_call_banner_covered(s: DashModel) -> bool {
+    s.quick_shade_open
+        || s.dock_open
+        || s.power_dialog_open
+        || s.confirm_kind != ConfirmKind.None
+        || s.keyboard.open
+        || s.call_dtmf_open
+        || s.timezone_picker_open
+        || s.eq_presets_open
+        || s.night_panel_open
+        || s.apps.details_open
+        || (s.screen == Screen.Files && !(s.files.modal is .None))
+}
+
 /// Shared global overlay layer invoked from every screen stack (lowest to highest precedence):
-/// floating call banner, quick shade, power modal, confirm modal, toast, volume HUD, keyboard, wake shield.
+/// active call banner (non-Home), quick shade, DTMF keypad, power/confirm modals, toast,
+/// volume HUD, keyboard, incoming call banner, night panel, wake shield.
+/// Active calls stay beneath Quick Shade and modals; incoming calls always interrupt on top.
 priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
-    if s.screen != Screen.Home && s.call_state != CallState.None {
+    if s.call_state == CallState.Active && s.screen != Screen.Home {
         draw_global_call_banner(s, mut v)
     }
 
-    draw_call_keypad(s, mut v)
     draw_quick_shade(s, mut v)
+    draw_call_keypad(s, mut v)
 
     if s.power_dialog_open {
         graphite.dialog(
@@ -3298,6 +3370,12 @@ priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
     draw_status_toast(s, mut v)
     draw_volume_hud(s, mut v)
     draw_keyboard(s, mut v)
+
+    let show_incoming_banner = s.call_state == CallState.Incoming
+        && (s.screen != Screen.Home || home_call_banner_covered(s))
+    if show_incoming_banner {
+        draw_global_call_banner(s, mut v)
+    }
 
     let night_panel_has_fix = s.gps_state == graphite.GpsState.Driving || s.gps_state == graphite.GpsState.Parked
     let obd_fallback = model_obd_speed_fallback(s)
@@ -3366,6 +3444,9 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
                             DashMsg.AppsCloseDetails,
                             DashMsg.AppsLaunch { package: s.apps.entries[u].package_name.clone() },
                             DashMsg.AppsToggleFavorite { package: s.apps.entries[u].package_name.clone() },
+                            s.apps.manage_open,
+                            DashMsg.AppsOpenManage,
+                            DashMsg.AppsCloseManage,
                             DashMsg.AppsForceStop { package: s.apps.entries[u].package_name.clone() },
                             DashMsg.AppsClearCache { package: s.apps.entries[u].package_name.clone() },
                             DashMsg.AppsUninstall { package: s.apps.entries[u].package_name.clone() },
@@ -3387,6 +3468,7 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
                     FilesViewActions<DashMsg> {
                         on_back: DashMsg.BackHome
                         on_search: DashMsg.FilesOpenSearch
+                        on_open_more: .Some(DashMsg.FilesOpenMore)
                         on_toggle_sort: DashMsg.FilesToggleSort
                         on_toggle_select: DashMsg.FilesToggleSelect
                         on_open_copy: DashMsg.FilesOpenCopy
@@ -3702,7 +3784,11 @@ pub fn nav_back(mut s: DashModel) -> bool {
         return true
     }
     if s.screen == Screen.AppLibrary && s.apps.details_open {
-        s.apps.close_details()
+        if s.apps.manage_open {
+            s.apps.manage_open = false
+        } else {
+            s.apps.close_details()
+        }
         return true
     }
     if s.screen == Screen.Files && !(s.files.modal is .None) {
@@ -3736,6 +3822,10 @@ pub fn nav_back(mut s: DashModel) -> bool {
             return true
         }
         if s.settings_section == graphite.SettingsSection.Connections && s.connections_sub != ConnectionsSubView.Overview {
+            if s.connections_sub == ConnectionsSubView.Pairing && s.bt_scanning {
+                s.bt_scanning = false
+                s.pending_actions.push(ACTION_BT_SCAN_STOP)
+            }
             s.connections_sub = connections_back_target(s.connections_sub)
             return true
         }
@@ -3936,8 +4026,12 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
             s.confirm_kind = kind
             s.confirm_subject_idx = subject_idx
+            s.confirm_app_pkg = ""
         }
-        DashMsg.CloseConfirm => s.confirm_kind = ConfirmKind.None
+        DashMsg.CloseConfirm => {
+            s.confirm_kind = ConfirmKind.None
+            s.confirm_app_pkg = ""
+        }
         DashMsg.ExecuteConfirm => {
             let kind = s.confirm_kind
             let idx = s.confirm_subject_idx
@@ -3990,8 +4084,27 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                     s.pending_actions.push(ACTION_TRIP_CLEAR_ALL)
                     s.driving_sub = DrivingSub.TripHistory
                 }
+                ConfirmKind.AppForceStop => {
+                    let pkg = s.confirm_app_pkg.clone()
+                    if pkg.len() > 0u64 && AppsModel.find_package(s.apps, pkg.clone()) >= 0 {
+                        s.push_command(CMD_APP_FORCE_STOP, pkg)
+                    }
+                }
+                ConfirmKind.AppClearCache => {
+                    let pkg = s.confirm_app_pkg.clone()
+                    if pkg.len() > 0u64 && AppsModel.find_package(s.apps, pkg.clone()) >= 0 {
+                        s.push_command(CMD_APP_CLEAR_CACHE, pkg)
+                    }
+                }
+                ConfirmKind.AppUninstall => {
+                    let pkg = s.confirm_app_pkg.clone()
+                    if pkg.len() > 0u64 && AppsModel.find_package(s.apps, pkg.clone()) >= 0 {
+                        s.push_command(CMD_APP_UNINSTALL, pkg)
+                    }
+                }
                 ConfirmKind.None => {}
             }
+            s.confirm_app_pkg = ""
         }
 
         // Calls & media
@@ -4276,7 +4389,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         }
         DashMsg.CancelPairing => {
             s.connections_sub = ConnectionsSubView.Overview
-            s.bt_scanning = false
+            if s.bt_scanning {
+                s.bt_scanning = false
+                s.pending_actions.push(ACTION_BT_SCAN_STOP)
+            }
         }
         DashMsg.ShowBtInfoToast => {
             set_toast(mut s, "Bluetooth: ${s.bt_name}")
@@ -4592,8 +4708,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.day_brightness = p
             s.pending_actions.push(5000 + p)
             if s.thermal_throttle_active {
-                s.brightness = THERMAL_MAX_BRIGHTNESS
-                s.pending_actions.push(2000 + THERMAL_MAX_BRIGHTNESS)
+                let target = model_effective_brightness(s)
+                s.brightness = target
+                s.pending_actions.push(2000 + target)
             } else {
                 let _ = refresh_display_automation(mut s)
             }
@@ -4602,7 +4719,13 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let p = clamp_pct(pct)
             s.night_brightness = p
             s.pending_actions.push(5200 + p)
-            let _ = refresh_display_automation(mut s)
+            if s.thermal_throttle_active {
+                let target = model_effective_brightness(s)
+                s.brightness = target
+                s.pending_actions.push(2000 + target)
+            } else {
+                let _ = refresh_display_automation(mut s)
+            }
         }
         DashMsg.ToggleDimHeadlights => {
             s.dim_with_headlights = !s.dim_with_headlights
@@ -4904,6 +5027,8 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         }
         DashMsg.AppsOpenDetails { package } => s.apps.open_details(package)
         DashMsg.AppsCloseDetails => s.apps.close_details()
+        DashMsg.AppsOpenManage => s.apps.open_manage()
+        DashMsg.AppsCloseManage => s.apps.close_manage()
         DashMsg.AppsToggleFavorite { package } => {
             if app_package_valid(package) {
                 let pkg = package.clone()
@@ -4924,7 +5049,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             if motion_guard(mut s) {
                 return
             }
-            s.push_command(CMD_APP_FORCE_STOP, package)
+            s.confirm_app_pkg = package.clone()
+            s.confirm_subject_idx = 0
+            s.confirm_kind = ConfirmKind.AppForceStop
         }
         DashMsg.AppsClearCache { package } => {
             let idx = AppsModel.find_package(s.apps, package.clone())
@@ -4938,7 +5065,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             if motion_guard(mut s) {
                 return
             }
-            s.push_command(CMD_APP_CLEAR_CACHE, package)
+            s.confirm_app_pkg = package.clone()
+            s.confirm_subject_idx = 0
+            s.confirm_kind = ConfirmKind.AppClearCache
         }
         DashMsg.AppsUninstall { package } => {
             let idx = AppsModel.find_package(s.apps, package.clone())
@@ -4953,11 +5082,18 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             if motion_guard(mut s) {
                 return
             }
-            s.push_command(CMD_APP_UNINSTALL, package)
+            s.confirm_app_pkg = package.clone()
+            s.confirm_subject_idx = 0
+            s.confirm_kind = ConfirmKind.AppUninstall
         }
         DashMsg.RepairDefaultHome => s.pending_actions.push(ACTION_REPAIR_DEFAULT_HOME)
 
         // Files browser
+        DashMsg.FilesOpenMore => {
+            if s.screen == Screen.Files && !s.files.select_mode {
+                s.files.modal = .More
+            }
+        }
         DashMsg.FilesSelectRoot { root } => {
             s.files.kind_filter = .All
             s.files.search_query = ""
@@ -5019,6 +5155,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
         }
         DashMsg.FilesNewFolder => {
+            s.files.modal = .None
             if motion_guard(mut s) {
                 return
             }
@@ -5086,6 +5223,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
         }
         DashMsg.FilesOpenEject => {
+            s.files.modal = .None
             if s.files.root == .UsbDrive && s.files.usb_mounted {
                 s.confirm_kind = ConfirmKind.EjectUsb
                 s.confirm_subject_idx = 0
@@ -5094,7 +5232,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
         }
         DashMsg.FilesToggleSort => s.files.toggle_sort()
-        DashMsg.FilesToggleSelect => s.files.toggle_select_mode()
+        DashMsg.FilesToggleSelect => {
+            s.files.modal = .None
+            s.files.toggle_select_mode()
+        }
         DashMsg.FilesDoneSelect => {
             s.files.clear_selection()
             s.files.select_mode = false

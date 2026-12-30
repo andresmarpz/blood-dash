@@ -25,12 +25,20 @@ struct CardHarness {
     elapsed_s: i32 = 92
     duration_s: i32 = 224
     muted: bool = false
+    subtle_primary: bool = false
 
     gps_state: GpsState = GpsState.Driving
     speed_kmh: f32 = 64.0
     distance_km: f32 = 18.4
     time_min: i32 = 32
     avg_kmh: i32 = 34
+    mode: i32 = 0
+    heading_text: str = "NE · 045°"
+    altitude_text: str = "142 m"
+    obd_connected: bool = true
+    obd_fallback: bool = false
+    obd_coolant_text: str = "88°C"
+    obd_battery_text: str = "14.2 V"
     with_speed_tap: bool = true
     with_source_tap: bool = true
 
@@ -68,6 +76,7 @@ fn draw_harness(h: CardHarness, mut v: ui.View<CardTestMsg>) {
                     elapsed_s: h.elapsed_s
                     duration_s: h.duration_s
                     muted: h.muted
+                    subtle_primary: h.subtle_primary
                     on_prev: CardTestMsg.Prev
                     on_play_pause: CardTestMsg.PlayPause
                     on_next: CardTestMsg.Next
@@ -84,6 +93,13 @@ fn draw_harness(h: CardHarness, mut v: ui.View<CardTestMsg>) {
                     distance_km: h.distance_km
                     time_min: h.time_min
                     avg_kmh: h.avg_kmh
+                    mode: h.mode
+                    heading_text: h.heading_text.clone()
+                    altitude_text: h.altitude_text.clone()
+                    obd_speed_fallback: h.obd_fallback
+                    obd_connected: h.obd_connected
+                    obd_coolant_text: h.obd_coolant_text.clone()
+                    obd_battery_text: h.obd_battery_text.clone()
                     on_tap: if h.with_speed_tap { .Some(CardTestMsg.SpeedTap) } else { .None }
                 },
             )
@@ -310,4 +326,61 @@ test "home_player optional on_source_tap dispatches when present and ignores whe
     let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
     click_rect(mut sc, mut h, rect_of_id(sc, src_id))
     assert h.source_hits == 1
+}
+
+priv fn card_node_ix<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> u64 {
+    (w.slab.v.decl.find(id) ?? 0u32).to_u64()
+}
+
+priv fn card_node_style<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> ui.Style {
+    let ix = card_node_ix(w, id)
+    let sid = w.slab.v.decl.style[ix]
+    w.slab.v.decl.styles[sid.to_u64()]
+}
+
+test "home_player uses a graphite subtle primary when CarPlay owns the single white primary" {
+    let sc = ui.Scene.open<CardTestMsg>(1024u64, 976.0, 520.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let h = CardHarness {}
+    let play_id = ui.key("root").child("bottom").child("player").child("transport").child("group").child("play_pause")
+
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    assert card_node_style(sc, play_id).bg == .Some(ui.Color.srgb(0xF7u8, 0xF7u8, 0xF7u8, 1.0))
+
+    h.subtle_primary = true
+    sc.invalidate()
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    assert card_node_style(sc, play_id).bg == .Some(ui.Color.srgb(0x3Au8, 0x3Du8, 0x45u8, 1.0))
+}
+
+test "speed_trip removes mode and reset pills and renders spacious Compass and OBD columns" {
+    let sc = ui.Scene.open<CardTestMsg>(1024u64, 976.0, 520.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let h = CardHarness { mode: 1 }
+    let speed_id = ui.key("root").child("bottom").child("speed")
+
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    assert sc.rect_of(speed_id.child("dial_wrap").child("dial_chrome")) is .None
+    assert sc.rect_of(speed_id.child("dial_wrap").child("mode_pill")) is .None
+    assert sc.rect_of(speed_id.child("dial_wrap").child("reset_btn")) is .None
+    let compass = speed_id.child("trip").child("compass_row")
+    assert sc.rect_of(compass.child("heading")) is .Some
+    assert sc.rect_of(compass.child("alt")) is .Some
+    assert sc.rect_of(compass.child("sats")) is .None
+    assert sc.rect_of(compass.child("max")) is .None
+
+    h.mode = 2
+    h.obd_fallback = true
+    h.obd_connected = true
+    sc.invalidate()
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    let obd = speed_id.child("trip").child("obd_row")
+    assert sc.rect_of(obd.child("coolant")) is .Some
+    assert sc.rect_of(obd.child("battery")) is .Some
+    assert sc.rect_of(obd.child("rpm")) is .None
+    assert sc.rect_of(obd.child("dtcs")) is .None
 }

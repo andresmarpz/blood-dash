@@ -29,7 +29,7 @@ pub const KEYBOARD_KEY_H: f32 = 56.0;
 pub const KEYBOARD_PIN_KEY_H: f32 = 68.0;
 pub const KEYBOARD_PIN_KEY_W: f32 = 136.0;
 pub const KEYBOARD_GAP: f32 = 8.0;
-pub const KEYBOARD_HEADER_H: f32 = 48.0;
+pub const KEYBOARD_HEADER_H: f32 = 56.0;
 pub const KEYBOARD_PREVIEW_H: f32 = 54.0;
 
 pub struct KeyboardState {
@@ -435,6 +435,41 @@ priv fn draw_pin_rows<Msg: std.Clone>(
     v.end(move pad_g)
 }
 
+priv fn keyboard_preview_button<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    width: f32,
+    height: f32,
+    active: bool,
+    fg: ui.Color,
+    msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { c_active_tint() } else { c_raised() })
+        pressed_bg: .Some(if active { c_active_tint_pressed() } else { c_raised_pressed() })
+        radius: 12.0
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg)
+        font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed { pt: width }
+            h: .Fixed { pt: height }
+            align: .Center
+            justify: .Center
+            style: st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        v.text("lbl", label, txt_st)
+    }
+}
+
 /// Full-screen Graphite keyboard overlay. Blocks input underneath and anchors a panel
 /// above the bottom edge of the 1024×600 screen. Renders nothing when closed.
 pub fn keyboard_overlay<Msg: std.Clone>(
@@ -481,10 +516,17 @@ pub fn keyboard_overlay<Msg: std.Clone>(
         font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
         text_trim: ui.TextTrim.Cap
     })
+    let is_pin = state.mode is KeyboardMode.NumericPin
+    let preview_h = if is_pin { 60.0 } else { KEYBOARD_PREVIEW_H }
     let preview_st = v.style(ui.Style {
         bg: .Some(c_base())
-        radius: 14.0
-        pad: ui.Insets.xy(14.0, 0.0)
+        radius: 12.0
+        pad: ui.Insets {
+            left: if is_pin { 16.0 } else { 14.0 }
+            top: 0.0
+            right: if is_pin { 8.0 } else { 14.0 }
+            bottom: 0.0
+        }
     })
     let value_st = v.style(ui.Style {
         color: .Some(c_ink())
@@ -574,7 +616,7 @@ pub fn keyboard_overlay<Msg: std.Clone>(
         "preview",
         ui.Box {
             w: .Fill
-            h: .Fixed { pt: KEYBOARD_PREVIEW_H }
+            h: .Fixed { pt: preview_h }
             gap: 10.0
             align: .Center
             style: preview_st
@@ -592,26 +634,27 @@ pub fn keyboard_overlay<Msg: std.Clone>(
 
     if state.secret {
         let reveal_label = if state.reveal { "Hide" } else { "Show" }
-        let reveal_kind = if state.reveal { KeyboardKeyKind.Active } else { KeyboardKeyKind.Func }
-        keyboard_key(
+        keyboard_preview_button(
             mut v,
             "reveal",
             reveal_label,
-            .Fixed { pt: 70.0 },
-            36.0,
-            reveal_kind,
-            .Some(on_reveal.clone()),
+            84.0,
+            44.0,
+            state.reveal,
+            c_ink(),
+            on_reveal.clone(),
         )
     }
-    if has_value {
-        keyboard_key(
+    if has_value && !is_pin {
+        keyboard_preview_button(
             mut v,
             "clear",
             "×",
-            .Fixed { pt: 36.0 },
-            36.0,
-            .Func,
-            .Some(on_clear.clone()),
+            44.0,
+            44.0,
+            false,
+            c_quiet(),
+            on_clear.clone(),
         )
     }
     v.end(move preview)

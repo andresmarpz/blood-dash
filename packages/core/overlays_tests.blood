@@ -23,6 +23,8 @@ priv enum OTestMsg {
     ShadeNightPanel
     SetShadeBright { pct: i32 }
     SetShadeVol { pct: i32 }
+    Route
+    Keypad
 }
 
 priv struct OTestState {
@@ -36,6 +38,8 @@ priv struct OTestState {
     hud_vol: i32 = 42
     hud_muted: bool = false
     shade_open: bool = false
+    call_audio_on_phone: bool = false
+    dtmf_open: bool = false
     last: OTestMsg = OTestMsg.None
     hits: i32 = 0
 }
@@ -56,10 +60,14 @@ priv fn draw_call_scene(s: OTestState, mut v: ui.View<OTestMsg>) {
                 caller: "Sofía"
                 elapsed_s: s.call_elapsed_s
                 call_muted: s.call_muted
+                call_audio_on_phone: s.call_audio_on_phone
+                dtmf_open: s.dtmf_open
                 on_answer: OTestMsg.Answer
                 on_decline: OTestMsg.Decline
                 on_mute: OTestMsg.Mute
                 on_hangup: OTestMsg.Hangup
+                on_audio_route: .Some(OTestMsg.Route)
+                on_keypad_toggle: .Some(OTestMsg.Keypad)
             },
         )
     }
@@ -91,6 +99,12 @@ priv fn draw_eq_picker_scene(s: OTestState, mut v: ui.View<OTestMsg>) {
             OTestMsg.Cancel,
         )
     }
+}
+
+priv fn otest_style(sc: ui.Scene<OTestMsg>, id: ui.Id) -> ui.Style {
+    let ix = (sc.slab.v.decl.find(id) ?? 0u32).to_u64()
+    let sid = sc.slab.v.decl.style[ix]
+    sc.slab.v.decl.styles[sid.to_u64()]
 }
 
 test "call_subtitle and format_call_elapsed match copy and edge clamping" {
@@ -125,10 +139,12 @@ test "call_topbar_banner hidden when None, renders Decline/Answer for Incoming a
     let answer_id = bar_id.child("actions").child("answer")
     let mute_id = bar_id.child("actions").child("mute")
     let hangup_id = bar_id.child("actions").child("hangup")
+    let route_id = bar_id.child("actions").child("route")
     assert scene.rect_of(decline_id) is .Some(dr) && dr.w == 112.0 && dr.h == 56.0
     assert scene.rect_of(answer_id) is .Some(ar) && ar.w == 112.0 && ar.h == 56.0
     assert scene.rect_of(mute_id) is .None
     assert scene.rect_of(hangup_id) is .None
+    assert scene.rect_of(route_id) is .None
 
     scene.input_with(mut state, ui.Input.Activate { id: decline_id }, draw_call_scene, otest_on)
     assert state.last == OTestMsg.Decline
@@ -144,8 +160,10 @@ test "call_topbar_banner hidden when None, renders Decline/Answer for Incoming a
     let _ = scene.step_with(state, mut sh, txt, draw_call_scene)
     assert scene.rect_of(decline_id) is .None
     assert scene.rect_of(answer_id) is .None
-    assert scene.rect_of(mute_id) is .Some(mr) && mr.w == 78.0 && mr.h == 56.0
-    assert scene.rect_of(hangup_id) is .Some(hr) && hr.w == 84.0 && hr.h == 56.0
+    assert scene.rect_of(mute_id) is .Some(mr) && mr.h == 56.0
+    assert scene.rect_of(hangup_id) is .Some(hr) && hr.h == 56.0
+    assert scene.rect_of(route_id) is .Some(rr) && rr.h == 56.0
+    assert scene.rect_of(bar_id.child("actions").child("keypad")) is .Some
 
     scene.input_with(mut state, ui.Input.Activate { id: mute_id }, draw_call_scene, otest_on)
     assert state.last == OTestMsg.Mute
@@ -153,11 +171,22 @@ test "call_topbar_banner hidden when None, renders Decline/Answer for Incoming a
     assert state.last == OTestMsg.Hangup
     assert state.hits == 4
 
-    // Active call state (muted) still renders mute button and dispatches Mute
+    // Active call state (muted) still renders mute button and dispatches Mute.
     state.call_muted = true
     scene.invalidate()
     let _ = scene.step_with(state, mut sh, txt, draw_call_scene)
     assert scene.rect_of(mute_id) is .Some
+    assert otest_style(scene, mute_id.child("body")).bg == .Some(ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0))
+    assert otest_style(scene, route_id.child("body")).bg == .Some(ui.Color.srgb(0x30u8, 0x30u8, 0x30u8, 1.0))
+    // Selected route / keypad / mute use the active tint, and Hang up is the sole danger action.
+    state.call_audio_on_phone = true
+    state.dtmf_open = true
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, txt, draw_call_scene)
+    assert otest_style(scene, route_id.child("body")).bg == .Some(ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0))
+    assert otest_style(scene, bar_id.child("actions").child("keypad").child("body")).bg == .Some(ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0))
+    assert otest_style(scene, hangup_id.child("body")).bg == .Some(ui.Color.srgb(0x30u8, 0x30u8, 0x30u8, 1.0))
+    assert otest_style(scene, hangup_id.child("body").child("lbl")).color == .Some(ui.Color.srgb(0xFFu8, 0xA3u8, 0x9Bu8, 1.0))
     scene.input_with(mut state, ui.Input.Activate { id: mute_id }, draw_call_scene, otest_on)
     assert state.last == OTestMsg.Mute
     assert state.hits == 5
@@ -485,9 +514,13 @@ test "quick_shade_overlay hidden when closed, fits 1024x600 when open, and dispa
         .None => assert false
     }
 
-    // Header buttons
-    let settings_btn = card_id.child("header").child("actions").child("settings")
-    let power_btn = card_id.child("header").child("actions").child("power")
+    // Header has only Settings and Power (no solar pill or Night Panel button).
+    let header_actions = card_id.child("header").child("actions")
+    assert scene.rect_of(header_actions.child("night_panel")) is .None
+    assert scene.rect_of(card_id.child("header").child("time_grp").child("solar_pill")) is .None
+    assert scene.rect_of(card_id.child("telemetry")) is .None
+    let settings_btn = header_actions.child("settings")
+    let power_btn = header_actions.child("power")
     scene.input_with(mut state, ui.Input.Activate { id: settings_btn }, draw_quick_shade_scene, otest_on)
     assert state.last == OTestMsg.ShadeSettings
     scene.input_with(mut state, ui.Input.Activate { id: power_btn }, draw_quick_shade_scene, otest_on)
@@ -503,6 +536,31 @@ test "quick_shade_overlay hidden when closed, fits 1024x600 when open, and dispa
     assert state.last == OTestMsg.ShadeDim
     scene.input_with(mut state, ui.Input.Activate { id: tiles_id.child("screen_off") }, draw_quick_shade_scene, otest_on)
     assert state.last == OTestMsg.ShadeScreenOff
+
+    // Four tiles share equal width; both slider cards are equal 457px cards.
+    match (
+        scene.rect_of(tiles_id.child("wifi")),
+        scene.rect_of(tiles_id.child("bt")),
+        scene.rect_of(tiles_id.child("dim")),
+        scene.rect_of(tiles_id.child("screen_off")),
+    ) {
+        (.Some(t0), .Some(t1), .Some(t2), .Some(t3)) => {
+            assert t0.h == 76.0
+            assert std.f32.abs(t0.w - t1.w) < 0.5
+            assert std.f32.abs(t1.w - t2.w) < 0.5
+            assert std.f32.abs(t2.w - t3.w) < 0.5
+        }
+        _ => assert false
+    }
+    match (
+        scene.rect_of(card_id.child("sliders").child("brightness")),
+        scene.rect_of(card_id.child("sliders").child("volume")),
+    ) {
+        (.Some(b0), .Some(b1)) => {
+            assert b0.w == 457.0 && b1.w == 457.0 && b0.h == 116.0 && b1.h == 116.0
+        }
+        _ => assert false
+    }
 
     // Brightness and Volume sliders stay inside card and emit dragged percentages
     let bright_slider = card_id.child("sliders").child("brightness").child("slider")
