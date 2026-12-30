@@ -16,9 +16,11 @@ pub const ACTION_BT_DISCONNECT: i32 = 12
 pub const ACTION_RESTART_CARPLAY: i32 = 40
 pub const ACTION_RESTART_BT: i32 = 41
 pub const ACTION_REBOOT: i32 = 42
+pub const ACTION_SHUTDOWN: i32 = 43
 pub const ACTION_TOGGLE_MUTE: i32 = 50
 pub const ACTION_CALL_ANSWER: i32 = 7001
 pub const ACTION_CALL_HANGUP: i32 = 7002
+pub const ACTION_CALL_MUTE: i32 = 7003
 
 @derive(Copy, Eq)
 pub enum Screen {
@@ -36,7 +38,10 @@ pub enum DashMsg {
     OpenAppLibrary
     OpenFiles
     ToggleDock
+    OpenDock
+    CloseDock
     OpenSettings
+    OpenBluetoothSettings
     BackNav
     BackHome
     ToggleNightDim
@@ -187,6 +192,7 @@ pub struct DashModel {
     // Display
     pub day_brightness: i32 = 86
     pub night_brightness: i32 = 28
+    pub brightness: i32 = 86
     pub dim_with_headlights: bool = true
     pub picture_preset: i32 = 0
     pub contrast: i32 = 52
@@ -206,7 +212,9 @@ pub struct DashModel {
     pub avg_kmh: i32 = 34
 
     pub bt_device: str = "Andrés’ iPhone"
-    pub paired_phone_2: str = "Pixel 8"
+    pub paired_count: i32 = 2
+    pub active_paired_idx: i32 = 0
+    pub paired_phones: [str; 4] = ["Andrés’ iPhone", "Pixel 8", "", ""]
     pub track_title: str = "Neon Drive"
     pub track_artist: str = "Synthwave Radio"
     pub status_toast: str = ""
@@ -297,8 +305,10 @@ priv fn preset_name_of(idx: i32) -> str {
 }
 
 priv fn confirm_subject_name(s: DashModel) -> str {
-    if s.confirm_subject_idx == 1 {
-        s.paired_phone_2.clone()
+    let idx = clamp_i32(s.confirm_subject_idx, 0, 3).to_u64()
+    let name = s.paired_phones[idx].clone()
+    if name.len() > 0u64 {
+        name
     } else {
         s.bt_device.clone()
     }
@@ -307,7 +317,7 @@ priv fn confirm_subject_name(s: DashModel) -> str {
 priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
     let root_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
-        pad: ui.Insets { left: graphite.SPACE_EDGE, top: 18.0, right: graphite.SPACE_EDGE, bottom: 12.0 }
+        pad: ui.Insets { left: graphite.SPACE_EDGE, top: 18.0, right: graphite.SPACE_EDGE, bottom: 8.0 }
     })
     let clock_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
@@ -354,7 +364,7 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                 }
                 v.row("tools", ui.Box { w: .Hug, h: .Hug, gap: graphite.SPACE_TOOLBAR, align: .Center }) { mut v =>
                     graphite.tool(mut v, "wifi", graphite.ToolAction.WiFi, s.wifi_connected, DashMsg.ToggleWifi)
-                    graphite.tool(mut v, "bt", graphite.ToolAction.Bluetooth, s.bt_state == 2, DashMsg.ToggleBt)
+                    graphite.tool(mut v, "bt", graphite.ToolAction.Bluetooth, s.bt_state == 2, DashMsg.OpenBluetoothSettings)
                     graphite.tool(mut v, "dim", graphite.ToolAction.Sleep, s.night_dim, DashMsg.ToggleNightDim)
                     graphite.tool(mut v, "apps", graphite.ToolAction.Apps, false, DashMsg.OpenAppLibrary)
                     graphite.tool(mut v, "settings", graphite.ToolAction.Settings, false, DashMsg.OpenSettings)
@@ -391,6 +401,7 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                         on_play_pause: DashMsg.MediaPlayPause
                         on_next: DashMsg.MediaNext
                         on_mute: DashMsg.ToggleMute
+                        on_source_tap: .Some(DashMsg.OpenBluetoothSettings)
                     },
                 )
                 graphite.speed_trip(
@@ -407,32 +418,69 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                 )
             }
 
-            // Dock grab handle
-            v.row("dock_handle_row", ui.Box { w: .Fill, h: .Fixed { pt: 10.0 }, justify: .Center, align: .Center }) { mut v =>
+            // Dock grab handle (tap toggles, swipe up opens)
+            v.row("dock_handle_row", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, justify: .Center, align: .Center }) { mut v =>
                 v.on_click(DashMsg.ToggleDock)
+                v.on_drag(|ev: ui.DragEvent| -> Option<DashMsg> {
+                    match ev.kind {
+                        ui.DragKind.Move => {
+                            if ev.y < ev.rect.y - 12.0 || ev.y < ev.start_y - 12.0 {
+                                .Some(DashMsg.OpenDock)
+                            } else {
+                                .None
+                            }
+                        }
+                        ui.DragKind.End => {
+                            let dy = std.f32.abs(ev.y - ev.start_y)
+                            let dx = std.f32.abs(ev.x - ev.start_x)
+                            if ev.y < ev.rect.y - 12.0 || ev.y < ev.start_y - 12.0 {
+                                .Some(DashMsg.OpenDock)
+                            } else if dy < 8.0 && dx < 8.0 {
+                                .Some(DashMsg.ToggleDock)
+                            } else {
+                                .None
+                            }
+                        }
+                        _ => .None
+                    }
+                })
                 v.rect("dock_handle", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 4.0 }, style: handle_st })
             }
         }
 
-        // Raised App Dock overlay
+        // Raised App Dock overlay (outside tap dismisses)
         if s.dock_open {
             let dock_wrap_st = v.style(ui.Style {
                 overlay: true
-                blocks_input: false
-                pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 18.0 }
+                blocks_input: true
+                bg: .Some(ui.Color.srgb(0x00u8, 0x00u8, 0x00u8, 0.28))
             })
             v.col(
                 "dock_overlay",
-                ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, style: dock_wrap_st },
+                ui.Box { w: .Fill, h: .Fill, style: dock_wrap_st },
             ) { mut v =>
-                let items: [(graphite.AppId, DashMsg); 5] = [
-                    (graphite.AppId.YouTube, DashMsg.LaunchApp { app: graphite.AppId.YouTube }),
-                    (graphite.AppId.CarPlay, DashMsg.LaunchApp { app: graphite.AppId.CarPlay }),
-                    (graphite.AppId.Equalizer, DashMsg.LaunchApp { app: graphite.AppId.Equalizer }),
-                    (graphite.AppId.Files, DashMsg.LaunchApp { app: graphite.AppId.Files }),
-                    (graphite.AppId.Settings, DashMsg.LaunchApp { app: graphite.AppId.Settings }),
-                ]
-                graphite.app_dock_items(mut v, "dock", 72.0, items)
+                v.row("dock_scrim_top", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.on_click(DashMsg.CloseDock)
+                }
+                v.row("dock_mid", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    v.row("dock_scrim_left", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        v.on_click(DashMsg.CloseDock)
+                    }
+                    let items: [(graphite.AppId, DashMsg); 5] = [
+                        (graphite.AppId.YouTube, DashMsg.LaunchApp { app: graphite.AppId.YouTube }),
+                        (graphite.AppId.CarPlay, DashMsg.LaunchApp { app: graphite.AppId.CarPlay }),
+                        (graphite.AppId.Equalizer, DashMsg.LaunchApp { app: graphite.AppId.Equalizer }),
+                        (graphite.AppId.Files, DashMsg.LaunchApp { app: graphite.AppId.Files }),
+                        (graphite.AppId.Settings, DashMsg.LaunchApp { app: graphite.AppId.Settings }),
+                    ]
+                    graphite.app_dock_items(mut v, "dock", 72.0, items)
+                    v.row("dock_scrim_right", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        v.on_click(DashMsg.CloseDock)
+                    }
+                }
+                v.row("dock_scrim_bottom", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 } }) { mut v =>
+                    v.on_click(DashMsg.CloseDock)
+                }
             }
         }
 
@@ -494,16 +542,24 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
         }
         graphite.SettingsSection.Connections => {
             let phones: Vec<PairedPhone> = []
-            phones.push(PairedPhone {
-                name: s.bt_device.clone()
-                connected: s.bt_state == 2
-                preferred: s.preferred_phone_idx == 0
-            })
-            phones.push(PairedPhone {
-                name: s.paired_phone_2.clone()
-                connected: false
-                preferred: s.preferred_phone_idx == 1
-            })
+            let count = clamp_i32(s.paired_count, 0, 4)
+            let i: i32 = 0
+            while i < count {
+                let raw_name = s.paired_phones[i.to_u64()].clone()
+                let name = if raw_name.len() > 0u64 {
+                    raw_name
+                } else if i == 0 && s.bt_device.len() > 0u64 {
+                    s.bt_device.clone()
+                } else {
+                    "Phone ${i + 1}"
+                }
+                phones.push(PairedPhone {
+                    name
+                    connected: s.bt_state == 2 && s.active_paired_idx == i
+                    preferred: s.preferred_phone_idx == i
+                })
+                i = i + 1
+            }
             draw_connections_settings(
                 mut v,
                 "connections",
@@ -709,8 +765,49 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
     }
 }
 
+priv fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
 priv fn clamp_pct(v: i32) -> i32 {
-    if v < 0 { 0 } else if v > 100 { 100 } else { v }
+    clamp_i32(v, 0, 100)
+}
+
+pub const SETTINGS_COUNT: u64 = 26u64
+
+/// Applies persisted head-unit settings in ABI slot order with full range clamping.
+pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 26]) {
+    m.eq_preset_idx = clamp_i32(vals[0u64], 0, 8)
+    m.loudness = vals[1u64] != 0
+    m.eq_bass = graphite.clamp_db(vals[2u64])
+    m.eq_mid = graphite.clamp_db(vals[3u64])
+    m.eq_treble = graphite.clamp_db(vals[4u64])
+    m.balance = graphite.clamp_stage(vals[5u64])
+    m.fader = graphite.clamp_stage(vals[6u64])
+
+    m.vol_media = clamp_pct(vals[7u64])
+    m.vol_nav = clamp_pct(vals[8u64])
+    m.vol_calls = clamp_pct(vals[9u64])
+    m.vol_wake = clamp_pct(vals[10u64])
+
+    m.day_brightness = clamp_pct(vals[11u64])
+    m.night_brightness = clamp_pct(vals[12u64])
+    m.dim_with_headlights = vals[13u64] != 0
+    m.picture_preset = clamp_i32(vals[14u64], 0, 2)
+    m.contrast = clamp_pct(vals[15u64])
+    m.saturation = clamp_pct(vals[16u64])
+
+    m.auto_launch_carplay = vals[17u64] != 0
+    m.allow_video_driving = vals[18u64] != 0
+    m.reverse_audio = clamp_i32(vals[19u64], 0, 2)
+    m.switch_camera_reverse = vals[20u64] != 0
+    m.mirror_camera = vals[21u64] != 0
+
+    m.quick_wake = vals[22u64] != 0
+    m.touch_beep = vals[23u64] != 0
+    m.auto_reconnect = vals[24u64] != 0
+    m.night_dim = vals[25u64] != 0
+    m.brightness = if m.night_dim { m.night_brightness } else { m.day_brightness }
 }
 
 pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
@@ -732,10 +829,18 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.screen = Screen.Files
         }
         DashMsg.ToggleDock => s.dock_open = !s.dock_open
+        DashMsg.OpenDock => s.dock_open = true
+        DashMsg.CloseDock => s.dock_open = false
         DashMsg.OpenSettings => {
             s.dock_open = false
             s.connections_sub = ConnectionsSubView.Overview
             s.screen = Screen.Settings
+        }
+        DashMsg.OpenBluetoothSettings => {
+            s.dock_open = false
+            s.screen = Screen.Settings
+            s.settings_section = graphite.SettingsSection.Connections
+            s.connections_sub = ConnectionsSubView.Overview
         }
         DashMsg.BackNav => {
             if s.screen == Screen.Settings
@@ -753,8 +858,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         }
         DashMsg.ToggleNightDim => {
             s.night_dim = !s.night_dim
-            let pct = if s.night_dim { s.night_brightness } else { s.day_brightness }
-            s.pending_actions.push(2000 + clamp_pct(pct))
+            let target = clamp_pct(if s.night_dim { s.night_brightness } else { s.day_brightness })
+            s.brightness = target
+            s.pending_actions.push(5950 + if s.night_dim { 1 } else { 0 })
+            s.pending_actions.push(2000 + target)
         }
         DashMsg.OpenPowerDialog => {
             s.dock_open = false
@@ -786,7 +893,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let idx = s.confirm_subject_idx
             s.confirm_kind = ConfirmKind.None
             match kind {
-                ConfirmKind.Shutdown => s.pending_actions.push(ACTION_REBOOT)
+                ConfirmKind.Shutdown => s.pending_actions.push(ACTION_SHUTDOWN)
                 ConfirmKind.RestartUnit => s.pending_actions.push(ACTION_REBOOT)
                 ConfirmKind.RestartCarPlay => s.pending_actions.push(ACTION_RESTART_CARPLAY)
                 ConfirmKind.RestartBluetooth => s.pending_actions.push(ACTION_RESTART_BT)
@@ -810,7 +917,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.call_muted = false
             s.pending_actions.push(ACTION_CALL_HANGUP)
         }
-        DashMsg.ToggleCallMute => s.call_muted = !s.call_muted
+        DashMsg.ToggleCallMute => {
+            s.call_muted = !s.call_muted
+            s.pending_actions.push(ACTION_CALL_MUTE)
+        }
         DashMsg.MediaPrev => s.pending_actions.push(ACTION_MEDIA_PREV)
         DashMsg.MediaPlayPause => {
             s.is_playing = !s.is_playing
@@ -851,7 +961,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.SelectSoundTab { tab } => s.sound_tab = tab
 
         // Driving settings
-        DashMsg.ToggleAutoCarPlay => s.auto_launch_carplay = !s.auto_launch_carplay
+        DashMsg.ToggleAutoCarPlay => {
+            s.auto_launch_carplay = !s.auto_launch_carplay
+            s.pending_actions.push(6600 + if s.auto_launch_carplay { 1 } else { 0 })
+        }
         DashMsg.ToggleVideoDriving => {
             s.allow_video_driving = !s.allow_video_driving
             s.pending_actions.push(6000 + if s.allow_video_driving { 1 } else { 0 })
@@ -887,7 +1000,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.pending_actions.push(ACTION_BT_DISCONNECT)
         }
         DashMsg.TogglePreferredPhone { idx } => s.preferred_phone_idx = idx
-        DashMsg.ToggleAutoReconnect => s.auto_reconnect = !s.auto_reconnect
+        DashMsg.ToggleAutoReconnect => {
+            s.auto_reconnect = !s.auto_reconnect
+            s.pending_actions.push(6700 + if s.auto_reconnect { 1 } else { 0 })
+        }
         DashMsg.OpenAndroidSettings => s.pending_actions.push(ACTION_ANDROID_SETTINGS)
 
         // Sound & EQ
@@ -925,6 +1041,9 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.eq_mid = 0
             s.eq_treble = 0
             s.pending_actions.push(3401)
+            s.pending_actions.push(3012)
+            s.pending_actions.push(3112)
+            s.pending_actions.push(3212)
         }
         DashMsg.SetSoundStage { balance, fader } => {
             let b = graphite.clamp_stage(balance)
@@ -964,11 +1083,12 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.pending_actions.push(5400 + if s.dim_with_headlights { 1 } else { 0 })
         }
         DashMsg.SetPicturePreset { idx } => {
-            let p = if idx < 0 { 0 } else if idx > 2 { 2 } else { idx }
+            let p = clamp_i32(idx, 0, 2)
             s.picture_preset = p
             if p == 0 { s.contrast = 52; s.saturation = 48 }
             else if p == 1 { s.contrast = 42; s.saturation = 38 }
             else { s.contrast = 66; s.saturation = 68 }
+            s.pending_actions.push(5850 + p)
             s.pending_actions.push(5500 + s.contrast)
             s.pending_actions.push(5700 + s.saturation)
         }

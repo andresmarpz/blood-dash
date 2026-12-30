@@ -10,13 +10,17 @@ import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Window;
 import android.view.WindowManager;
 
+import java.io.InputStream;
 import java.lang.reflect.Method;
 
 /**
@@ -75,11 +79,15 @@ public class HardwareControl {
     private static final String PREF_DAY_BRIGHTNESS = "day_brightness";
     private static final String PREF_NIGHT_BRIGHTNESS = "night_brightness";
     private static final String PREF_HEADLIGHT_AUTO_DIM = "headlight_auto_dim";
+    private static final String PREF_PICTURE_PRESET = "picture_preset";
     private static final String PREF_CONTRAST = "display_contrast";
     private static final String PREF_SATURATION = "display_saturation";
+    private static final String PREF_NIGHT_DIM = "night_dim";
+    private static final String PREF_AUTO_LAUNCH_CARPLAY = "auto_launch_carplay";
     private static final String PREF_ALLOW_DRIVING_VIDEO = "allow_driving_video";
     private static final String PREF_TOUCH_KEY_BEEP = "touch_key_beep";
     private static final String PREF_QUICK_WAKE = "quick_wake";
+    private static final String PREF_AUTO_RECONNECT = "auto_reconnect";
     private static final String PREF_REVERSE_AUDIO_MODE = "reverse_audio_mode";
     private static final String PREF_REVERSE_MIRROR = "reverse_mirror";
     private static final String PREF_REVERSE_AUTO_SWITCH = "reverse_auto_switch";
@@ -97,12 +105,22 @@ public class HardwareControl {
     private static final int KEY_START_SIRI = -105;
 
     private static final int NWD_MAX_VOLUME = 30;
-    private static final int CORE_INITIAL_VOLUME_PCT = 68;
     private static final int EQ_MIN_DB = -12;
     private static final int EQ_MAX_DB = 12;
     private static final int EQ_PRESET_MAX = 8;
+    private static final int PICTURE_PRESET_MAX = 2;
     private static final int STAGE_MIN = -7;
     private static final int STAGE_MAX = 7;
+
+    // Defaults mirror Blood `DashModel` so fresh installs never clobber UI defaults.
+    private static final int[] DEFAULT_EQ_BANDS = {6, -3, 3};
+    private static final int DEFAULT_BALANCE = -2;
+    private static final int DEFAULT_FADER = 3;
+    private static final float[] DEFAULT_CHANNEL_VOLUMES = {0.42f, 0.54f, 0.66f, 0.30f};
+    private static final float DEFAULT_DAY_BRIGHTNESS = 0.86f;
+    private static final float DEFAULT_NIGHT_BRIGHTNESS = 0.28f;
+    private static final int DEFAULT_CONTRAST = 52;
+    private static final int DEFAULT_SATURATION = 48;
 
     private static final String[] VIDEO_APP_PACKAGES = {
             "com.teamsmart.videomanager.tv",
@@ -115,6 +133,7 @@ public class HardwareControl {
     private final Activity activity;
     private final Context context;
     private final SharedPreferences prefs;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Listener listener;
     private boolean nwdHardware = false;
     private int lastNwdVolume = -1;
@@ -160,8 +179,8 @@ public class HardwareControl {
         this.context = activity.getApplicationContext();
         this.prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         this.nwdHardware = detectNwdHardware();
-        this.lastNwdVolume = Math.round(CORE_INITIAL_VOLUME_PCT / 100.0f * NWD_MAX_VOLUME);
-        this.lastWindowBrightness = prefs.getFloat(PREF_DAY_BRIGHTNESS, 0.8f);
+        this.lastNwdVolume = Math.round(getChannelVolume(CHANNEL_MEDIA) * NWD_MAX_VOLUME);
+        this.lastWindowBrightness = isNightDimEnabled() ? getNightBrightness() : getDayBrightness();
         IntentFilter filter = new IntentFilter(ACTION_KEY_VALUE);
         try {
             context.registerReceiver(keyReceiver, filter);
@@ -323,7 +342,10 @@ public class HardwareControl {
     }
 
     public float getChannelVolume(int channel) {
-        return prefs.getFloat(PREF_VOL_PREFIX + channel, CORE_INITIAL_VOLUME_PCT / 100.0f);
+        float fallback = (channel >= CHANNEL_MEDIA && channel <= CHANNEL_WAKE)
+                ? DEFAULT_CHANNEL_VOLUMES[channel]
+                : DEFAULT_CHANNEL_VOLUMES[CHANNEL_MEDIA];
+        return prefs.getFloat(PREF_VOL_PREFIX + channel, fallback);
     }
 
     public void adjustVolumeByStep(int direction) {
@@ -381,7 +403,8 @@ public class HardwareControl {
     }
 
     public int getEqBand(int band) {
-        return prefs.getInt(PREF_EQ_BAND_PREFIX + band, 0);
+        int fallback = (band >= 0 && band < DEFAULT_EQ_BANDS.length) ? DEFAULT_EQ_BANDS[band] : 0;
+        return prefs.getInt(PREF_EQ_BAND_PREFIX + band, fallback);
     }
 
     /** Sets EQ preset index, clamped to 0..8. */
@@ -400,7 +423,7 @@ public class HardwareControl {
     }
 
     public boolean isLoudnessEnabled() {
-        return prefs.getBoolean(PREF_LOUDNESS, false);
+        return prefs.getBoolean(PREF_LOUDNESS, true);
     }
 
     /** Sets 2D balance (left/right) and fader (front/rear), clamped to -7..+7 each. */
@@ -414,11 +437,11 @@ public class HardwareControl {
     }
 
     public int getBalance() {
-        return prefs.getInt(PREF_BALANCE, 0);
+        return prefs.getInt(PREF_BALANCE, DEFAULT_BALANCE);
     }
 
     public int getFader() {
-        return prefs.getInt(PREF_FADER, 0);
+        return prefs.getInt(PREF_FADER, DEFAULT_FADER);
     }
 
     // ---------------------------------------------------------------- brightness & display
@@ -452,7 +475,7 @@ public class HardwareControl {
     }
 
     public float getDayBrightness() {
-        return prefs.getFloat(PREF_DAY_BRIGHTNESS, 0.8f);
+        return prefs.getFloat(PREF_DAY_BRIGHTNESS, DEFAULT_DAY_BRIGHTNESS);
     }
 
     /** Sets night backlight brightness (normalized 0.0..1.0). */
@@ -464,7 +487,26 @@ public class HardwareControl {
     }
 
     public float getNightBrightness() {
-        return prefs.getFloat(PREF_NIGHT_BRIGHTNESS, 0.35f);
+        return prefs.getFloat(PREF_NIGHT_BRIGHTNESS, DEFAULT_NIGHT_BRIGHTNESS);
+    }
+
+    /** Persists night-dim toggle state; active brightness is updated via setBrightness. */
+    public void setNightDim(boolean dim) {
+        prefs.edit().putBoolean(PREF_NIGHT_DIM, dim).apply();
+    }
+
+    public boolean isNightDimEnabled() {
+        return prefs.getBoolean(PREF_NIGHT_DIM, false);
+    }
+
+    /** Persists picture preset index (0..2). */
+    public void setPicturePreset(int presetIdx) {
+        int clamped = clamp(presetIdx, 0, PICTURE_PRESET_MAX);
+        prefs.edit().putInt(PREF_PICTURE_PRESET, clamped).apply();
+    }
+
+    public int getPicturePreset() {
+        return prefs.getInt(PREF_PICTURE_PRESET, 0);
     }
 
     /** Toggles automatic dimming when headlights turn on (SYSTEM_LIGHT). */
@@ -492,11 +534,11 @@ public class HardwareControl {
     }
 
     public int getContrastPct() {
-        return prefs.getInt(PREF_CONTRAST, 50);
+        return prefs.getInt(PREF_CONTRAST, DEFAULT_CONTRAST);
     }
 
     public int getSaturationPct() {
-        return prefs.getInt(PREF_SATURATION, 50);
+        return prefs.getInt(PREF_SATURATION, DEFAULT_SATURATION);
     }
 
     /** Switches panel backlight off (true) or back on (false). */
@@ -523,6 +565,118 @@ public class HardwareControl {
         return screenOff;
     }
 
+    /** Turns backlight off, pauses/mutes active audio, and attempts NWD standby/power-off. */
+    public void shutDownUnit() {
+        setScreenOff(true);
+
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) {
+            if (am.isMusicActive()) {
+                Listener l = listener;
+                if (l != null) l.onMediaPause();
+            }
+            try {
+                if (!am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+                    Intent muteIntent = new Intent(ACTION_SET_MUTE);
+                    muteIntent.putExtra("extra_mute", true);
+                    context.sendBroadcast(muteIntent);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        if (isEmulator()) {
+            notifyStatus("Shut down requested (emulator mock)");
+            return;
+        }
+        notifyStatus("Shutting down");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = runShutdownCommand();
+                if (!ok) {
+                    postStatus("Shut down failed (root unavailable)");
+                }
+            }
+        }, "unit-shutdown").start();
+    }
+
+    private void notifyStatus(String message) {
+        Listener l = listener;
+        if (l != null) l.onStatusMessage(message);
+    }
+
+    private void postStatus(final String message) {
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                notifyStatus(message);
+            }
+        });
+    }
+
+    private static boolean runShutdownCommand() {
+        Process process = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder("su", "-c", "svc power shutdown");
+            pb.redirectErrorStream(true);
+            process = pb.start();
+            InputStream is = process.getInputStream();
+            StringBuilder out = new StringBuilder();
+            byte[] buf = new byte[256];
+            long deadline = System.currentTimeMillis() + 5000L;
+            while (System.currentTimeMillis() < deadline) {
+                while (is.available() > 0) {
+                    int n = is.read(buf);
+                    if (n > 0 && out.length() < 1024) {
+                        out.append(new String(buf, 0, n, "UTF-8"));
+                    }
+                }
+                try {
+                    int exit = process.exitValue();
+                    String lower = out.toString().toLowerCase();
+                    return exit == 0
+                            && !lower.contains("permission denied")
+                            && !lower.contains("operation not permitted")
+                            && !lower.contains("not found")
+                            && !lower.contains("failed");
+                } catch (IllegalThreadStateException e) {
+                    try {
+                        Thread.sleep(50L);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (process != null) {
+                try {
+                    process.destroy();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private static boolean isEmulator() {
+        String fingerprint = Build.FINGERPRINT == null ? "" : Build.FINGERPRINT.toLowerCase();
+        String model = Build.MODEL == null ? "" : Build.MODEL.toLowerCase();
+        String product = Build.PRODUCT == null ? "" : Build.PRODUCT.toLowerCase();
+        String hardware = Build.HARDWARE == null ? "" : Build.HARDWARE.toLowerCase();
+        return fingerprint.startsWith("generic")
+                || fingerprint.contains("emulator")
+                || model.contains("sdk")
+                || model.contains("emulator")
+                || product.contains("sdk")
+                || product.contains("emulator")
+                || product.contains("generic")
+                || hardware.contains("goldfish")
+                || hardware.contains("ranchu");
+    }
+
     private void applyBacklightBroadcast(String param, int value) {
         Intent intent = new Intent(ACTION_SET_DISPLAY);
         intent.putExtra("extra_param", param);
@@ -531,6 +685,24 @@ public class HardwareControl {
     }
 
     // ---------------------------------------------------------------- car & reverse camera
+
+    /** Persists whether CarPlay auto-launches when Bluetooth connects. */
+    public void setAutoLaunchCarPlay(boolean enabled) {
+        prefs.edit().putBoolean(PREF_AUTO_LAUNCH_CARPLAY, enabled).apply();
+    }
+
+    public boolean isAutoLaunchCarPlayEnabled() {
+        return prefs.getBoolean(PREF_AUTO_LAUNCH_CARPLAY, true);
+    }
+
+    /** Persists whether Bluetooth automatically reconnects to paired devices. */
+    public void setAutoReconnect(boolean enabled) {
+        prefs.edit().putBoolean(PREF_AUTO_RECONNECT, enabled).apply();
+    }
+
+    public boolean isAutoReconnectEnabled() {
+        return prefs.getBoolean(PREF_AUTO_RECONNECT, true);
+    }
 
     /** Overrides handbrake video lock (SYSTEM_HAND_BREAK). */
     public void setAllowDrivingVideo(boolean allow) {
@@ -569,7 +741,7 @@ public class HardwareControl {
     }
 
     public int getReverseAudioMode() {
-        return prefs.getInt(PREF_REVERSE_AUDIO_MODE, REVERSE_AUDIO_MUTE);
+        return prefs.getInt(PREF_REVERSE_AUDIO_MODE, REVERSE_AUDIO_LOWER);
     }
 
     /** Sets reverse camera horizontal mirror preference. */
@@ -588,6 +760,81 @@ public class HardwareControl {
 
     public boolean isReverseAutoSwitchEnabled() {
         return prefs.getBoolean(PREF_REVERSE_AUTO_SWITCH, true);
+    }
+
+    /** Returns all 26 persisted settings in Blood `apply_persisted_settings` slot order. */
+    public int[] snapshotSettings() {
+        return new int[]{
+                getEqPreset(),
+                isLoudnessEnabled() ? 1 : 0,
+                getEqBand(0),
+                getEqBand(1),
+                getEqBand(2),
+                getBalance(),
+                getFader(),
+                Math.round(getChannelVolume(CHANNEL_MEDIA) * 100f),
+                Math.round(getChannelVolume(CHANNEL_NAV) * 100f),
+                Math.round(getChannelVolume(CHANNEL_BT) * 100f),
+                Math.round(getChannelVolume(CHANNEL_WAKE) * 100f),
+                Math.round(getDayBrightness() * 100f),
+                Math.round(getNightBrightness() * 100f),
+                isHeadlightAutoDimEnabled() ? 1 : 0,
+                getPicturePreset(),
+                getContrastPct(),
+                getSaturationPct(),
+                isAutoLaunchCarPlayEnabled() ? 1 : 0,
+                isAllowDrivingVideo() ? 1 : 0,
+                getReverseAudioMode(),
+                isReverseAutoSwitchEnabled() ? 1 : 0,
+                isReverseMirrorEnabled() ? 1 : 0,
+                isQuickWakeEnabled() ? 1 : 0,
+                isTouchKeyBeepEnabled() ? 1 : 0,
+                isAutoReconnectEnabled() ? 1 : 0,
+                isNightDimEnabled() ? 1 : 0
+        };
+    }
+
+    /** Enforces persisted display, volume, driving and system settings on startup. */
+    public void applyPersistedSettings() {
+        final float activeBrightness = isNightDimEnabled() ? getNightBrightness() : getDayBrightness();
+        Runnable uiApply = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    setBrightness(activeBrightness);
+                } catch (Throwable t) {
+                    Log.w(TAG, "Unable to apply startup brightness: " + t.getMessage());
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            uiApply.run();
+        } else {
+            mainHandler.post(uiApply);
+        }
+
+        try {
+            int dayVal = clamp(Math.round(getDayBrightness() * 100f), 0, 100);
+            int nightVal = clamp(Math.round(getNightBrightness() * 100f), 0, 100);
+            putSystemInt("mcu_back_light_day", dayVal);
+            invokeSettingFeature("setDayBackLight", new Class<?>[]{int.class}, dayVal);
+            putSystemInt("mcu_back_light_night", nightVal);
+            setHeadlightAutoDim(isHeadlightAutoDimEnabled());
+            setPictureParams(getContrastPct(), getSaturationPct());
+
+            for (int ch = CHANNEL_MEDIA; ch <= CHANNEL_WAKE; ch++) {
+                setChannelVolume(ch, getChannelVolume(ch));
+            }
+
+            setAllowDrivingVideo(isAllowDrivingVideo());
+            setTouchKeyBeep(isTouchKeyBeepEnabled());
+            setQuickWake(isQuickWakeEnabled());
+            setReverseAudioMode(getReverseAudioMode());
+            setReverseAutoSwitch(isReverseAutoSwitchEnabled());
+            setReverseMirror(isReverseMirrorEnabled());
+        } catch (Throwable t) {
+            Log.w(TAG, "Unable to apply persisted settings: " + t.getMessage());
+        }
     }
 
     // ---------------------------------------------------------------- video apps
@@ -690,6 +937,7 @@ public class HardwareControl {
     }
 
     public void release() {
+        mainHandler.removeCallbacksAndMessages(null);
         try {
             context.unregisterReceiver(keyReceiver);
         } catch (Exception ignored) {

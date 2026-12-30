@@ -221,6 +221,7 @@ static WasmBuf g_wb_clips = {0, 0};
 static WasmBuf g_wb_text = {0, 0};
 static WasmBuf g_wb_str = {0, 0};
 static WasmBuf g_wb_adv = {0, 0};
+static WasmBuf g_wb_settings = {0, 0};
 
 /* Cached frame copies in host heap (for rendering even if Wasm memory moves) */
 static QuadInst* g_quads = NULL;
@@ -1537,6 +1538,31 @@ Java_org_blooddash_car_DashActivity_nativePopAction(JNIEnv* env, jobject thiz) {
 }
 
 JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetSettings(
+        JNIEnv* env, jobject thiz, jintArray values) {
+    (void)thiz;
+    if (!values) return;
+    jsize n = (*env)->GetArrayLength(env, values);
+    if (n <= 0) return;
+    if (n > 64) n = 64;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || !g_handle) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    u32 bytes = (u32)n * (u32)sizeof(int32_t);
+    u32 ptr = ensure_wasm_buf(&g_wb_settings, bytes, 4u);
+    wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
+    if (ptr && mem && mem->data) {
+        int32_t tmp[64];
+        (*env)->GetIntArrayRegion(env, values, 0, n, (jint*)tmp);
+        memcpy(mem->data + ptr, tmp, (size_t)bytes);
+        w2c_blood__dash_dash_set_settings(&g_inst, g_handle, (u64)ptr, (u32)n);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
 Java_org_blooddash_car_DashActivity_nativeSetGps(
         JNIEnv* env, jobject thiz,
         jint gpsState, jfloat speedKmh, jfloat tripKm, jint tripMin, jint avgKmh) {
@@ -1581,6 +1607,41 @@ Java_org_blooddash_car_DashActivity_nativeSetState(
         &g_inst, g_handle,
         (u32)btState, (u32)carplayState, (u32)isPlaying,
         (u32)pairedCount, (u32)activePairedIdx);
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetString(
+        JNIEnv* env, jobject thiz, jint slot, jstring value) {
+    (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        push_jstring_slot(env, (int)slot, value);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetCall(
+        JNIEnv* env, jobject thiz, jint state, jint elapsedSec, jint muted) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_call(
+            &g_inst, g_handle, (u32)state, (u32)elapsedSec, (u32)muted);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetPlaybackPos(
+        JNIEnv* env, jobject thiz, jint elapsedSec, jint durationSec) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_playback_pos(
+            &g_inst, g_handle, (u32)elapsedSec, (u32)durationSec);
+    }
     pthread_mutex_unlock(&g_lock);
 }
 

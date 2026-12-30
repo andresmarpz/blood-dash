@@ -5,8 +5,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
@@ -34,6 +36,10 @@ public class BluetoothBridge {
     public static final int BT_CONNECTING = 1;
     public static final int BT_CONNECTED = 2;
     public static final int BT_PAIRING = 3;
+
+    public static final int CALL_NONE = 0;
+    public static final int CALL_INCOMING = 1;
+    public static final int CALL_ACTIVE = 2;
 
     public static final int MAX_PAIRED = 4;
 
@@ -64,6 +70,14 @@ public class BluetoothBridge {
     private static final String ACTION_A2DP_CONTROL = "com.nwd.ACTION_A2DP_CONTROL_COMMAND";
     private static final String ACTION_DISCONNECT_BT = "com.nwd.ACTION_DICONNECT_BT_COMMAND";
     private static final String ACTION_BT_VOICE_DIAL = "com.nwd.ACTION_BT_VOICE_DIAL";
+    private static final String ACTION_BT_INCOMING_CALL = "com.bt.ACTION_BT_INCOMING_CALL";
+    private static final String ACTION_BT_INCOMING_NUMBER = "com.bt.ACTION_BT_INCOMING_NUMBER";
+    private static final String ACTION_BT_INCOMING_NAME = "com.bt.ACTION_BT_INCOMING_NAME";
+    private static final String ACTION_BT_OUTGOING_CALL = "com.bt.ACTION_BT_OUTGOING_CALL";
+    private static final String ACTION_BT_OUTGOING_NUMBER = "com.bt.ACTION_BT_OUTGOING_NUMBER";
+    private static final String ACTION_BT_OUTGOING_NAME = "com.bt.ACTION_BT_OUTGOING_NAME";
+    private static final String ACTION_BT_BEGIN_CALL_ONLINE = "com.bt.ACTION_BT_BEGIN_CALL_ONLINE";
+    private static final String ACTION_BT_END_CALL = "com.bt.ACTION_BT_END_CALL";
     private static final String ACTION_MCU_STATE_CHANGE = "com.nwd.action.ACTION_MCU_STATE_CHANGE";
 
     private static final long RECONNECT_BASE_MS = 2000L;
@@ -75,8 +89,12 @@ public class BluetoothBridge {
     private static final String[] MOCK_TRACK_ARTISTS = {
             "Synthwave Radio", "Analog Waves", "Midnight FM", "Coastal Beats", "Afterglow"
     };
+    private static final int[] MOCK_TRACK_DURATIONS = {
+            224, 198, 246, 212, 185
+    };
 
     private final Context context;
+    private final AudioManager audioManager;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Listener listener;
 
@@ -101,6 +119,16 @@ public class BluetoothBridge {
     private boolean a2dpLinked = false;
     private boolean avrcpLinked = false;
 
+    private int callState = CALL_NONE;
+    private String callCaller = "";
+    private long callStartElapsedMs = 0L;
+    private boolean callMuted = false;
+
+    private int trackElapsedSec = 0;
+    private int trackDurationSec = 0;
+    private long trackAnchorElapsedMs = 0L;
+
+    private volatile boolean autoReconnect = true;
     private boolean manualDisconnect = false;
     private boolean reconnectPending = false;
     private int reconnectAttempts = 0;
@@ -120,7 +148,7 @@ public class BluetoothBridge {
         @Override
         public void run() {
             reconnectPending = false;
-            if (released) return;
+            if (released || !autoReconnect) return;
             if (isConnected() || pairedNames.isEmpty() || manualDisconnect) return;
             reconnectAttempts++;
             if (mockMode) {
@@ -157,10 +185,18 @@ public class BluetoothBridge {
 
     public BluetoothBridge(Context context) {
         this.context = context.getApplicationContext();
+        this.audioManager = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
     }
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    public void setAutoReconnect(boolean enabled) {
+        this.autoReconnect = enabled;
+        if (!enabled) {
+            cancelReconnect();
+        }
     }
 
     public void start() {
@@ -183,6 +219,14 @@ public class BluetoothBridge {
         filter.addAction(ACTION_BT_CONNECTING);
         filter.addAction(ACTION_BT_MUSIC_CONNECTING);
         filter.addAction(ACTION_GET_PAIR_DEVICE_RECORD);
+        filter.addAction(ACTION_BT_INCOMING_CALL);
+        filter.addAction(ACTION_BT_INCOMING_NUMBER);
+        filter.addAction(ACTION_BT_INCOMING_NAME);
+        filter.addAction(ACTION_BT_OUTGOING_CALL);
+        filter.addAction(ACTION_BT_OUTGOING_NUMBER);
+        filter.addAction(ACTION_BT_OUTGOING_NAME);
+        filter.addAction(ACTION_BT_BEGIN_CALL_ONLINE);
+        filter.addAction(ACTION_BT_END_CALL);
         filter.addAction(ACTION_MCU_STATE_CHANGE);
         context.registerReceiver(btReceiver, filter);
 
@@ -259,6 +303,41 @@ public class BluetoothBridge {
         return pairedNames.toArray(new String[0]);
     }
 
+    public synchronized int getCallState() {
+        return callState;
+    }
+
+    public synchronized String getCallCaller() {
+        if (callState == CALL_NONE) return "";
+        return (callCaller == null || callCaller.length() == 0) ? "Caller" : callCaller;
+    }
+
+    public synchronized int getCallElapsedSec() {
+        if (callState != CALL_ACTIVE || callStartElapsedMs <= 0L) return 0;
+        long sec = (SystemClock.elapsedRealtime() - callStartElapsedMs) / 1000L;
+        return sec < 0L ? 0 : (int) Math.min((long) Integer.MAX_VALUE, sec);
+    }
+
+    public synchronized boolean isCallMuted() {
+        return callMuted;
+    }
+
+    public synchronized int getTrackElapsedSec() {
+        if (isPlaying && trackAnchorElapsedMs > 0L) {
+            long delta = Math.max(0L, (SystemClock.elapsedRealtime() - trackAnchorElapsedMs) / 1000L);
+            long cur = (long) trackElapsedSec + delta;
+            if (trackDurationSec > 0 && cur > trackDurationSec) {
+                return trackDurationSec;
+            }
+            return (int) Math.min((long) Integer.MAX_VALUE, cur);
+        }
+        return trackElapsedSec;
+    }
+
+    public synchronized int getTrackDurationSec() {
+        return trackDurationSec;
+    }
+
     // ---------------------------------------------------------------- commands
 
     public void enterPairMode() {
@@ -301,7 +380,7 @@ public class BluetoothBridge {
                         activeAddr = pairedAddrs.get(activePairedIdx);
                         btDevice = pairedNames.get(activePairedIdx);
                         btState = BT_CONNECTED;
-                        isPlaying = true;
+                        setPlayingState(true);
                     } else {
                         btState = BT_DISCONNECTED;
                     }
@@ -485,12 +564,12 @@ public class BluetoothBridge {
     public void nextTrack() {
         if (mockMode) {
             mockTrackIdx = (mockTrackIdx + 1) % MOCK_TRACK_TITLES.length;
+            setPlayingState(true);
             applyMockTrack();
-            isPlaying = true;
             notifyState();
             return;
         }
-        isPlaying = true;
+        setPlayingState(true);
         if (serialAvailable) {
             sendAt("AT#MD");
         } else {
@@ -502,12 +581,12 @@ public class BluetoothBridge {
     public void previousTrack() {
         if (mockMode) {
             mockTrackIdx = (mockTrackIdx - 1 + MOCK_TRACK_TITLES.length) % MOCK_TRACK_TITLES.length;
+            setPlayingState(true);
             applyMockTrack();
-            isPlaying = true;
             notifyState();
             return;
         }
-        isPlaying = true;
+        setPlayingState(true);
         if (serialAvailable) {
             sendAt("AT#ME");
         } else {
@@ -518,13 +597,13 @@ public class BluetoothBridge {
 
     public void playPause() {
         if (mockMode) {
-            isPlaying = !isPlaying;
+            setPlayingState(!isPlaying);
             statusToast = isPlaying ? "Playing" : "Paused";
             notifyState();
             return;
         }
         boolean targetPlay = !isPlaying;
-        isPlaying = targetPlay;
+        setPlayingState(targetPlay);
         if (serialAvailable) {
             sendAt(targetPlay ? "AT#MA" : "AT#MJ");
         } else {
@@ -535,11 +614,11 @@ public class BluetoothBridge {
 
     public void play() {
         if (mockMode) {
-            isPlaying = true;
+            setPlayingState(true);
             notifyState();
             return;
         }
-        isPlaying = true;
+        setPlayingState(true);
         if (serialAvailable) {
             sendAt("AT#MA");
         } else {
@@ -550,11 +629,11 @@ public class BluetoothBridge {
 
     public void pause() {
         if (mockMode) {
-            isPlaying = false;
+            setPlayingState(false);
             notifyState();
             return;
         }
-        isPlaying = false;
+        setPlayingState(false);
         if (serialAvailable) {
             sendAt("AT#MJ");
         } else {
@@ -576,25 +655,31 @@ public class BluetoothBridge {
     }
 
     public void answerCall() {
-        if (mockMode) {
-            statusToast = "Call answered";
-            notifyState();
-            return;
-        }
-        if (serialAvailable) {
+        enterActiveCall(callCaller);
+        statusToast = "Call answered";
+        if (!mockMode && serialAvailable) {
             sendAt("AT#CE");
         }
+        notifyState();
     }
 
     public void hangUpCall() {
-        if (mockMode) {
-            statusToast = "Call ended";
-            notifyState();
-            return;
-        }
-        if (serialAvailable) {
+        clearCallState();
+        statusToast = "Call ended";
+        if (!mockMode && serialAvailable) {
             sendAt("AT#CG");
         }
+        notifyState();
+    }
+
+    public void toggleCallMute() {
+        callMuted = !callMuted;
+        applyMicMute(callMuted);
+        if (!mockMode && serialAvailable) {
+            sendAt(callMuted ? "AT#CM0" : "AT#CM1");
+        }
+        statusToast = callMuted ? "Call muted" : "Call unmuted";
+        notifyState();
     }
 
     // ---------------------------------------------------------------- real path
@@ -740,7 +825,7 @@ public class BluetoothBridge {
         String action = intent.getAction();
         if (Intent.ACTION_SCREEN_ON.equals(action)) {
             manualDisconnect = false;
-            if (!isConnected() && !pairedNames.isEmpty()) {
+            if (autoReconnect && !isConnected() && !pairedNames.isEmpty()) {
                 scheduleReconnect(400L);
             }
             return;
@@ -808,7 +893,7 @@ public class BluetoothBridge {
         }
         if (ACTION_A2DP_RELEASE.equals(action)) {
             a2dpLinked = false;
-            isPlaying = false;
+            setPlayingState(false);
             onLinkReleased();
             return;
         }
@@ -825,18 +910,89 @@ public class BluetoothBridge {
         if (ACTION_AVRCP_MUSIC_ID3.equals(action)) {
             String title = intent.getStringExtra("extra_avrcp_id3_title");
             String artist = intent.getStringExtra("extra_avrcp_id3_artist");
-            if (title != null) trackTitle = title;
-            if (artist != null) trackArtist = artist;
+            boolean changed = false;
+            if (title != null && !title.equals(trackTitle)) {
+                trackTitle = title;
+                changed = true;
+            }
+            if (artist != null && !artist.equals(trackArtist)) {
+                trackArtist = artist;
+                changed = true;
+            }
+            if (changed) {
+                resetTrackProgress(0);
+            }
             notifyState();
             return;
         }
         if (ACTION_BT_MUSIC_PLAY.equals(action)) {
-            isPlaying = true;
+            setPlayingState(true);
             notifyState();
             return;
         }
         if (ACTION_BT_MUSIC_PAUSE.equals(action)) {
-            isPlaying = false;
+            setPlayingState(false);
+            notifyState();
+            return;
+        }
+        if (ACTION_BT_INCOMING_CALL.equals(action)) {
+            enterIncomingCall(callCaller);
+            notifyState();
+            return;
+        }
+        if (ACTION_BT_INCOMING_NUMBER.equals(action)) {
+            String name = safeExtra(intent, "extra_phone_name").trim();
+            String num = safeExtra(intent, "extra_phone_number").trim();
+            String caller = name.length() > 0 ? name : num;
+            if (callState == CALL_NONE) {
+                enterIncomingCall(caller);
+            } else if (caller.length() > 0) {
+                callCaller = caller;
+            }
+            notifyState();
+            return;
+        }
+        if (ACTION_BT_INCOMING_NAME.equals(action)) {
+            String name = safeExtra(intent, "extra_phone_name").trim();
+            if (name.length() > 0) {
+                callCaller = name;
+            }
+            notifyState();
+            return;
+        }
+        if (ACTION_BT_OUTGOING_CALL.equals(action)) {
+            enterActiveCall(callCaller);
+            notifyState();
+            return;
+        }
+        if (ACTION_BT_OUTGOING_NUMBER.equals(action)) {
+            String name = safeExtra(intent, "extra_phone_name").trim();
+            String num = safeExtra(intent, "extra_phone_number").trim();
+            String caller = name.length() > 0 ? name : num;
+            if (caller.length() > 0) {
+                callCaller = caller;
+            }
+            if (callState == CALL_NONE) {
+                enterActiveCall(caller);
+            }
+            notifyState();
+            return;
+        }
+        if (ACTION_BT_OUTGOING_NAME.equals(action)) {
+            String name = safeExtra(intent, "extra_phone_name").trim();
+            if (name.length() > 0) {
+                callCaller = name;
+            }
+            notifyState();
+            return;
+        }
+        if (ACTION_BT_BEGIN_CALL_ONLINE.equals(action)) {
+            enterActiveCall(callCaller);
+            notifyState();
+            return;
+        }
+        if (ACTION_BT_END_CALL.equals(action)) {
+            clearCallState();
             notifyState();
             return;
         }
@@ -861,7 +1017,7 @@ public class BluetoothBridge {
             int mcuState = intent.getByteExtra("extra_mcu_state", (byte) -1);
             if (mcuState == 1) {
                 manualDisconnect = false;
-                if (!isConnected() && !pairedNames.isEmpty()) {
+                if (autoReconnect && !isConnected() && !pairedNames.isEmpty()) {
                     scheduleReconnect(1500L);
                 }
             } else if (mcuState == 0 || mcuState == 3) {
@@ -938,12 +1094,58 @@ public class BluetoothBridge {
             handleMetadata(raw);
             return;
         }
+        if ("MQ".equals(op)) {
+            handleProgress(raw);
+            return;
+        }
         String rest = new String(raw, 2, raw.length - 2, StandardCharsets.UTF_8).trim();
         if ("MG".equals(op)) {
             int n = parseLeadingInt(rest);
             hfpLinked = n >= 3;
             int mapped = n == 1 ? BT_DISCONNECTED : (n == 2 ? BT_CONNECTING : BT_CONNECTED);
+            if (n == 5) {
+                enterIncomingCall(callCaller);
+            } else if (n == 4 || n == 6) {
+                enterActiveCall(callCaller);
+            } else {
+                clearCallState();
+            }
             applyLinkState(mapped);
+            notifyState();
+            return;
+        }
+        if ("ID".equals(op)) {
+            enterIncomingCall(rest);
+            notifyState();
+            return;
+        }
+        if ("IQ".equals(op)) {
+            if (rest.length() > 0) {
+                callCaller = rest;
+            }
+            notifyState();
+            return;
+        }
+        if ("IC".equals(op)) {
+            enterActiveCall(rest.length() > 0 ? rest : callCaller);
+            notifyState();
+            return;
+        }
+        if ("IR".equals(op)) {
+            if (rest.length() > 0) {
+                callCaller = rest;
+            }
+            notifyState();
+            return;
+        }
+        if ("IG".equals(op)) {
+            enterActiveCall(rest.length() > 0 ? rest : callCaller);
+            notifyState();
+            return;
+        }
+        if ("IF".equals(op)) {
+            clearCallState();
+            notifyState();
             return;
         }
         if ("MU".equals(op)) {
@@ -952,7 +1154,7 @@ public class BluetoothBridge {
             int mapped = n == 1 ? BT_DISCONNECTED : (n == 2 ? BT_CONNECTING : BT_CONNECTED);
             applyLinkState(mapped);
             if (n == 4) {
-                isPlaying = true;
+                setPlayingState(true);
                 notifyState();
             }
             return;
@@ -973,13 +1175,13 @@ public class BluetoothBridge {
         }
         if ("MB".equals(op)) {
             a2dpLinked = true;
-            isPlaying = true;
+            setPlayingState(true);
             onLinkEstablished();
             return;
         }
         if ("MY".equals(op)) {
             a2dpLinked = false;
-            isPlaying = false;
+            setPlayingState(false);
             onLinkReleased();
             return;
         }
@@ -990,6 +1192,7 @@ public class BluetoothBridge {
         }
         if ("IA".equals(op)) {
             hfpLinked = false;
+            clearCallState();
             onLinkReleased();
             return;
         }
@@ -1065,8 +1268,43 @@ public class BluetoothBridge {
             title = new String(raw, start, raw.length - start, StandardCharsets.UTF_8).trim();
             artist = "";
         }
+        boolean changed = !title.equals(trackTitle) || !artist.equals(trackArtist);
         trackTitle = title;
         trackArtist = artist;
+        if (changed) {
+            resetTrackProgress(0);
+        }
+        notifyState();
+    }
+
+    private void handleProgress(byte[] raw) {
+        int start = 2;
+        int sep1 = -1;
+        int sep2 = -1;
+        for (int i = start; i < raw.length; i++) {
+            if ((raw[i] & 0xFF) == 0xFF) {
+                if (sep1 < 0) {
+                    sep1 = i;
+                } else {
+                    sep2 = i;
+                    break;
+                }
+            }
+        }
+        if (sep1 < 0) return;
+        String totalStr = new String(raw, start, sep1 - start, StandardCharsets.UTF_8).trim();
+        int curEnd = sep2 >= 0 ? sep2 : raw.length;
+        String curStr = new String(raw, sep1 + 1, curEnd - (sep1 + 1), StandardCharsets.UTF_8).trim();
+        int totalMs = parseLeadingInt(totalStr);
+        int curMs = parseLeadingInt(curStr);
+        int durationSec = Math.max(0, totalMs / 1000);
+        int elapsedSec = Math.max(0, curMs / 1000);
+        if (durationSec > 0 && elapsedSec > durationSec) {
+            elapsedSec = durationSec;
+        }
+        trackDurationSec = durationSec;
+        trackElapsedSec = elapsedSec;
+        trackAnchorElapsedMs = isPlaying ? SystemClock.elapsedRealtime() : 0L;
         notifyState();
     }
 
@@ -1140,7 +1378,7 @@ public class BluetoothBridge {
     // ---------------------------------------------------------------- reconnect
 
     private void scheduleReconnect(long delayMs) {
-        if (released || mockMode && manualDisconnect) return;
+        if (released || !autoReconnect) return;
         if (manualDisconnect || isConnected() || pairedNames.isEmpty()) return;
         if (reconnectPending) return;
         reconnectPending = true;
@@ -1148,7 +1386,7 @@ public class BluetoothBridge {
     }
 
     private void scheduleReconnectNext() {
-        if (released || isConnected() || pairedNames.isEmpty() || manualDisconnect) return;
+        if (released || !autoReconnect || isConnected() || pairedNames.isEmpty() || manualDisconnect) return;
         if (reconnectPending) return;
         int shift = Math.min(reconnectAttempts - 1, 5);
         if (shift < 0) shift = 0;
@@ -1180,7 +1418,7 @@ public class BluetoothBridge {
         hfpLinked = true;
         a2dpLinked = true;
         avrcpLinked = true;
-        isPlaying = true;
+        setPlayingState(true);
         mockTrackIdx = 0;
         applyMockTrack();
         statusToast = "";
@@ -1190,6 +1428,7 @@ public class BluetoothBridge {
     private void applyMockTrack() {
         trackTitle = MOCK_TRACK_TITLES[mockTrackIdx % MOCK_TRACK_TITLES.length];
         trackArtist = MOCK_TRACK_ARTISTS[mockTrackIdx % MOCK_TRACK_ARTISTS.length];
+        resetTrackProgress(MOCK_TRACK_DURATIONS[mockTrackIdx % MOCK_TRACK_DURATIONS.length]);
     }
 
     private int clampIndex(int index) {
@@ -1214,7 +1453,7 @@ public class BluetoothBridge {
         final int token = ++mockConnectToken;
         btState = BT_CONNECTING;
         btDevice = name;
-        isPlaying = false;
+        setPlayingState(false);
         statusToast = showReconnectToast ? "Reconnecting to " + name : "Connecting to " + name;
         notifyState();
         mainHandler.postDelayed(new Runnable() {
@@ -1226,7 +1465,7 @@ public class BluetoothBridge {
                 avrcpLinked = true;
                 btState = BT_CONNECTED;
                 btDevice = name;
-                isPlaying = true;
+                setPlayingState(true);
                 statusToast = "Connected to " + name;
                 mockTrackIdx = 0;
                 applyMockTrack();
@@ -1245,11 +1484,78 @@ public class BluetoothBridge {
 
     private void setDisconnectedState() {
         btState = BT_DISCONNECTED;
-        isPlaying = false;
+        setPlayingState(false);
+        resetTrackProgress(0);
+        clearCallState();
         btDevice = "Not connected";
         hfpLinked = false;
         a2dpLinked = false;
         avrcpLinked = false;
+    }
+
+    private void setPlayingState(boolean playing) {
+        if (isPlaying && !playing) {
+            trackElapsedSec = getTrackElapsedSec();
+            trackAnchorElapsedMs = 0L;
+        } else if (!isPlaying && playing) {
+            trackAnchorElapsedMs = SystemClock.elapsedRealtime();
+        }
+        isPlaying = playing;
+    }
+
+    private void resetTrackProgress(int durationSec) {
+        trackElapsedSec = 0;
+        trackDurationSec = Math.max(0, durationSec);
+        trackAnchorElapsedMs = isPlaying ? SystemClock.elapsedRealtime() : 0L;
+    }
+
+    private void enterIncomingCall(String caller) {
+        String clean = caller == null ? "" : caller.trim();
+        if (callState == CALL_NONE) {
+            callStartElapsedMs = 0L;
+            if (callMuted) {
+                callMuted = false;
+                applyMicMute(false);
+            }
+        }
+        callState = CALL_INCOMING;
+        if (clean.length() > 0) {
+            callCaller = clean;
+        } else if (callCaller == null || callCaller.length() == 0) {
+            callCaller = "Caller";
+        }
+    }
+
+    private void enterActiveCall(String caller) {
+        String clean = caller == null ? "" : caller.trim();
+        if (callState != CALL_ACTIVE) {
+            callStartElapsedMs = SystemClock.elapsedRealtime();
+        }
+        callState = CALL_ACTIVE;
+        if (clean.length() > 0) {
+            callCaller = clean;
+        } else if (callCaller == null || callCaller.length() == 0) {
+            callCaller = "Caller";
+        }
+    }
+
+    private void clearCallState() {
+        callState = CALL_NONE;
+        callCaller = "";
+        callStartElapsedMs = 0L;
+        if (callMuted) {
+            callMuted = false;
+            applyMicMute(false);
+        }
+    }
+
+    private void applyMicMute(boolean muted) {
+        if (mockMode || audioManager == null) return;
+        try {
+            audioManager.setMicrophoneMute(muted);
+        } catch (Exception e) {
+            Log.w(TAG, "setMicrophoneMute failed: " + e.getMessage());
+        }
     }
 
     private void notifyState() {

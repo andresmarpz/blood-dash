@@ -47,6 +47,7 @@ public class CarPlayWatchdog {
     private BluetoothBridge bluetoothBridge;
 
     private int state = STATE_OFFLINE;
+    private volatile boolean autoLaunchCarPlay = true;
     private boolean started = false;
     private boolean released = false;
     private boolean loadingWatchPending = false;
@@ -96,6 +97,13 @@ public class CarPlayWatchdog {
         this.bluetoothBridge = bridge;
     }
 
+    public void setAutoLaunchCarPlay(boolean enabled) {
+        this.autoLaunchCarPlay = enabled;
+        if (!enabled) {
+            cancelLoadingWatch();
+        }
+    }
+
     public void start() {
         if (started || released) return;
         started = true;
@@ -116,6 +124,7 @@ public class CarPlayWatchdog {
     public void onBluetoothStateChanged(int btState) {
         if (released) return;
         if (btState == BluetoothBridge.BT_CONNECTED) {
+            if (!autoLaunchCarPlay) return;
             if (state == STATE_OFFLINE) {
                 startLoadingWatch();
             } else if (state == STATE_LOADING && !loadingWatchPending) {
@@ -143,7 +152,7 @@ public class CarPlayWatchdog {
             cancelLoadingWatch();
             kickSent = false;
             setState(STATE_OFFLINE);
-            if (isBluetoothConnected()) {
+            if (autoLaunchCarPlay && isBluetoothConnected()) {
                 startLoadingWatch();
             }
         } else if ("PHONE_CALL_ON".equalsIgnoreCase(status) || "PHONE_CALL_OFF".equalsIgnoreCase(status)) {
@@ -152,6 +161,7 @@ public class CarPlayWatchdog {
     }
 
     private void pollLinkProperty() {
+        if (!autoLaunchCarPlay) return;
         String linkState = getSystemProperty("rw.cp.link.state");
         if ("1".equals(linkState)) {
             if (state == STATE_OFFLINE) {

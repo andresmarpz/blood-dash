@@ -9,6 +9,7 @@ enum CardTestMsg {
     Next
     Mute
     SpeedTap
+    SourceTap
 }
 
 struct CardHarness {
@@ -31,6 +32,7 @@ struct CardHarness {
     time_min: i32 = 32
     avg_kmh: i32 = 34
     with_speed_tap: bool = true
+    with_source_tap: bool = true
 
     cta_hits: i32 = 0
     prev_hits: i32 = 0
@@ -38,6 +40,7 @@ struct CardHarness {
     next_hits: i32 = 0
     mute_hits: i32 = 0
     speed_hits: i32 = 0
+    source_hits: i32 = 0
 }
 
 fn draw_harness(h: CardHarness, mut v: ui.View<CardTestMsg>) {
@@ -69,6 +72,7 @@ fn draw_harness(h: CardHarness, mut v: ui.View<CardTestMsg>) {
                     on_play_pause: CardTestMsg.PlayPause
                     on_next: CardTestMsg.Next
                     on_mute: CardTestMsg.Mute
+                    on_source_tap: if h.with_source_tap { .Some(CardTestMsg.SourceTap) } else { .None }
                 },
             )
             speed_trip(
@@ -98,6 +102,7 @@ fn on_harness(mut h: CardHarness, move msg: CardTestMsg, move cmds: ui.Cmds<Card
             h.mute_hits += 1
         }
         CardTestMsg.SpeedTap => h.speed_hits += 1
+        CardTestMsg.SourceTap => h.source_hits += 1
     }
     cmds
 }
@@ -283,4 +288,26 @@ test "speed_trip renders all 5 GPS states, handles optional tap, and settles spr
     let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
     click_rect(mut sc, mut h, rect_of_id(sc, speed_id))
     assert h.speed_hits == 1
+}
+
+test "home_player optional on_source_tap dispatches when present and ignores when None" {
+    let sc = ui.Scene.open<CardTestMsg>(1024u64, 976.0, 520.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let h = CardHarness {}
+
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    let src_id = ui.key("root").child("bottom").child("player").child("src_row")
+    let src_r = rect_of_id(sc, src_id)
+    assert src_r.w > 0.0 && src_r.h >= 24.0
+
+    click_rect(mut sc, mut h, src_r)
+    assert h.source_hits == 1
+
+    h.with_source_tap = false
+    sc.invalidate()
+    let _ = sc.step_outline_with(h, mut sh, text, draw_harness)
+    click_rect(mut sc, mut h, rect_of_id(sc, src_id))
+    assert h.source_hits == 1
 }

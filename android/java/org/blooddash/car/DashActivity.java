@@ -97,15 +97,49 @@ public class DashActivity extends Activity {
     private String trackArtist = "";
     private String statusToast = "";
     private String lastBridgeToast = null;
+    private boolean activityResumed = false;
+    private int lastClockKey = -1;
+    private int lastCallState = -1;
+    private int lastCallElapsed = -1;
+    private int lastCallMuted = -1;
+    private int lastTrackElapsed = -1;
+    private int lastTrackDuration = -1;
 
     private final Runnable clockTicker = new Runnable() {
         @Override
         public void run() {
-            pushClock();
-            if (glView != null && surfaceReady) {
+            boolean needsRender = pushClock();
+            boolean active = false;
+            if (surfaceReady && bluetoothBridge != null) {
+                int cs = bluetoothBridge.getCallState();
+                int ce = bluetoothBridge.getCallElapsedSec();
+                int cm = bluetoothBridge.isCallMuted() ? 1 : 0;
+                if (cs == BluetoothBridge.CALL_ACTIVE) {
+                    active = true;
+                }
+                if (cs != lastCallState || ce != lastCallElapsed || cm != lastCallMuted) {
+                    nativeSetCall(cs, ce, cm);
+                    lastCallState = cs;
+                    lastCallElapsed = ce;
+                    lastCallMuted = cm;
+                    needsRender = true;
+                }
+                int te = bluetoothBridge.getTrackElapsedSec();
+                int td = bluetoothBridge.getTrackDurationSec();
+                if (bluetoothBridge.isPlaying() && td > 0 && te < td) {
+                    active = true;
+                }
+                if (te != lastTrackElapsed || td != lastTrackDuration) {
+                    nativeSetPlaybackPos(te, td);
+                    lastTrackElapsed = te;
+                    lastTrackDuration = td;
+                    needsRender = true;
+                }
+            }
+            if (needsRender && glView != null && surfaceReady) {
                 glView.requestRender();
             }
-            mainHandler.postDelayed(this, 5000);
+            mainHandler.postDelayed(this, active ? 1000L : 5000L);
         }
     };
 
@@ -134,10 +168,18 @@ public class DashActivity extends Activity {
 
     private native void nativeSetGps(int gpsState, float speedKmh, float tripKm, int tripMin, int avgKmh);
 
+    private native void nativeSetSettings(int[] values);
+
     private native void nativeSetState(
             int btState, int carplayState, int isPlaying,
             int pairedCount, int activePairedIdx,
             String btDevice, String trackTitle, String trackArtist, String toast);
+
+    private native void nativeSetString(int slot, String value);
+
+    private native void nativeSetCall(int state, int elapsedSec, int muted);
+
+    private native void nativeSetPlaybackPos(int elapsedSec, int durationSec);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -172,6 +214,9 @@ public class DashActivity extends Activity {
                     nativeSetIconAtlas(iconPixels, ICON_W, ICON_H);
                 }
                 nativeInit(width, height);
+                if (hardwareControl != null) {
+                    nativeSetSettings(hardwareControl.snapshotSettings());
+                }
                 surfaceReady = true;
                 pushClock();
                 pushState();
@@ -235,15 +280,19 @@ public class DashActivity extends Activity {
         }
     }
 
-    private void pushClock() {
-        if (!surfaceReady) return;
+    private boolean pushClock() {
+        if (!surfaceReady) return false;
         calendar.setTimeInMillis(System.currentTimeMillis());
         int hour = calendar.get(Calendar.HOUR_OF_DAY);
         int minute = calendar.get(Calendar.MINUTE);
         int weekday = calendar.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY; // 0=Sun..6=Sat
         int month = calendar.get(Calendar.MONTH) + 1;                       // 1..12
         int day = calendar.get(Calendar.DAY_OF_MONTH);
+        int key = ((((month * 32) + day) * 8 + weekday) * 24 + hour) * 60 + minute;
+        if (key == lastClockKey) return false;
+        lastClockKey = key;
         nativeSetClock(hour, minute, weekday, month, day);
+        return true;
     }
 
     private void initControllers() {
@@ -251,6 +300,9 @@ public class DashActivity extends Activity {
         carPlayWatchdog = new CarPlayWatchdog(this);
         carPlayWatchdog.setBluetoothBridge(bluetoothBridge);
         hardwareControl = new HardwareControl(this);
+        bluetoothBridge.setAutoReconnect(hardwareControl.isAutoReconnectEnabled());
+        carPlayWatchdog.setAutoLaunchCarPlay(hardwareControl.isAutoLaunchCarPlayEnabled());
+        hardwareControl.applyPersistedSettings();
 
         bluetoothBridge.setListener(new BluetoothBridge.Listener() {
             @Override
@@ -351,6 +403,23 @@ public class DashActivity extends Activity {
             String[] names = bluetoothBridge.getPairedNames();
             pairedCount = names == null ? 0 : Math.min(names.length, BluetoothBridge.MAX_PAIRED);
             activePairedIdx = bluetoothBridge.getActivePairedIdx();
+            for (int i = 0; i < BluetoothBridge.MAX_PAIRED; i++) {
+                String slotName = (names != null && i < names.length && names[i] != null) ? names[i] : "";
+                nativeSetString(5 + i, slotName);
+            }
+            nativeSetString(4, bluetoothBridge.getCallCaller());
+            int cs = bluetoothBridge.getCallState();
+            int ce = bluetoothBridge.getCallElapsedSec();
+            int cm = bluetoothBridge.isCallMuted() ? 1 : 0;
+            nativeSetCall(cs, ce, cm);
+            lastCallState = cs;
+            lastCallElapsed = ce;
+            lastCallMuted = cm;
+            int te = bluetoothBridge.getTrackElapsedSec();
+            int td = bluetoothBridge.getTrackDurationSec();
+            nativeSetPlaybackPos(te, td);
+            lastTrackElapsed = te;
+            lastTrackDuration = td;
         }
         if (carPlayWatchdog != null) {
             carplayState = carPlayWatchdog.getState();
@@ -360,6 +429,12 @@ public class DashActivity extends Activity {
                 btDevice, trackTitle, trackArtist, statusToast);
         if (glView != null) {
             glView.requestRender();
+        }
+        if (activityResumed && bluetoothBridge != null) {
+            boolean active = (lastCallState == BluetoothBridge.CALL_ACTIVE)
+                    || (isPlaying && lastTrackDuration > 0 && lastTrackElapsed < lastTrackDuration);
+            mainHandler.removeCallbacks(clockTicker);
+            mainHandler.postDelayed(clockTicker, active ? 1000L : 5000L);
         }
     }
 
@@ -413,6 +488,7 @@ public class DashActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
         hideSystemUI();
         lastFrameNs = 0;
         glView.onResume();
@@ -422,6 +498,7 @@ public class DashActivity extends Activity {
 
     @Override
     protected void onPause() {
+        activityResumed = false;
         mainHandler.removeCallbacks(clockTicker);
         glView.onPause();
         super.onPause();
@@ -485,6 +562,8 @@ public class DashActivity extends Activity {
                 if (code == 40) carPlayWatchdog.restartCarPlay();
                 else if (code == 41) carPlayWatchdog.restartBluetooth();
                 else carPlayWatchdog.rebootUnit();
+            } else if (code == 43) {
+                if (hardwareControl != null) hardwareControl.shutDownUnit();
             } else if (code >= 1000 && code <= 1100) {
                 if (hardwareControl != null) hardwareControl.setVolume((code - 1000) / 100.0f);
             } else if (code >= 2000 && code <= 2100) {
@@ -522,8 +601,12 @@ public class DashActivity extends Activity {
                 if (hardwareControl != null) hardwareControl.setPictureParams(code - 5500, hardwareControl.getSaturationPct());
             } else if (code >= 5700 && code <= 5800) {
                 if (hardwareControl != null) hardwareControl.setPictureParams(hardwareControl.getContrastPct(), code - 5700);
+            } else if (code >= 5850 && code <= 5852) {
+                if (hardwareControl != null) hardwareControl.setPicturePreset(code - 5850);
             } else if (code == 5900 || code == 5901) {
                 if (hardwareControl != null) hardwareControl.setScreenOff(code == 5901);
+            } else if (code == 5950 || code == 5951) {
+                if (hardwareControl != null) hardwareControl.setNightDim(code == 5951);
             } else if (code == 6000 || code == 6001) {
                 if (hardwareControl != null) hardwareControl.setAllowDrivingVideo(code == 6001);
             } else if (code == 6100 || code == 6101) {
@@ -536,10 +619,20 @@ public class DashActivity extends Activity {
                 if (hardwareControl != null) hardwareControl.setReverseAutoSwitch(code == 6401);
             } else if (code == 6500 || code == 6501) {
                 if (hardwareControl != null) hardwareControl.setReverseMirror(code == 6501);
+            } else if (code == 6600 || code == 6601) {
+                boolean enabled = code == 6601;
+                if (hardwareControl != null) hardwareControl.setAutoLaunchCarPlay(enabled);
+                if (carPlayWatchdog != null) carPlayWatchdog.setAutoLaunchCarPlay(enabled);
+            } else if (code == 6700 || code == 6701) {
+                boolean enabled = code == 6701;
+                if (hardwareControl != null) hardwareControl.setAutoReconnect(enabled);
+                if (bluetoothBridge != null) bluetoothBridge.setAutoReconnect(enabled);
             } else if (code == 7001) {
                 if (bluetoothBridge != null) bluetoothBridge.answerCall();
             } else if (code == 7002) {
                 if (bluetoothBridge != null) bluetoothBridge.hangUpCall();
+            } else if (code == 7003) {
+                if (bluetoothBridge != null) bluetoothBridge.toggleCallMute();
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to handle action " + code, e);

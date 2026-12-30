@@ -440,6 +440,7 @@ pub struct HomePlayerProps<Msg> {
     pub on_play_pause: Msg
     pub on_next: Msg
     pub on_mute: Msg
+    pub on_source_tap: Option<Msg> = .None
 }
 
 enum PlayerGlyph {
@@ -609,7 +610,13 @@ pub fn home_player<Msg: std.Clone>(
         },
     ) { mut v =>
         // Source row (24px)
-        v.row("src_row", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center }) { mut v =>
+        let src_row_st = v.style(ui.Style {
+            pressed_opacity: if props.on_source_tap is .Some { .Some(0.65) } else { .None }
+        })
+        v.row("src_row", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center, style: src_row_st }) { mut v =>
+            if props.on_source_tap is .Some(m) {
+                v.on_click(m.clone())
+            }
             v.canvas("bt_ic", ui.Size.new(19.0, 19.0)) { mut c, _ =>
                 draw_bluetooth_rune(mut c, 19.0, c_quiet())
             }
