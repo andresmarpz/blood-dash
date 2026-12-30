@@ -1,0 +1,337 @@
+/// Unit and interaction tests for Graphite buttons and vector icons.
+namespace graphite
+
+@derive(Copy, Eq)
+priv enum BtnMsg {
+    Primary
+    Neutral
+    Danger
+    Plain
+    Disabled
+    CompactA
+    CompactB
+    ToolTap
+    Back
+}
+
+@derive(Copy)
+priv struct BtnState {
+    priv clicks: i32 = 0
+    priv last: Option<BtnMsg> = .None
+}
+
+priv fn btn_on(mut s: BtnState, move msg: BtnMsg, move cmds: ui.Cmds<BtnMsg>) -> ui.Cmds<BtnMsg> {
+    s.clicks = s.clicks + 1
+    s.last = .Some(msg)
+    cmds
+}
+
+priv fn rect_center(r: ui.Rect) -> (f32, f32) {
+    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+priv fn node_ix<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> u64 {
+    (w.slab.v.decl.find(id) ?? 0u32).to_u64()
+}
+
+priv fn node_style<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> ui.Style {
+    let ix = node_ix(w, id)
+    let sid = w.slab.v.decl.style[ix]
+    w.slab.v.decl.styles[sid.to_u64()]
+}
+
+priv fn click_node(
+    mut w: ui.Scene<BtnMsg>,
+    mut s: BtnState,
+    id: ui.Id,
+    draw: (BtnState, mut ui.View<BtnMsg>) -> (),
+) {
+    let ix = node_ix(w, id)
+    let (cx, cy) = rect_center(w.slab.laid.target[ix])
+    w.input_with(mut s, ui.Input.Down { x: cx, y: cy }, draw, btn_on)
+    w.input_with(mut s, ui.Input.Up { x: cx, y: cy }, draw, btn_on)
+}
+
+// ---------- Action Button Tests ----------
+
+priv fn draw_actions(_s: BtnState, mut v: ui.View<BtnMsg>) {
+    v.col("root", ui.Box { gap: 8.0, pad: ui.Insets.all(8.0) }) { mut v =>
+        action_button(mut v, "primary", "Open", .Primary, .Rest, .Primary)
+        action_button(mut v, "primary_pr", "Open", .Primary, .Pressed, .Primary)
+        action_button_icon(mut v, "neutral_ic", "Wi-Fi", .Some(.WiFi), .Neutral, .Pressed, .Neutral)
+        action_button(mut v, "danger", "Shut Down", .Danger, .Focus, .Danger)
+        action_button(mut v, "plain", "Cancel", .Plain, .Rest, .Plain)
+        action_button(mut v, "disabled", "Off", .Primary, .Disabled, .Disabled)
+    }
+}
+
+test "action_button tones, states, geometry, and styles match spec" {
+    let s = BtnState {}
+    let w = ui.Scene.open<BtnMsg>(128, 640.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_actions)
+
+    let root = ui.key("root")
+    let p_id = root.child("primary")
+    let n_id = root.child("neutral_ic")
+    let d_id = root.child("danger")
+    let pl_id = root.child("plain")
+    let dis_id = root.child("disabled")
+
+    // Height is SPACE_TOUCH (64.0) for all Action buttons.
+    assert w.slab.laid.target[node_ix(w, p_id)].h == SPACE_TOUCH
+    assert w.slab.laid.target[node_ix(w, n_id)].h == SPACE_TOUCH
+    assert w.slab.laid.target[node_ix(w, d_id)].h == SPACE_TOUCH
+    assert w.slab.laid.target[node_ix(w, pl_id)].h == SPACE_TOUCH
+    assert w.slab.laid.target[node_ix(w, dis_id)].h == SPACE_TOUCH
+
+    // Primary Rest: white fill, dark text, pressed_bg white_pressed, radius 14, pad x 22.
+    let p_st = node_style(w, p_id)
+    assert p_st.bg == .Some(c_ink())
+    assert p_st.pressed_bg == .Some(c_white_pressed())
+    assert p_st.radius == RADIUS_CONTROL
+    assert p_st.pad.left == 22.0 && p_st.pad.right == 22.0
+    assert p_st.opacity == 1.0
+    let p_lbl = node_style(w, p_id.child("lbl"))
+    assert p_lbl.color == .Some(c_base())
+    assert p_lbl.font == font_body_strong()
+    assert p_lbl.text_trim == ui.TextTrim.Cap
+
+    // Primary Pressed: dark line bg with light ink text (not c_base).
+    let pp_id = root.child("primary_pr")
+    assert node_style(w, pp_id).bg == .Some(c_line())
+    assert node_style(w, pp_id.child("lbl")).color == .Some(c_ink())
+
+    // Pressed state overrides background to c_line() and carries leading icon child.
+    let n_st = node_style(w, n_id)
+    assert n_st.bg == .Some(c_line())
+    assert n_st.pressed_bg == .Some(c_line())
+    assert w.slab.v.decl.find(n_id.child("ic")) is .Some(_)
+    let n_lbl = node_style(w, n_id.child("lbl"))
+    assert n_lbl.color == .Some(c_ink())
+
+    // Danger Focus: raised fill, danger label, 3px silver border.
+    let d_st = node_style(w, d_id)
+    assert d_st.bg == .Some(c_raised())
+    assert d_st.border_w == 3.0
+    assert d_st.border == .Some(c_silver())
+    assert node_style(w, d_id.child("lbl")).color == .Some(c_danger())
+
+    // Plain Rest: transparent fill, ink text.
+    let pl_st = node_style(w, pl_id)
+    assert pl_st.bg is .None
+    assert pl_st.pressed_bg == .Some(c_line())
+    assert node_style(w, pl_id.child("lbl")).color == .Some(c_ink())
+
+    // Disabled: opacity 0.4 and no pressed_bg.
+    let dis_st = node_style(w, dis_id)
+    assert dis_st.opacity == 0.4
+    assert dis_st.pressed_bg is .None
+}
+
+test "action_button dispatches clicks when enabled and suppresses when disabled" {
+    let s = BtnState {}
+    let w = ui.Scene.open<BtnMsg>(128, 640.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_actions)
+
+    let root = ui.key("root")
+    click_node(mut w, mut s, root.child("primary"), draw_actions)
+    assert s.clicks == 1
+    assert s.last == .Some(.Primary)
+
+    click_node(mut w, mut s, root.child("neutral_ic"), draw_actions)
+    assert s.clicks == 2
+    assert s.last == .Some(.Neutral)
+
+    click_node(mut w, mut s, root.child("disabled"), draw_actions)
+    assert s.clicks == 2
+    assert s.last == .Some(.Neutral)
+}
+
+// ---------- Compact Button Tests ----------
+
+priv fn draw_compacts(_s: BtnState, mut v: ui.View<BtnMsg>) {
+    v.col("root", ui.Box { gap: 8.0, pad: ui.Insets.all(8.0) }) { mut v =>
+        compact_button(mut v, "norm", "Pair", .Normal, false, 0.0, false, .CompactA)
+        compact_button(mut v, "prim", "Done", .Primary, false, 120.0, false, .CompactB)
+        compact_button(mut v, "dng_sm", "Forget", .Danger, false, 0.0, false, .Danger)
+        compact_button(mut v, "dng_lg", "Reset", .Danger, true, 160.0, false, .Danger)
+        compact_button(mut v, "norm_pr", "Busy", .Normal, false, 0.0, true, .CompactA)
+    }
+}
+
+test "compact_button variants cover outer touch target, inner height, width, and fills" {
+    let s = BtnState {}
+    let w = ui.Scene.open<BtnMsg>(128, 640.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_compacts)
+
+    let root = ui.key("root")
+    let norm = root.child("norm")
+    let prim = root.child("prim")
+    let dng_sm = root.child("dng_sm")
+    let dng_lg = root.child("dng_lg")
+    let norm_pr = root.child("norm_pr")
+
+    // Outer touch height is always 56; inner visual height is 44 (regular) or 56 (large).
+    assert w.slab.laid.target[node_ix(w, norm)].h == 56.0
+    assert w.slab.laid.target[node_ix(w, norm.child("body"))].h == 44.0
+    assert w.slab.laid.target[node_ix(w, dng_lg)].h == 56.0
+    assert w.slab.laid.target[node_ix(w, dng_lg.child("body"))].h == 56.0
+
+    // Fixed width & padding vs hug & padding.
+    assert w.slab.laid.target[node_ix(w, prim)].w == 120.0
+    assert node_style(w, prim.child("body")).pad.left == 8.0
+    assert node_style(w, norm.child("body")).pad.left == 16.0
+
+    // Colors and font.
+    let norm_st = node_style(w, norm.child("body"))
+    assert norm_st.bg == .Some(c_raised())
+    assert norm_st.radius == 12.0
+    assert node_style(w, norm.child("body").child("lbl")).color == .Some(c_ink())
+    assert node_style(w, norm.child("body").child("lbl")).font == ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+
+    assert node_style(w, prim.child("body")).bg == .Some(c_ink())
+    assert node_style(w, prim.child("body").child("lbl")).color == .Some(c_base())
+
+    assert node_style(w, dng_sm.child("body")).bg == .Some(c_raised())
+    assert node_style(w, dng_sm.child("body").child("lbl")).color == .Some(c_danger())
+
+    let dng_lg_bg = ui.Color.srgb(0x70u8, 0x2Fu8, 0x30u8, 1.0)
+    let white = ui.Color.srgb(0xFFu8, 0xFFu8, 0xFFu8, 1.0)
+    assert node_style(w, dng_lg.child("body")).bg == .Some(dng_lg_bg)
+    assert node_style(w, dng_lg.child("body").child("lbl")).color == .Some(white)
+
+    assert node_style(w, norm_pr.child("body")).bg == .Some(c_line())
+
+    // Clicking outer touch target dispatches message (including 56px margin outside 44px visual).
+    click_node(mut w, mut s, prim, draw_compacts)
+    assert s.clicks == 1
+    assert s.last == .Some(.CompactB)
+
+    let norm_r = w.slab.laid.target[node_ix(w, norm)]
+    let tx = norm_r.x + norm_r.w * 0.5
+    let ty = norm_r.y + 2.0
+    w.input_with(mut s, ui.Input.Down { x: tx, y: ty }, draw_compacts, btn_on)
+    w.input_with(mut s, ui.Input.Up { x: tx, y: ty }, draw_compacts, btn_on)
+    assert s.clicks == 2
+    assert s.last == .Some(.CompactA)
+}
+
+// ---------- Tool & BackButton Tests ----------
+
+priv fn draw_chrome(_s: BtnState, mut v: ui.View<BtnMsg>) {
+    v.row("root", ui.Box { gap: 12.0, pad: ui.Insets.all(8.0) }) { mut v =>
+        tool(mut v, "wifi_on", .WiFi, true, .ToolTap)
+        tool(mut v, "bt_off", .Bluetooth, false, .ToolTap)
+        tool(mut v, "apps", .Apps, false, .ToolTap)
+        tool(mut v, "settings", .Settings, false, .ToolTap)
+        tool(mut v, "power", .Power, false, .ToolTap)
+        tool(mut v, "sleep", .Sleep, false, .ToolTap)
+        back_button(mut v, "back", .Back)
+    }
+}
+
+test "tool and back_button geometry, colors, shapes, and click dispatch" {
+    let s = BtnState {}
+    let w = ui.Scene.open<BtnMsg>(128, 640.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_chrome)
+
+    let root = ui.key("root")
+    let wifi_on = root.child("wifi_on")
+    let bt_off = root.child("bt_off")
+    let back = root.child("back")
+
+    let wifi_r = w.slab.laid.target[node_ix(w, wifi_on)]
+    assert wifi_r.w == 56.0 && wifi_r.h == 56.0
+    let wifi_st = node_style(w, wifi_on)
+    assert wifi_st.bg == .Some(ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0))
+    assert wifi_st.radius == 16.0
+    assert wifi_st.border_w == 1.0
+    assert wifi_st.border == .Some(c_line_subtle())
+
+    let bt_st = node_style(w, bt_off)
+    assert bt_st.bg == .Some(c_panel())
+    assert bt_st.radius == 16.0
+
+    let back_r = w.slab.laid.target[node_ix(w, back)]
+    assert back_r.w == 56.0 && back_r.h == 56.0
+    let back_st = node_style(w, back)
+    assert back_st.corners == ui.CornerShape.Circle
+    assert back_st.bg == .Some(c_panel())
+    assert back_st.pressed_bg == .Some(c_raised())
+    assert back_st.border_w == 1.0
+    assert back_st.border == .Some(c_line_subtle())
+
+    click_node(mut w, mut s, wifi_on, draw_chrome)
+    assert s.clicks == 1
+    assert s.last == .Some(.ToolTap)
+
+    click_node(mut w, mut s, back, draw_chrome)
+    assert s.clicks == 2
+    assert s.last == .Some(.Back)
+}
+
+// ---------- Vector Icon Suite Tests ----------
+
+priv fn draw_all_icons(_s: BtnState, mut v: ui.View<BtnMsg>) {
+    v.row("root", ui.Box { gap: 4.0 }) { mut v =>
+        action_icon(mut v, "wifi", .WiFi, 24.0, c_ink())
+        action_icon(mut v, "bt", .Bluetooth, 24.0, c_ink())
+        action_icon(mut v, "sleep", .Sleep, 24.0, c_ink())
+        action_icon(mut v, "apps", .Apps, 24.0, c_ink())
+        action_icon(mut v, "settings", .Settings, 24.0, c_ink())
+        action_icon(mut v, "power", .Power, 24.0, c_ink())
+        action_icon(mut v, "carplay", .CarPlay, 24.0, c_ink())
+        action_icon(mut v, "restart", .Restart, 24.0, c_ink())
+        action_icon(mut v, "shutdown", .ShutDown, 24.0, c_danger())
+        action_icon(mut v, "screenoff", .ScreenOff, 24.0, c_ink())
+        action_icon(mut v, "chev_l", .ChevronLeft, 24.0, c_ink())
+        action_icon(mut v, "chev_r", .ChevronRight, 24.0, c_ink())
+        action_icon(mut v, "arrow_r", .ArrowRight, 24.0, c_ink())
+        action_icon(mut v, "check", .Check, 24.0, c_ink())
+        action_icon(mut v, "vol", .Volume, 24.0, c_ink())
+        action_icon(mut v, "mute", .Mute, 24.0, c_ink())
+        action_icon(mut v, "bright", .Brightness, 24.0, c_ink())
+        action_icon(mut v, "play", .Play, 24.0, c_ink())
+        action_icon(mut v, "pause", .Pause, 24.0, c_ink())
+        action_icon(mut v, "prev", .Prev, 24.0, c_ink())
+        action_icon(mut v, "next", .Next, 24.0, c_ink())
+    }
+}
+
+test "all 21 GraphiteIcon variants render without dropped canvas primitives" {
+    let s = BtnState {}
+    let w = ui.Scene.open<BtnMsg>(128, 800.0, 120.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_all_icons)
+
+    let canvases = w.slab.v.decl.canvases
+    let tris = w.slab.v.decl.tris
+    assert canvases.len() == 21u64
+    let i: u64 = 0u64
+    while i < canvases.len() {
+        let rec = canvases[i]
+        assert rec.dropped == 0u32
+        let has_tri: bool = false
+        let j: u64 = 0u64
+        while j < tris.len() {
+            if tris[j].node == rec.node {
+                has_tri = true
+            }
+            j = j + 1u64
+        }
+        assert (rec.to > rec.from) || has_tri
+        i = i + 1u64
+    }
+
+    // Verify tool_action_icon mapping.
+    assert tool_action_icon(.Apps) == .Apps
+    assert tool_action_icon(.Settings) == .Settings
+    assert tool_action_icon(.Bluetooth) == .Bluetooth
+    assert tool_action_icon(.Power) == .Power
+    assert tool_action_icon(.WiFi) == .WiFi
+    assert tool_action_icon(.Sleep) == .Sleep
+}

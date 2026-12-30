@@ -1,0 +1,562 @@
+/// Graphite design system buttons and vector icons.
+/// All vector icons are rendered via `v.canvas` for identical parity across
+/// macOS Metal and Mali-400 MP2 GLES2.
+namespace graphite
+
+priv const TAU: f32 = 6.2831855
+priv const PI: f32 = 3.1415927
+
+// ---------- Shared Color Tokens (local to buttons module) ----------
+priv fn c_tool_active() -> ui.Color { ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0) }
+priv fn c_compact_danger_large() -> ui.Color { ui.Color.srgb(0x70u8, 0x2Fu8, 0x30u8, 1.0) }
+priv fn c_compact_danger_large_pressed() -> ui.Color { ui.Color.srgb(0x88u8, 0x3Bu8, 0x3Cu8, 1.0) }
+priv fn c_white() -> ui.Color { ui.Color.srgb(0xFFu8, 0xFFu8, 0xFFu8, 1.0) }
+
+// ---------- Enums ----------
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ActionTone {
+    Primary
+    Neutral
+    Danger
+    Plain
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ActionState {
+    Rest
+    Pressed
+    Focus
+    Disabled
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum CompactTone {
+    Normal
+    Primary
+    Danger
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ToolAction {
+    Apps
+    Settings
+    Bluetooth
+    Power
+    WiFi
+    Sleep
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum GraphiteIcon {
+    WiFi
+    Bluetooth
+    Sleep
+    Apps
+    Settings
+    Power
+    CarPlay
+    Restart
+    ShutDown
+    ScreenOff
+    ChevronLeft
+    ChevronRight
+    ArrowRight
+    Check
+    Volume
+    Mute
+    Brightness
+    Play
+    Pause
+    Prev
+    Next
+}
+
+/// Maps a `ToolAction` to its canonical `GraphiteIcon`.
+pub fn tool_action_icon(action: ToolAction) -> GraphiteIcon {
+    match action {
+        .Apps => .Apps
+        .Settings => .Settings
+        .Bluetooth => .Bluetooth
+        .Power => .Power
+        .WiFi => .WiFi
+        .Sleep => .Sleep
+    }
+}
+
+// ---------- Vector Icon Helpers ----------
+
+priv fn pt(x: f32, y: f32, s: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * s, y * s)
+}
+
+priv fn fill_rect_scaled(
+    mut c: ui.canvas.Ctx,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    s: f32,
+    color: ui.Color,
+) {
+    let p0 = pt(x, y, s)
+    let p1 = pt(x + w, y, s)
+    let p2 = pt(x + w, y + h, s)
+    let p3 = pt(x, y + h, s)
+    c.tri_solid(p0, p1, p2, color, 0u32)
+    c.tri_solid(p0, p2, p3, color, 0u32)
+}
+
+priv fn stroke_rect_scaled(
+    mut c: ui.canvas.Ctx,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    s: f32,
+    st: ui.canvas.StrokeStyle,
+) {
+    let tl = pt(x, y, s)
+    let tr = pt(x + w, y, s)
+    let br = pt(x + w, y + h, s)
+    let bl = pt(x, y + h, s)
+    c.line(tl, tr, st)
+    c.line(tr, br, st)
+    c.line(br, bl, st)
+    c.line(bl, tl, st)
+}
+
+priv fn draw_speaker(mut c: ui.canvas.Ctx, s: f32, color: ui.Color) {
+    // Speaker body rectangle
+    fill_rect_scaled(mut c, 3.8, 9.2, 3.6, 5.6, s, color)
+    // Flared cone trapezoid
+    let p0 = pt(7.2, 9.2, s)
+    let p1 = pt(11.4, 5.8, s)
+    let p2 = pt(11.4, 18.2, s)
+    let p3 = pt(7.2, 14.8, s)
+    c.tri_solid(p0, p1, p2, color, 0u32)
+    c.tri_solid(p0, p2, p3, color, 0u32)
+}
+
+priv fn draw_graphite_icon(
+    mut c: ui.canvas.Ctx,
+    icon: GraphiteIcon,
+    size: f32,
+    color: ui.Color,
+) {
+    let s: f32 = size / 24.0
+    let sw: f32 = 2.0 * s
+    let st = ui.canvas.StrokeStyle {
+        width: sw
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    match icon {
+        .WiFi => {
+            let center = pt(12.0, 18.2, s)
+            c.arc(center, 11.4 * s, -2.3561945, -0.7853982, st)
+            c.arc(center, 7.6 * s, -2.3561945, -0.7853982, st)
+            c.arc(center, 3.9 * s, -2.3561945, -0.7853982, st)
+            let dot_st = ui.canvas.StrokeStyle {
+                width: 1.5 * s
+                ink: color
+                caps: ui.CAP_ROUND
+            }
+            c.arc(center, 0.75 * s, 0.0, TAU, dot_st)
+        }
+        .Bluetooth => {
+            c.line(pt(12.0, 3.5, s), pt(12.0, 20.5, s), st)
+            c.line(pt(12.0, 3.5, s), pt(17.5, 8.2, s), st)
+            c.line(pt(17.5, 8.2, s), pt(6.5, 16.0, s), st)
+            c.line(pt(12.0, 20.5, s), pt(17.5, 15.8, s), st)
+            c.line(pt(17.5, 15.8, s), pt(6.5, 8.0, s), st)
+        }
+        .Sleep => {
+            // Two intersecting circles forming a balanced crescent opening top-right.
+            c.arc(pt(12.0, 12.0, s), 7.5 * s, 0.1761085, 4.5362805, st)
+            c.arc(pt(16.0, 8.0, s), 6.3 * s, 1.0037507, 3.7086383, st)
+        }
+        .Apps => {
+            // 3x3 grid of crisp squares.
+            let coords = [4.5f32, 10.2, 15.9]
+            let sq: f32 = 3.6
+            let ry: i32 = 0
+            while ry < 3 {
+                let rx: i32 = 0
+                while rx < 3 {
+                    fill_rect_scaled(mut c, coords[rx.to_u64()], coords[ry.to_u64()], sq, sq, s, color)
+                    rx = rx + 1
+                }
+                ry = ry + 1
+            }
+        }
+        .Settings => {
+            let center = pt(12.0, 12.0, s)
+            c.arc(center, 3.1 * s, 0.0, TAU, st)
+            c.arc(center, 6.4 * s, 0.0, TAU, st)
+            let tooth_st = ui.canvas.StrokeStyle {
+                width: 2.3 * s
+                ink: color
+                caps: ui.CAP_ROUND
+            }
+            let i: i32 = 0
+            while i < 8 {
+                let ang: f32 = i.to_f32() * (PI * 0.25)
+                let ca: f32 = std.f32.cos(ang)
+                let sa: f32 = std.f32.sin(ang)
+                c.line(
+                    pt(12.0 + ca * 6.8, 12.0 + sa * 6.8, s),
+                    pt(12.0 + ca * 9.3, 12.0 + sa * 9.3, s),
+                    tooth_st,
+                )
+                i = i + 1
+            }
+        }
+        .Power | .ShutDown => {
+            c.arc(pt(12.0, 12.8, s), 7.2 * s, -0.85, 3.99, st)
+            c.line(pt(12.0, 3.8, s), pt(12.0, 11.4, s), st)
+        }
+        .CarPlay => {
+            c.arc(pt(12.0, 12.0, s), 8.6 * s, 0.0, TAU, st)
+            c.tri_solid(pt(10.0, 8.2, s), pt(16.6, 12.0, s), pt(10.0, 15.8, s), color, 0u32)
+        }
+        .Restart => {
+            let center = pt(12.0, 12.0, s)
+            let r: f32 = 7.2
+            let a_end: f32 = 4.95
+            c.arc(center, r * s, -0.45, a_end, st)
+            let tip_x: f32 = 12.0 + r * std.f32.cos(a_end)
+            let tip_y: f32 = 12.0 + r * std.f32.sin(a_end)
+            let tip = pt(tip_x, tip_y, s)
+            c.line(tip, pt(10.23, 6.57, s), st)
+            c.line(tip, pt(11.34, 2.02, s), st)
+        }
+        .ScreenOff => {
+            stroke_rect_scaled(mut c, 3.8, 5.5, 16.4, 10.6, s, st)
+            c.line(pt(12.0, 16.1, s), pt(12.0, 19.2, s), st)
+            c.line(pt(8.4, 19.2, s), pt(15.6, 19.2, s), st)
+            c.line(pt(5.0, 18.8, s), pt(19.0, 4.4, s), st)
+        }
+        .ChevronLeft => {
+            c.line(pt(14.5, 6.0, s), pt(8.5, 12.0, s), st)
+            c.line(pt(8.5, 12.0, s), pt(14.5, 18.0, s), st)
+        }
+        .ChevronRight => {
+            c.line(pt(9.5, 6.0, s), pt(15.5, 12.0, s), st)
+            c.line(pt(15.5, 12.0, s), pt(9.5, 18.0, s), st)
+        }
+        .ArrowRight => {
+            c.line(pt(5.0, 12.0, s), pt(18.5, 12.0, s), st)
+            c.line(pt(13.0, 6.5, s), pt(18.5, 12.0, s), st)
+            c.line(pt(18.5, 12.0, s), pt(13.0, 17.5, s), st)
+        }
+        .Check => {
+            c.line(pt(5.5, 12.5, s), pt(10.0, 17.0, s), st)
+            c.line(pt(10.0, 17.0, s), pt(18.5, 7.5, s), st)
+        }
+        .Volume => {
+            draw_speaker(mut c, s, color)
+            let origin = pt(12.2, 12.0, s)
+            c.arc(origin, 3.6 * s, -0.7853982, 0.7853982, st)
+            c.arc(origin, 7.0 * s, -0.7853982, 0.7853982, st)
+        }
+        .Mute => {
+            draw_speaker(mut c, s, color)
+            c.line(pt(14.8, 9.2, s), pt(19.8, 14.8, s), st)
+            c.line(pt(19.8, 9.2, s), pt(14.8, 14.8, s), st)
+        }
+        .Brightness => {
+            let center = pt(12.0, 12.0, s)
+            c.arc(center, 4.0 * s, 0.0, TAU, st)
+            let i: i32 = 0
+            while i < 8 {
+                let ang: f32 = i.to_f32() * (PI * 0.25)
+                let ca: f32 = std.f32.cos(ang)
+                let sa: f32 = std.f32.sin(ang)
+                c.line(
+                    pt(12.0 + ca * 6.9, 12.0 + sa * 6.9, s),
+                    pt(12.0 + ca * 9.5, 12.0 + sa * 9.5, s),
+                    st,
+                )
+                i = i + 1
+            }
+        }
+        .Play => {
+            c.tri_solid(pt(7.8, 5.4, s), pt(18.6, 12.0, s), pt(7.8, 18.6, s), color, 0u32)
+        }
+        .Pause => {
+            fill_rect_scaled(mut c, 6.8, 5.4, 3.6, 13.2, s, color)
+            fill_rect_scaled(mut c, 13.6, 5.4, 3.6, 13.2, s, color)
+        }
+        .Prev => {
+            fill_rect_scaled(mut c, 5.8, 5.6, 2.6, 12.8, s, color)
+            c.tri_solid(pt(18.2, 5.6, s), pt(9.4, 12.0, s), pt(18.2, 18.4, s), color, 0u32)
+        }
+        .Next => {
+            c.tri_solid(pt(5.8, 5.6, s), pt(14.6, 12.0, s), pt(5.8, 18.4, s), color, 0u32)
+            fill_rect_scaled(mut c, 15.6, 5.6, 2.6, 12.8, s, color)
+        }
+    }
+}
+
+/// Renders a crisp monochrome Graphite vector icon in `v.canvas`.
+/// Stroke width scales proportionally to `2.0 * (size / 24.0)` with round caps.
+pub fn action_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: GraphiteIcon,
+    size: f32,
+    color: ui.Color,
+) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        draw_graphite_icon(mut c, icon, size, color)
+    }
+}
+
+// ---------- Action Button ----------
+
+priv fn action_bg(tone: ActionTone, state: ActionState) -> Option<ui.Color> {
+    if state is .Pressed {
+        return .Some(c_line())
+    }
+    match tone {
+        .Primary => .Some(c_ink())
+        .Plain => .None
+        .Neutral | .Danger => .Some(c_raised())
+    }
+}
+
+priv fn action_pressed_bg(tone: ActionTone) -> ui.Color {
+    match tone {
+        .Primary => c_white_pressed()
+        .Neutral | .Danger | .Plain => c_line()
+    }
+}
+
+priv fn action_label_color(tone: ActionTone, state: ActionState) -> ui.Color {
+    if tone is .Danger {
+        return c_danger()
+    }
+    if tone is .Primary && !(state is .Pressed) {
+        return c_base()
+    }
+    c_ink()
+}
+
+/// `Action` button with optional leading `GraphiteIcon` (`10px` gap).
+pub fn action_button_icon<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    icon: Option<GraphiteIcon>,
+    tone: ActionTone,
+    state: ActionState,
+    msg: Msg,
+) {
+    let disabled: bool = state is .Disabled
+    let focused: bool = state is .Focus
+    let bg = action_bg(tone, state)
+    let pressed_bg: Option<ui.Color> = if disabled { .None } else { .Some(action_pressed_bg(tone)) }
+    let border_w: f32 = if focused { 3.0 } else { 0.0 }
+    let border: Option<ui.Color> = if focused { .Some(c_silver()) } else { .None }
+    let opacity: f32 = if disabled { 0.4 } else { 1.0 }
+    let fg = action_label_color(tone, state)
+
+    let st = v.style(ui.Style {
+        bg
+        pressed_bg
+        border_w
+        border
+        radius: RADIUS_CONTROL
+        pad: ui.Insets.xy(22.0, 0.0)
+        opacity
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg)
+        font: font_body_strong()
+        text_trim: ui.TextTrim.Cap
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Hug
+            h: .Fixed { pt: SPACE_TOUCH }
+            gap: 10.0
+            align: .Center
+            justify: .Center
+            style: st
+        },
+    ) { mut v =>
+        if !disabled {
+            v.on_click(msg.clone())
+        }
+        if icon is .Some(ic) {
+            action_icon(mut v, "ic", ic, 22.0, fg)
+        }
+        v.text("lbl", label, txt_st)
+    }
+}
+
+/// `Action` button (text-only convenience wrapper).
+pub fn action_button<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    tone: ActionTone,
+    state: ActionState,
+    msg: Msg,
+) {
+    action_button_icon(mut v, key, label, .None, tone, state, msg)
+}
+
+// ---------- Compact Button ----------
+
+priv fn compact_fill(tone: CompactTone, large: bool, pressed: bool) -> ui.Color {
+    if large && tone is .Danger {
+        return if pressed { c_compact_danger_large_pressed() } else { c_compact_danger_large() }
+    }
+    if tone is .Primary {
+        return if pressed { c_white_pressed() } else { c_ink() }
+    }
+    if pressed { c_line() } else { c_raised() }
+}
+
+priv fn compact_pressed_fill(tone: CompactTone, large: bool) -> ui.Color {
+    if large && tone is .Danger {
+        return c_compact_danger_large_pressed()
+    }
+    if tone is .Primary {
+        return c_white_pressed()
+    }
+    c_line()
+}
+
+priv fn compact_text_color(tone: CompactTone, large: bool) -> ui.Color {
+    if large && tone is .Danger {
+        return c_white()
+    }
+    if tone is .Primary {
+        return c_base()
+    }
+    if tone is .Danger {
+        return c_danger()
+    }
+    c_ink()
+}
+
+/// `Compact` button: `56px` outer touch height, `56px` (`large`) or `44px` inner visual height.
+/// Pass `width <= 0.0` to hug content (`16px` x-padding) or `width > 0.0` for fixed width (`8px` x-padding).
+pub fn compact_button<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    tone: CompactTone,
+    large: bool,
+    width: f32,
+    pressed: bool,
+    msg: Msg,
+) {
+    let inner_h: f32 = if large { 56.0 } else { 44.0 }
+    let pad_x: f32 = if width > 0.0 { 8.0 } else { 16.0 }
+    let inner_w: ui.Sizing = if width > 0.0 { .Fixed { pt: width } } else { .Hug }
+    let fg = compact_text_color(tone, large)
+    let inner_st = v.style(ui.Style {
+        bg: .Some(compact_fill(tone, large, pressed))
+        pressed_bg: .Some(compact_pressed_fill(tone, large))
+        radius: 12.0
+        pad: ui.Insets.xy(pad_x, 0.0)
+        inherit_hover: true
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg)
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: inner_w
+            h: .Fixed { pt: 56.0 }
+            align: .Center
+            justify: .Center
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        v.row(
+            "body",
+            ui.Box {
+                w: if width > 0.0 { .Fill } else { .Hug }
+                h: .Fixed { pt: inner_h }
+                align: .Center
+                justify: .Center
+                style: inner_st
+            },
+        ) { mut v =>
+            v.text("lbl", label, txt_st)
+        }
+    }
+}
+
+// ---------- Tool Button ----------
+
+/// `Tool` button: `56x56`, radius `16.0`, active bg `#24446C`, vector icon via `action_icon`.
+pub fn tool<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    action: ToolAction,
+    active: bool,
+    msg: Msg,
+) {
+    let bg = if active { c_tool_active() } else { c_panel() }
+    let pressed = if active { c_active_tint_pressed() } else { c_raised() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        pressed_bg: .Some(pressed)
+        border_w: 1.0
+        border: .Some(c_line_subtle())
+        radius: 16.0
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed { pt: SPACE_BUTTON }
+            h: .Fixed { pt: SPACE_BUTTON }
+            align: .Center
+            justify: .Center
+            style: st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        action_icon(mut v, "ic", tool_action_icon(action), 24.0, c_ink())
+    }
+}
+
+// ---------- Back Button ----------
+
+/// Settings header circular `56x56` back button with centered left chevron vector icon.
+pub fn back_button<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        pressed_bg: .Some(c_raised())
+        border_w: 1.0
+        border: .Some(c_line_subtle())
+        corners: ui.CornerShape.Circle
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed { pt: SPACE_BUTTON }
+            h: .Fixed { pt: SPACE_BUTTON }
+            align: .Center
+            justify: .Center
+            style: st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        action_icon(mut v, "ic", .ChevronLeft, 24.0, c_ink())
+    }
+}

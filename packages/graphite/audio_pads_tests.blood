@@ -1,0 +1,323 @@
+/// Tests for Graphite interactive audio canvas pads (`eq_curve_pad` and `sound_stage_pad`).
+namespace graphite
+
+@derive(Copy, Eq)
+enum EqTestMsg {
+    SetBand { band: i32, db: i32 }
+}
+
+struct EqTestApp {
+    bass: i32 = 6
+    mid: i32 = -3
+    treble: i32 = 0
+    changes: i32 = 0
+    last_band: i32 = -1
+    last_db: i32 = 0
+}
+
+fn eq_test_draw(s: EqTestApp, mut v: ui.View<EqTestMsg>) {
+    v.col("root", ui.Box { w: .Fixed { pt: 700.0 }, h: .Hug }) { mut v =>
+        eq_curve_pad(mut v, "eq", s.bass, s.mid, s.treble, |band: i32, db: i32| {
+            EqTestMsg.SetBand { band, db }
+        })
+    }
+}
+
+fn eq_test_on(mut s: EqTestApp, move msg: EqTestMsg, move cmds: ui.Cmds<EqTestMsg>) -> ui.Cmds<EqTestMsg> {
+    match move msg {
+        EqTestMsg.SetBand { band, db } => {
+            s.changes += 1
+            s.last_band = band
+            s.last_db = db
+            if band == EQ_BAND_BASS {
+                s.bass = db
+            } else if band == EQ_BAND_MID {
+                s.mid = db
+            } else if band == EQ_BAND_TREBLE {
+                s.treble = db
+            }
+        }
+    }
+    move cmds
+}
+
+@derive(Copy, Eq)
+enum StageTestMsg {
+    SetStage { bal: i32, fad: i32 }
+}
+
+struct StageTestApp {
+    balance: i32 = 0
+    fader: i32 = 0
+    changes: i32 = 0
+}
+
+fn stage_test_draw(s: StageTestApp, mut v: ui.View<StageTestMsg>) {
+    v.col("root", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        sound_stage_pad(mut v, "stage", s.balance, s.fader, |bal: i32, fad: i32| {
+            StageTestMsg.SetStage { bal, fad }
+        })
+    }
+}
+
+fn stage_test_on(mut s: StageTestApp, move msg: StageTestMsg, move cmds: ui.Cmds<StageTestMsg>) -> ui.Cmds<StageTestMsg> {
+    match move msg {
+        StageTestMsg.SetStage { bal, fad } => {
+            s.balance = bal
+            s.fader = fad
+            s.changes += 1
+        }
+    }
+    move cmds
+}
+
+fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    (a - b).abs() <= eps
+}
+
+test "audio pad format helpers handle clamping, signs, and true minus" {
+    assert format_db(6) == "+6 dB"
+    assert format_db(12) == "+12 dB"
+    assert format_db(25) == "+12 dB"
+    assert format_db(0) == "0 dB"
+    assert format_db(-3) == "−3 dB"
+    assert format_db(-12) == "−12 dB"
+    assert format_db(-99) == "−12 dB"
+
+    assert format_balance(0) == "Center"
+    assert format_balance(-2) == "Left 2"
+    assert format_balance(-12) == "Left 7"
+    assert format_balance(3) == "Right 3"
+    assert format_balance(12) == "Right 7"
+
+    assert format_fader(0) == "Center"
+    assert format_fader(3) == "Front 3"
+    assert format_fader(20) == "Front 7"
+    assert format_fader(-2) == "Rear 2"
+    assert format_fader(-20) == "Rear 7"
+}
+
+test "eq and sound stage coordinate math round-trips and clamps" {
+    // Band x fractions
+    assert approx_eq(eq_band_x(0, EQ_PLOT_W), EQ_PLOT_W * 0.16, 0.01)
+    assert approx_eq(eq_band_x(1, EQ_PLOT_W), EQ_PLOT_W * 0.50, 0.01)
+    assert approx_eq(eq_band_x(2, EQ_PLOT_W), EQ_PLOT_W * 0.84, 0.01)
+
+    // Band third selection
+    assert eq_x_to_band(10.0, EQ_PLOT_W) == EQ_BAND_BASS
+    assert eq_x_to_band(EQ_PLOT_W * 0.5, EQ_PLOT_W) == EQ_BAND_MID
+    assert eq_x_to_band(EQ_PLOT_W - 10.0, EQ_PLOT_W) == EQ_BAND_TREBLE
+    assert eq_x_to_band(0.0, 0.0) == EQ_BAND_BASS
+
+    // dB <-> Y round-trip across full range
+    let db: i32 = -12
+    while db <= 12 {
+        let y = eq_db_to_y(db.to_f32(), EQ_PLOT_H)
+        assert y >= EQ_PLOT_PAD_Y - 0.01
+        assert y <= EQ_PLOT_H - EQ_PLOT_PAD_Y + 0.01
+        assert eq_y_to_db(y, EQ_PLOT_H) == db
+        db += 1
+    }
+    assert eq_y_to_db(-50.0, EQ_PLOT_H) == 12
+    assert eq_y_to_db(500.0, EQ_PLOT_H) == -12
+
+    // Spline passes exactly through all 3 bands and shelves at edges
+    let y0 = eq_db_to_y(6.0, EQ_PLOT_H)
+    let y1 = eq_db_to_y(-6.0, EQ_PLOT_H)
+    let y2 = eq_db_to_y(3.0, EQ_PLOT_H)
+    assert approx_eq(eq_curve_y_at(0.0, EQ_PLOT_W, y0, y1, y2), y0, 0.01)
+    assert approx_eq(eq_curve_y_at(eq_band_x(0, EQ_PLOT_W), EQ_PLOT_W, y0, y1, y2), y0, 0.01)
+    assert approx_eq(eq_curve_y_at(eq_band_x(1, EQ_PLOT_W), EQ_PLOT_W, y0, y1, y2), y1, 0.01)
+    assert approx_eq(eq_curve_y_at(eq_band_x(2, EQ_PLOT_W), EQ_PLOT_W, y0, y1, y2), y2, 0.01)
+    assert approx_eq(eq_curve_y_at(EQ_PLOT_W, EQ_PLOT_W, y0, y1, y2), y2, 0.01)
+
+    // Midpoint continuity check
+    let mx = (eq_band_x(0, EQ_PLOT_W) + eq_band_x(1, EQ_PLOT_W)) * 0.5
+    assert approx_eq(eq_curve_y_at(mx, EQ_PLOT_W, y0, y1, y2), (y0 + y1) * 0.5, 0.01)
+
+    // Sound stage round-trip and orientation
+    let sv: i32 = -7
+    while sv <= 7 {
+        let p = stage_to_coord(sv.to_f32(), STAGE_PAD_SIZE)
+        assert p >= STAGE_PAD_MARGIN - 0.01
+        assert p <= STAGE_PAD_SIZE - STAGE_PAD_MARGIN + 0.01
+        assert coord_to_stage(p, STAGE_PAD_SIZE) == sv
+        sv += 1
+    }
+    let (b_tl, f_tl) = stage_point_to_values(0.0, 0.0, STAGE_PAD_SIZE, STAGE_PAD_SIZE)
+    assert b_tl == -7 && f_tl == 7
+    let (b_br, f_br) = stage_point_to_values(STAGE_PAD_SIZE, STAGE_PAD_SIZE, STAGE_PAD_SIZE, STAGE_PAD_SIZE)
+    assert b_br == 7 && f_br == -7
+    let (b_mid, f_mid) = stage_point_to_values(STAGE_PAD_SIZE * 0.5, STAGE_PAD_SIZE * 0.5, STAGE_PAD_SIZE, STAGE_PAD_SIZE)
+    assert b_mid == 0 && f_mid == 0
+}
+
+test "eq_curve_pad renders geometry and handles drag across bands" {
+    let scene = ui.Scene.open<EqTestMsg>(128u64, 800.0, 420.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+    let app = EqTestApp {}
+    let _ = scene.step_with(app, mut sh, txt, eq_test_draw)
+
+    // Canvas must emit 5 horizontal + 3 vertical lines + 6 bezier curves = 14 strokes, 64 tris, 0 dropped
+    assert scene.slab.v.decl.strokes.len() == 14u64
+    assert scene.slab.v.decl.tris.len() == 64u64
+    assert scene.slab.v.decl.canvases.len() == 1u64
+    assert scene.slab.v.decl.canvases[0u64].dropped == 0u32
+
+    // Zero dB gridline (stroke index 2) must be dashed
+    let zero_meta = std.simd.u32x4.to_array(scene.slab.v.decl.strokes[2u64].meta)
+    let zero_arc = std.simd.f16x4.to_array(scene.slab.v.decl.strokes[2u64].arc)
+    assert (zero_meta[2u64] & ui.CAP_DASH) != 0u32
+    assert approx_eq(zero_arc[3u64].to_f32(), 8.0, 0.1)
+
+    // Locate the interactive plot rect from the scene
+    let plot_id = ui.key("root").child("eq").child("plot_row").child("plot")
+    let .Some(plot_ix) = scene.slab.shown.find(plot_id) else {
+        assert false
+        return
+    }
+    let r = scene.slab.shown.presented[plot_ix]
+    assert approx_eq(r.w, EQ_PLOT_W, 0.5)
+    assert approx_eq(r.h, EQ_PLOT_H, 0.5)
+
+    // Axis column fills the full plot height
+    let axis_id = ui.key("root").child("eq").child("plot_row").child("axis")
+    let .Some(axis_ix) = scene.slab.shown.find(axis_id) else {
+        assert false
+        return
+    }
+    assert approx_eq(scene.slab.shown.presented[axis_ix].h, EQ_PLOT_H, 0.5)
+
+    // Handle halos sit centered on each band's (x, y) coordinates (with initial 6, -3, 0 dB)
+    let h_bass_id = plot_id.child("h_bass").child("halo")
+    let h_mid_id = plot_id.child("h_mid").child("halo")
+    let h_treb_id = plot_id.child("h_treble").child("halo")
+    let .Some(hb_ix) = scene.slab.shown.find(h_bass_id) else { assert false; return }
+    let .Some(hm_ix) = scene.slab.shown.find(h_mid_id) else { assert false; return }
+    let .Some(ht_ix) = scene.slab.shown.find(h_treb_id) else { assert false; return }
+    let hb = scene.slab.shown.presented[hb_ix]
+    let hm = scene.slab.shown.presented[hm_ix]
+    let ht = scene.slab.shown.presented[ht_ix]
+    assert approx_eq(hb.x + hb.w * 0.5, r.x + eq_band_x(0, EQ_PLOT_W), 0.5)
+    assert approx_eq(hb.y + hb.h * 0.5, r.y + eq_db_to_y(6.0, EQ_PLOT_H), 0.5)
+    assert approx_eq(hm.x + hm.w * 0.5, r.x + eq_band_x(1, EQ_PLOT_W), 0.5)
+    assert approx_eq(hm.y + hm.h * 0.5, r.y + eq_db_to_y(-3.0, EQ_PLOT_H), 0.5)
+    assert approx_eq(ht.x + ht.w * 0.5, r.x + eq_band_x(2, EQ_PLOT_W), 0.5)
+    assert approx_eq(ht.y + ht.h * 0.5, r.y + eq_db_to_y(0.0, EQ_PLOT_H), 0.5)
+
+    // Verify 6 quadratic Bézier curve strokes are emitted
+    let bez_count: i32 = 0
+    let si: u64 = 0u64
+    while si < scene.slab.v.decl.strokes.len() {
+        let kind = std.simd.u32x4.to_array(scene.slab.v.decl.strokes[si].meta)[3u64]
+        if kind == ui.engine.STROKE_BEZIER {
+            bez_count += 1
+        }
+        si += 1u64
+    }
+    assert bez_count == 6
+
+    // Readout columns align cleanly inside the card width
+    let cols_id = ui.key("root").child("eq").child("readouts").child("cols")
+    let .Some(cols_ix) = scene.slab.shown.find(cols_id) else { assert false; return }
+    let cr = scene.slab.shown.presented[cols_ix]
+    assert approx_eq(cr.x, r.x, 0.5)
+    assert approx_eq(cr.w, r.w, 0.5)
+
+    // Press in bass third at -6 dB, drag vertically to +12 dB (and wobble slightly past 1/3 line)
+    let bass_x = r.x + r.w * 0.16
+    let mid_x = r.x + r.w * 0.50
+    let treb_x = r.x + r.w * 0.84
+    let y_m6 = r.y + eq_db_to_y(-6.0, r.h)
+    let y_p12 = r.y + eq_db_to_y(12.0, r.h)
+    let y_p9 = r.y + eq_db_to_y(9.0, r.h)
+    let y_m9 = r.y + eq_db_to_y(-9.0, r.h)
+
+    scene.input_with(mut app, .Down { x: bass_x, y: y_m6 }, eq_test_draw, eq_test_on)
+    assert app.bass == -6 && app.last_band == EQ_BAND_BASS && app.changes == 1
+
+    // Horizontal wobble past the 1/3 boundary must stay locked on Bass
+    scene.input_with(mut app, .Move { x: r.x + r.w * 0.40, y: y_p12 }, eq_test_draw, eq_test_on)
+    assert app.bass == 12 && app.mid == -3 && app.last_band == EQ_BAND_BASS
+
+    // Redundant release at the same dB emits no extra change
+    let changes_before_up = app.changes
+    scene.input_with(mut app, .Up { x: bass_x, y: y_p12 }, eq_test_draw, eq_test_on)
+    assert !scene.is_dragging() && app.changes == changes_before_up
+
+    // Press & release in mid third -> +9 dB
+    scene.input_with(mut app, .Down { x: mid_x, y: y_p9 }, eq_test_draw, eq_test_on)
+    scene.input_with(mut app, .Up { x: mid_x, y: y_p9 }, eq_test_draw, eq_test_on)
+    assert app.mid == 9 && app.last_band == EQ_BAND_MID
+
+    // Press & drag in treble third past bottom -> clamps to -12 dB; then to -9 dB
+    scene.input_with(mut app, .Down { x: treb_x, y: y_m9 }, eq_test_draw, eq_test_on)
+    assert app.treble == -9 && app.last_band == EQ_BAND_TREBLE
+    scene.input_with(mut app, .Move { x: treb_x, y: r.y + r.h + 80.0 }, eq_test_draw, eq_test_on)
+    assert app.treble == -12
+    scene.input_with(mut app, .Up { x: treb_x, y: r.y + r.h + 80.0 }, eq_test_draw, eq_test_on)
+    assert !scene.is_dragging()
+}
+
+test "sound_stage_pad renders grid/puck and dispatches clamped drag updates" {
+    let scene = ui.Scene.open<StageTestMsg>(128u64, 600.0, 600.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+    let app = StageTestApp {}
+    let _ = scene.step_with(app, mut sh, txt, stage_test_draw)
+
+    // 12 outer gridlines + 2 center crosshairs + 1 puck ring arc = 15 strokes, 32+16 = 48 tris, 0 dropped
+    assert scene.slab.v.decl.strokes.len() == 15u64
+    assert scene.slab.v.decl.tris.len() == 48u64
+    assert scene.slab.v.decl.canvases.len() == 1u64
+    assert scene.slab.v.decl.canvases[0u64].dropped == 0u32
+
+    let pad_id = ui.key("root").child("stage").child("mid_row").child("pad")
+    let .Some(pad_ix) = scene.slab.shown.find(pad_id) else {
+        assert false
+        return
+    }
+    let r = scene.slab.shown.presented[pad_ix]
+    assert approx_eq(r.w, STAGE_PAD_SIZE, 0.5)
+    assert approx_eq(r.h, STAGE_PAD_SIZE, 0.5)
+
+    // Tap near right-front quadrant: balance = +3, fader = +4
+    let x_r3 = r.x + stage_to_coord(3.0, r.w)
+    let y_f4 = r.y + stage_to_coord(-4.0, r.h)
+    scene.input_with(mut app, .Down { x: x_r3, y: y_f4 }, stage_test_draw, stage_test_on)
+    assert app.balance == 3 && app.fader == 4 && app.changes == 1
+
+    // Drag outside top-left clamps to (-7, +7)
+    scene.input_with(mut app, .Move { x: r.x - 100.0, y: r.y - 100.0 }, stage_test_draw, stage_test_on)
+    assert app.balance == -7 && app.fader == 7 && app.changes == 2
+
+    // Drag outside bottom-right clamps to (+7, -7)
+    scene.input_with(mut app, .Move { x: r.x + r.w + 100.0, y: r.y + r.h + 100.0 }, stage_test_draw, stage_test_on)
+    assert app.balance == 7 && app.fader == -7 && app.changes == 3
+
+    // Release at center returns to (0, 0)
+    scene.input_with(mut app, .Up { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, stage_test_draw, stage_test_on)
+    assert !scene.is_dragging() && app.balance == 0 && app.fader == 0 && app.changes == 4
+
+    // Cancel clears drag without firing extra updates
+    scene.input_with(mut app, .Down { x: x_r3, y: y_f4 }, stage_test_draw, stage_test_on)
+    assert scene.is_dragging() && app.balance == 3 && app.fader == 4
+    let ch_before_cancel = app.changes
+    scene.input_with(mut app, .Cancel, stage_test_draw, stage_test_on)
+    assert !scene.is_dragging() && app.changes == ch_before_cancel
+
+    // Verify 1 STROKE_ARC puck ring is emitted
+    let arc_count: i32 = 0
+    let si: u64 = 0u64
+    while si < scene.slab.v.decl.strokes.len() {
+        let kind = std.simd.u32x4.to_array(scene.slab.v.decl.strokes[si].meta)[3u64]
+        if kind == ui.engine.STROKE_ARC {
+            arc_count += 1
+        }
+        si += 1u64
+    }
+    assert arc_count == 1
+}

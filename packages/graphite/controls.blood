@@ -1,0 +1,721 @@
+/// Graphite design system input & control primitives over `pkg/ui`.
+namespace graphite
+
+/// Optional leading vector icon for [[level]] slider cards.
+@derive(Copy, Eq, Show)
+pub enum LevelIcon {
+    None
+    Volume
+    Brightness
+}
+
+priv const TOGGLE_W: f32 = 56.0
+priv const TOGGLE_H: f32 = 56.0
+priv const TOGGLE_PILL_H: f32 = 30.0
+priv const TOGGLE_RADIUS: f32 = 10.0
+priv const TOGGLE_PAD: f32 = 3.0
+priv const TOGGLE_THUMB_W: f32 = 29.0
+priv const TOGGLE_THUMB_H: f32 = 24.0
+priv const TOGGLE_THUMB_RADIUS: f32 = 7.0
+
+priv const SWITCH_W: f32 = 68.0
+priv const SWITCH_H: f32 = 64.0
+priv const SWITCH_PILL_H: f32 = 38.0
+priv const SWITCH_RADIUS: f32 = 20.0
+priv const SWITCH_PAD: f32 = 4.0
+priv const SWITCH_THUMB_SIZE: f32 = 30.0
+
+priv const CHOICE_PAD: f32 = 3.0
+priv const CHOICE_RADIUS: f32 = 12.0
+priv const CHOICE_ITEM_W: f32 = 104.0
+priv const CHOICE_ITEM_H: f32 = 40.0
+priv const CHOICE_ITEM_RADIUS: f32 = 9.0
+
+priv const SEGMENT_PAD: f32 = 4.0
+priv const SEGMENT_RADIUS: f32 = 16.0
+priv const SEGMENT_ITEM_W: f32 = 108.0
+priv const SEGMENT_ITEM_H: f32 = 64.0
+priv const SEGMENT_ITEM_RADIUS: f32 = 12.0
+
+priv const RANGE_H: f32 = 68.0
+priv const RANGE_LABEL_W: f32 = 210.0
+priv const RANGE_TRACK_DEFAULT_W: f32 = 396.0
+priv const RANGE_READOUT_W: f32 = 70.0
+priv const RANGE_DEFAULT_W: f32 = RANGE_LABEL_W + RANGE_TRACK_DEFAULT_W + RANGE_READOUT_W
+priv const RANGE_TRACK_H: f32 = 6.0
+priv const RANGE_TRACK_RADIUS: f32 = 4.0
+priv const RANGE_THUMB_SIZE: f32 = 20.0
+
+priv const LEVEL_H: f32 = 116.0
+priv const LEVEL_DEFAULT_W: f32 = 440.0
+priv const LEVEL_PAD_X: f32 = 24.0
+priv const LEVEL_PAD_TOP: f32 = 16.0
+priv const LEVEL_TOP_H: f32 = 36.0
+priv const LEVEL_TOUCH_H: f32 = 64.0
+priv const LEVEL_TRACK_H: f32 = 8.0
+priv const LEVEL_THUMB_SIZE: f32 = 24.0
+
+priv const DROPDOWN_TRIGGER_H: f32 = 56.0
+priv const DROPDOWN_MENU_DEFAULT_W: f32 = 240.0
+priv const DROPDOWN_MENU_RADIUS: f32 = 18.0
+priv const DROPDOWN_MENU_PAD: f32 = 8.0
+priv const DROPDOWN_ROW_H: f32 = 56.0
+priv const DROPDOWN_ROW_RADIUS: f32 = 12.0
+
+priv fn c_divider() -> ui.Color { ui.Color.srgb(0x36u8, 0x36u8, 0x36u8, 1.0) }
+
+priv fn clamp_pct(v: i32) -> i32 {
+    if v < 0 { 0 } else if v > 100 { 100 } else { v }
+}
+
+priv fn drag_to_pct(ev: ui.DragEvent, thumb_size: f32) -> i32 {
+    let span = ev.rect.w - thumb_size
+    if !std.f32.is_finite(span) || !(span > 0.0) { return 0 }
+    let r = ui.clamp01((ev.x - ev.rect.x - thumb_size * 0.5) / span)
+    clamp_pct(std.f32.round(r * 100.0).to_i32())
+}
+
+priv fn draw_volume_vector(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    let body_a = ui.canvas.Pt.new(3.0 * s, 9.0 * s)
+    let body_b = ui.canvas.Pt.new(7.5 * s, 9.0 * s)
+    let body_c = ui.canvas.Pt.new(7.5 * s, 15.0 * s)
+    let body_d = ui.canvas.Pt.new(3.0 * s, 15.0 * s)
+    c.tri_solid(body_a, body_b, body_c, color, 0u32)
+    c.tri_solid(body_a, body_c, body_d, color, 0u32)
+
+    let cone_a = ui.canvas.Pt.new(7.5 * s, 9.0 * s)
+    let cone_b = ui.canvas.Pt.new(12.5 * s, 5.0 * s)
+    let cone_c = ui.canvas.Pt.new(12.5 * s, 19.0 * s)
+    let cone_d = ui.canvas.Pt.new(7.5 * s, 15.0 * s)
+    c.tri_solid(cone_a, cone_b, cone_c, color, 0u32)
+    c.tri_solid(cone_a, cone_c, cone_d, color, 0u32)
+
+    let st = ui.canvas.StrokeStyle {
+        width: std.num.max<f32>(1.5, 1.9 * s)
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    let center = ui.canvas.Pt.new(11.5 * s, 12.0 * s)
+    c.arc(center, 4.5 * s, -0.82, 0.82, st)
+    c.arc(center, 8.2 * s, -0.92, 0.92, st)
+}
+
+priv fn draw_brightness_vector(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    let center = ui.canvas.Pt.new(12.0 * s, 12.0 * s)
+    let ring_st = ui.canvas.StrokeStyle {
+        width: std.num.max<f32>(1.6, 2.0 * s)
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    c.arc(center, 4.2 * s, 0.0, 6.283185, ring_st)
+
+    let ray_st = ui.canvas.StrokeStyle {
+        width: std.num.max<f32>(1.5, 1.9 * s)
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    let r_in = 7.4 * s
+    let r_out = 9.8 * s
+    let i: i32 = 0
+    while i < 8i32 {
+        let ang = i.to_f32() * 0.785398
+        let ca = std.f32.cos(ang)
+        let sa = std.f32.sin(ang)
+        c.line(
+            ui.canvas.Pt.new(center.x + ca * r_in, center.y + sa * r_in),
+            ui.canvas.Pt.new(center.x + ca * r_out, center.y + sa * r_out),
+            ray_st,
+        )
+        i += 1
+    }
+}
+
+priv fn draw_chevron_down(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    let st = ui.canvas.StrokeStyle {
+        width: std.num.max<f32>(1.8, 2.2 * s)
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    let p0 = ui.canvas.Pt.new(6.0 * s, 9.5 * s)
+    let p1 = ui.canvas.Pt.new(12.0 * s, 15.5 * s)
+    let p2 = ui.canvas.Pt.new(18.0 * s, 9.5 * s)
+    c.line(p0, p1, st)
+    c.line(p1, p2, st)
+}
+
+priv fn draw_check_mark(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    let s = size / 24.0
+    let st = ui.canvas.StrokeStyle {
+        width: std.num.max<f32>(1.8, 2.2 * s)
+        ink: color
+        caps: ui.CAP_ROUND
+    }
+    let p0 = ui.canvas.Pt.new(5.0 * s, 12.5 * s)
+    let p1 = ui.canvas.Pt.new(10.0 * s, 17.5 * s)
+    let p2 = ui.canvas.Pt.new(19.0 * s, 7.5 * s)
+    c.line(p0, p1, st)
+    c.line(p1, p2, st)
+}
+
+priv fn slider_track<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    value: i32,
+    width: f32,
+    touch_h: f32,
+    track_h: f32,
+    track_radius: f32,
+    thumb_size: f32,
+    on_change: |i32| -> Msg,
+) {
+    let clamped = clamp_pct(value)
+    let ratio = clamped.to_f32() / 100.0
+    let safe_w = std.num.max<f32>(thumb_size, width)
+    let travel = safe_w - thumb_size
+    let thumb_x = travel * ratio
+    let fill_w = if ratio > 0.0 { thumb_x + thumb_size * 0.5 } else { 0.0 }
+
+    let track_st = v.style(ui.Style {
+        bg: .Some(c_line())
+        radius: track_radius
+        clip_children: true
+    })
+    let fill_st = v.style(ui.Style {
+        bg: .Some(c_silver())
+        radius: track_radius
+        opacity: if clamped > 0 { 1.0 } else { 0.0 }
+    })
+    let thumb_row_st = v.style(ui.Style {
+        pad: ui.Insets { left: thumb_x, top: 0.0, right: travel - thumb_x, bottom: 0.0 }
+    })
+    let thumb_st = v.style(ui.Style {
+        bg: .Some(c_ink())
+        corners: ui.CornerShape.Circle
+    })
+
+    v.stack(key, ui.Box { w: .Fixed { pt: safe_w }, h: .Fixed { pt: touch_h } }) { mut v =>
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            let next = drag_to_pct(ev, thumb_size)
+            if next == clamped { .None } else { .Some(on_change(next)) }
+        })
+        v.row("track_row", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: track_h }, style: track_st }) { mut v =>
+                v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: fill_st })
+            }
+        }
+        v.row("thumb_row", ui.Box { w: .Fill, h: .Fill, align: .Center, style: thumb_row_st }) { mut v =>
+            v.rect("thumb", ui.Box { w: .Fixed { pt: thumb_size }, h: .Fixed { pt: thumb_size }, style: thumb_st })
+        }
+    }
+}
+
+/// Compact settings toggle (`56×56` touch target, `56×30` pill, `29×24` thumb).
+/// Smoothly animates thumb position with `motion.SETTLE`.
+pub fn toggle<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    on: bool,
+    msg: Msg,
+) {
+    let pill_bg = if on { c_active() } else { c_line() }
+    let travel = TOGGLE_W - TOGGLE_PAD * 2.0 - TOGGLE_THUMB_W
+    let t = ui.clamp01(v.spring("${key}_thumb", if on { 1.0 } else { 0.0 }, motion.SETTLE))
+    let thumb_x = TOGGLE_PAD + t * travel
+
+    let pill_st = v.style(ui.Style {
+        bg: .Some(pill_bg)
+        radius: TOGGLE_RADIUS
+        pad: ui.Insets { left: thumb_x, top: TOGGLE_PAD, right: TOGGLE_PAD, bottom: TOGGLE_PAD }
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    let thumb_st = v.style(ui.Style {
+        bg: .Some(c_ink())
+        radius: TOGGLE_THUMB_RADIUS
+    })
+
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed { pt: TOGGLE_W }
+            h: .Fixed { pt: TOGGLE_H }
+            align: .Center
+            justify: .Center
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        v.row(
+            "pill",
+            ui.Box {
+                w: .Fixed { pt: TOGGLE_W }
+                h: .Fixed { pt: TOGGLE_PILL_H }
+                align: .Center
+                style: pill_st
+            },
+        ) { mut v =>
+            v.rect(
+                "thumb",
+                ui.Box {
+                    w: .Fixed { pt: TOGGLE_THUMB_W }
+                    h: .Fixed { pt: TOGGLE_THUMB_H }
+                    style: thumb_st
+                },
+            )
+        }
+    }
+}
+
+/// Large Graphite switch (`68×64` touch target, `68×38` pill, `30×30` circular thumb).
+/// Smoothly animates thumb position with `motion.SETTLE`.
+pub fn switch<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    on: bool,
+    msg: Msg,
+) {
+    let pill_bg = if on { c_silver() } else { c_line() }
+    let thumb_bg = if on { c_base() } else { c_ink() }
+    let travel = SWITCH_W - SWITCH_PAD * 2.0 - SWITCH_THUMB_SIZE
+    let t = ui.clamp01(v.spring("${key}_thumb", if on { 1.0 } else { 0.0 }, motion.SETTLE))
+    let thumb_x = SWITCH_PAD + t * travel
+
+    let pill_st = v.style(ui.Style {
+        bg: .Some(pill_bg)
+        radius: SWITCH_RADIUS
+        pad: ui.Insets { left: thumb_x, top: SWITCH_PAD, right: SWITCH_PAD, bottom: SWITCH_PAD }
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    let thumb_st = v.style(ui.Style {
+        bg: .Some(thumb_bg)
+        corners: ui.CornerShape.Circle
+        transition: .Curve(motion.SETTLE.enter)
+    })
+
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed { pt: SWITCH_W }
+            h: .Fixed { pt: SWITCH_H }
+            align: .Center
+            justify: .Center
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        v.row(
+            "pill",
+            ui.Box {
+                w: .Fixed { pt: SWITCH_W }
+                h: .Fixed { pt: SWITCH_PILL_H }
+                align: .Center
+                style: pill_st
+            },
+        ) { mut v =>
+            v.rect(
+                "thumb",
+                ui.Box {
+                    w: .Fixed { pt: SWITCH_THUMB_SIZE }
+                    h: .Fixed { pt: SWITCH_THUMB_SIZE }
+                    style: thumb_st
+                },
+            )
+        }
+    }
+}
+
+/// Compact segmented control (`104×40` items inside `#121212` tray with `3px` padding).
+pub fn choice<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [str],
+    selected: i32,
+    on_select: |i32| -> Msg,
+) {
+    let tray_st = v.style(ui.Style {
+        bg: .Some(c_base())
+        radius: CHOICE_RADIUS
+        pad: ui.Insets.all(CHOICE_PAD)
+    })
+    let sel_st = v.style(ui.Style {
+        bg: .Some(c_line())
+        radius: CHOICE_ITEM_RADIUS
+    })
+    let unsel_st = v.style(ui.Style {
+        pressed_bg: .Some(c_raised())
+        radius: CHOICE_ITEM_RADIUS
+    })
+    let font = ui.Font.sized(17.0, ui.FACE_MEDIUM)
+    let sel_txt_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font
+        text_trim: ui.TextTrim.Cap
+    })
+    let unsel_txt_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font
+        text_trim: ui.TextTrim.Cap
+    })
+
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: tray_st }) { mut v =>
+        let n: i32 = items.len().to_i32()
+        let i: i32 = 0
+        while i < n {
+            let active = i == selected
+            let item_st = if active { sel_st } else { unsel_st }
+            let txt_st = if active { sel_txt_st } else { unsel_txt_st }
+            let label = items[i.to_u64()]
+            v.row_ix(
+                i.to_u64(),
+                ui.Box {
+                    w: .Fixed { pt: CHOICE_ITEM_W }
+                    h: .Fixed { pt: CHOICE_ITEM_H }
+                    align: .Center
+                    justify: .Center
+                    style: item_st
+                },
+            ) { mut v =>
+                v.on_click(on_select(i))
+                v.text("lbl", label, txt_st)
+            }
+            i += 1
+        }
+    }
+}
+
+/// Large segmented control (`108×64` items inside `#121212` tray).
+pub fn segment<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [str],
+    selected: i32,
+    on_select: |i32| -> Msg,
+) {
+    let tray_st = v.style(ui.Style {
+        bg: .Some(c_base())
+        radius: SEGMENT_RADIUS
+        pad: ui.Insets.all(SEGMENT_PAD)
+    })
+    let sel_st = v.style(ui.Style {
+        bg: .Some(c_raised())
+        radius: SEGMENT_ITEM_RADIUS
+    })
+    let unsel_st = v.style(ui.Style {
+        pressed_bg: .Some(c_panel())
+        radius: SEGMENT_ITEM_RADIUS
+    })
+    let sel_txt_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: font_body()
+        text_trim: ui.TextTrim.Cap
+    })
+    let unsel_txt_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: font_body()
+        text_trim: ui.TextTrim.Cap
+    })
+
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: tray_st }) { mut v =>
+        let n: i32 = items.len().to_i32()
+        let i: i32 = 0
+        while i < n {
+            let active = i == selected
+            let item_st = if active { sel_st } else { unsel_st }
+            let txt_st = if active { sel_txt_st } else { unsel_txt_st }
+            let label = items[i.to_u64()]
+            v.row_ix(
+                i.to_u64(),
+                ui.Box {
+                    w: .Fixed { pt: SEGMENT_ITEM_W }
+                    h: .Fixed { pt: SEGMENT_ITEM_H }
+                    align: .Center
+                    justify: .Center
+                    style: item_st
+                },
+            ) { mut v =>
+                v.on_click(on_select(i))
+                v.text("lbl", label, txt_st)
+            }
+            i += 1
+        }
+    }
+}
+
+/// Inline settings slider row (`68px` height) with `"${pct}%"` readout and optional divider.
+pub fn range<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: i32,
+    line: bool,
+    width: f32,
+    on_change: |i32| -> Msg,
+) {
+    let pct = clamp_pct(value)
+    range_readout(mut v, key, label, pct, "${pct}%", line, width, on_change)
+}
+
+/// Inline settings slider row (`68px` height) with custom readout text and optional divider.
+pub fn range_readout<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: i32,
+    readout: str,
+    line: bool,
+    width: f32,
+    on_change: |i32| -> Msg,
+) {
+    let row_w = if std.f32.is_finite(width) && width > 0.0 { width } else { RANGE_DEFAULT_W }
+    let track_w = std.num.max<f32>(RANGE_THUMB_SIZE, row_w - RANGE_LABEL_W - RANGE_READOUT_W)
+    let body_h = if line { RANGE_H - 1.0 } else { RANGE_H }
+
+    let lbl_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: ui.Font.sized(19.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(c_silver())
+        font: ui.Font.sized(18.0, ui.FACE_MEDIUM)
+        text_align: .Some(ui.TextAlign.Right)
+        text_trim: ui.TextTrim.Cap
+    })
+    let div_st = v.style(ui.Style {
+        bg: .Some(c_divider())
+    })
+
+    v.col(key, ui.Box { w: .Fixed { pt: row_w }, h: .Fixed { pt: RANGE_H } }) { mut v =>
+        v.row(
+            "row",
+            ui.Box {
+                w: .Fill
+                h: .Fixed { pt: body_h }
+                align: .Center
+            },
+        ) { mut v =>
+            v.row("lbl_box", ui.Box { w: .Fixed { pt: RANGE_LABEL_W }, h: .Fill, align: .Center }) { mut v =>
+                v.text("lbl", label, lbl_st)
+            }
+            slider_track(
+                mut v,
+                "slider",
+                value,
+                track_w,
+                body_h,
+                RANGE_TRACK_H,
+                RANGE_TRACK_RADIUS,
+                RANGE_THUMB_SIZE,
+                on_change,
+            )
+            v.row(
+                "val_box",
+                ui.Box {
+                    w: .Fixed { pt: RANGE_READOUT_W }
+                    h: .Fill
+                    align: .Center
+                    justify: .End
+                },
+            ) { mut v =>
+                v.text("val", readout, val_st)
+            }
+        }
+        if line {
+            v.rect("div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
+        }
+    }
+}
+
+/// Large Volume/Brightness slider card (`116px` height, `22px` radius).
+pub fn level<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: i32,
+    icon: LevelIcon,
+    width: f32,
+    on_change: |i32| -> Msg,
+) {
+    let pct = clamp_pct(value)
+    let card_w = if std.f32.is_finite(width) && width > 0.0 { width } else { LEVEL_DEFAULT_W }
+    let track_w = std.num.max<f32>(LEVEL_THUMB_SIZE, card_w - LEVEL_PAD_X * 2.0)
+
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border_w: 1.0
+        border: .Some(c_line_subtle())
+        radius: RADIUS_PANEL
+        pad: ui.Insets { left: LEVEL_PAD_X, top: LEVEL_PAD_TOP, right: LEVEL_PAD_X, bottom: 0.0 }
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: font_body()
+        text_trim: ui.TextTrim.Cap
+    })
+    let pct_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: font_mono(18.0)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    v.col(key, ui.Box { w: .Fixed { pt: card_w }, h: .Fixed { pt: LEVEL_H }, style: card_st }) { mut v =>
+        v.row(
+            "header",
+            ui.Box {
+                w: .Fill
+                h: .Fixed { pt: LEVEL_TOP_H }
+                align: .Center
+                justify: .SpaceBetween
+            },
+        ) { mut v =>
+            v.row("lead", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                if icon is LevelIcon.Volume {
+                    v.canvas("ic", ui.Size.new(24.0, 24.0)) { mut c, _ =>
+                        draw_volume_vector(mut c, 24.0, c_ink())
+                    }
+                } else if icon is LevelIcon.Brightness {
+                    v.canvas("ic", ui.Size.new(24.0, 24.0)) { mut c, _ =>
+                        draw_brightness_vector(mut c, 24.0, c_ink())
+                    }
+                }
+                v.text("lbl", label, lbl_st)
+            }
+            v.text("pct", "${pct}%", pct_st)
+        }
+        slider_track(
+            mut v,
+            "slider",
+            pct,
+            track_w,
+            LEVEL_TOUCH_H,
+            LEVEL_TRACK_H,
+            LEVEL_TRACK_H * 0.5,
+            LEVEL_THUMB_SIZE,
+            on_change,
+        )
+    }
+}
+
+/// Dropdown trigger pill (`56px` height, `14px` radius, leading chevron + `18px` SemiBold label).
+pub fn dropdown_trigger<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    open: bool,
+    msg: Msg,
+) {
+    let pill_st = v.style(ui.Style {
+        bg: .Some(c_raised())
+        pressed_bg: .Some(c_raised_pressed())
+        border_w: if open { 1.0 } else { 0.0 }
+        border: if open { .Some(c_line()) } else { .None }
+        radius: RADIUS_CONTROL
+        pad: ui.Insets.xy(18.0, 0.0)
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    v.row(
+        key,
+        ui.Box {
+            w: .Hug
+            h: .Fixed { pt: DROPDOWN_TRIGGER_H }
+            gap: 10.0
+            align: .Center
+            style: pill_st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        v.canvas("chev", ui.Size.new(18.0, 18.0)) { mut c, _ =>
+            draw_chevron_down(mut c, 18.0, c_quiet())
+        }
+        v.text("lbl", label, lbl_st)
+    }
+}
+
+/// Overlay dropdown menu panel (`#202020`, `1px` `#484848` border, `18px` radius, `fade_enter`/`fade_exit`).
+pub fn dropdown_menu<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [str],
+    selected: i32,
+    width: f32,
+    on_select: |i32| -> Msg,
+) {
+    let menu_w = if std.f32.is_finite(width) && width > 0.0 { width } else { DROPDOWN_MENU_DEFAULT_W }
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border_w: 1.0
+        border: .Some(c_line())
+        radius: DROPDOWN_MENU_RADIUS
+        pad: ui.Insets.all(DROPDOWN_MENU_PAD)
+        overlay: true
+        fade_enter: true
+        fade_exit: true
+        shadow_blur: 16.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.45
+    })
+    let sel_row_st = v.style(ui.Style {
+        bg: .Some(c_raised())
+        pressed_bg: .Some(c_raised_pressed())
+        radius: DROPDOWN_ROW_RADIUS
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    let unsel_row_st = v.style(ui.Style {
+        pressed_bg: .Some(c_raised())
+        radius: DROPDOWN_ROW_RADIUS
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    let sel_txt_st = v.style(ui.Style {
+        color: .Some(c_ink())
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let unsel_txt_st = v.style(ui.Style {
+        color: .Some(c_quiet())
+        font: ui.Font.sized(18.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    v.col(
+        key,
+        ui.Box {
+            w: .Fixed { pt: menu_w }
+            h: .Hug
+            style: panel_st
+        },
+    ) { mut v =>
+        let n: i32 = items.len().to_i32()
+        let i: i32 = 0
+        while i < n {
+            let active = i == selected
+            let row_st = if active { sel_row_st } else { unsel_row_st }
+            let txt_st = if active { sel_txt_st } else { unsel_txt_st }
+            let label = items[i.to_u64()]
+            v.row_ix(
+                i.to_u64(),
+                ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: DROPDOWN_ROW_H }
+                    align: .Center
+                    justify: .SpaceBetween
+                    style: row_st
+                },
+            ) { mut v =>
+                v.on_click(on_select(i))
+                v.text("lbl", label, txt_st)
+                if active {
+                    v.canvas("chk", ui.Size.new(18.0, 18.0)) { mut c, _ =>
+                        draw_check_mark(mut c, 18.0, c_ink())
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+}

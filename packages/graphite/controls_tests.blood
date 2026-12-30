@@ -1,0 +1,416 @@
+/// Unit and interaction tests for Graphite input & control primitives.
+namespace graphite
+
+@derive(Copy, Eq, Show)
+priv enum CtrlMsg {
+    FlipToggle
+    FlipSwitch
+    PickChoice { idx: i32 }
+    PickSegment { idx: i32 }
+    SetRange { value: i32 }
+    SetLevel { value: i32 }
+    ToggleMenu
+    PickOption { idx: i32 }
+}
+
+@derive(Copy)
+priv struct CtrlState {
+    toggled: bool = false
+    switched: bool = false
+    choice_idx: i32 = 0
+    segment_idx: i32 = 1
+    range_val: i32 = 40
+    level_val: i32 = 50
+    menu_open: bool = false
+    menu_idx: i32 = 1
+    clicks: i32 = 0
+    changes: i32 = 0
+}
+
+priv fn ctrl_on(mut s: CtrlState, move msg: CtrlMsg, move cmds: ui.Cmds<CtrlMsg>) -> ui.Cmds<CtrlMsg> {
+    match move msg {
+        CtrlMsg.FlipToggle => {
+            s.toggled = !s.toggled
+            s.clicks += 1
+        }
+        CtrlMsg.FlipSwitch => {
+            s.switched = !s.switched
+            s.clicks += 1
+        }
+        CtrlMsg.PickChoice { idx } => {
+            s.choice_idx = idx
+            s.clicks += 1
+        }
+        CtrlMsg.PickSegment { idx } => {
+            s.segment_idx = idx
+            s.clicks += 1
+        }
+        CtrlMsg.SetRange { value } => {
+            s.range_val = value
+            s.changes += 1
+        }
+        CtrlMsg.SetLevel { value } => {
+            s.level_val = value
+            s.changes += 1
+        }
+        CtrlMsg.ToggleMenu => {
+            s.menu_open = !s.menu_open
+            s.clicks += 1
+        }
+        CtrlMsg.PickOption { idx } => {
+            s.menu_idx = idx
+            s.menu_open = false
+            s.clicks += 1
+        }
+    }
+    cmds
+}
+
+priv fn near_pt(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.is_finite(a) && std.f32.is_finite(b) && std.f32.abs(a - b) <= eps
+}
+
+priv fn draw_toggle_test(s: CtrlState, mut v: ui.View<CtrlMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        toggle(mut v, "tg", s.toggled, CtrlMsg.FlipToggle)
+    }
+}
+
+priv fn draw_switch_test(s: CtrlState, mut v: ui.View<CtrlMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        switch(mut v, "sw", s.switched, CtrlMsg.FlipSwitch)
+    }
+}
+
+priv fn draw_choice_test(s: CtrlState, mut v: ui.View<CtrlMsg>) {
+    let items: [str] = ["Off", "Low", "High"]
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        choice(mut v, "ch", items, s.choice_idx, |idx| CtrlMsg.PickChoice { idx })
+    }
+}
+
+priv fn draw_segment_test(s: CtrlState, mut v: ui.View<CtrlMsg>) {
+    let items: [str] = ["Auto", "Day", "Night"]
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        segment(mut v, "seg", items, s.segment_idx, |idx| CtrlMsg.PickSegment { idx })
+    }
+}
+
+priv fn draw_range_test(s: CtrlState, mut v: ui.View<CtrlMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        range(mut v, "rng", "Contrast", s.range_val, true, 676.0, |val| CtrlMsg.SetRange { value: val })
+    }
+}
+
+priv fn draw_range_readout_test(s: CtrlState, mut v: ui.View<CtrlMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        range_readout(mut v, "rng", "Balance", s.range_val, "L2", false, 500.0, |val| CtrlMsg.SetRange { value: val })
+    }
+}
+
+priv fn draw_level_test(s: CtrlState, mut v: ui.View<CtrlMsg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        level(mut v, "vol", "Volume", s.level_val, LevelIcon.Volume, 448.0, |val| CtrlMsg.SetLevel { value: val })
+        level(mut v, "bri", "Brightness", 75, LevelIcon.Brightness, 448.0, |val| CtrlMsg.SetLevel { value: val })
+    }
+}
+
+priv fn draw_dropdown_test(s: CtrlState, mut v: ui.View<CtrlMsg>) {
+    let items: [str] = ["30 sec", "1 min", "5 min"]
+    let label = items[s.menu_idx.to_u64()]
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        dropdown_trigger(mut v, "trig", label, s.menu_open, CtrlMsg.ToggleMenu)
+        if s.menu_open {
+            dropdown_menu(mut v, "menu", items, s.menu_idx, 240.0, |idx| CtrlMsg.PickOption { idx })
+        }
+    }
+}
+
+test "toggle matches geometry, colors, and click dispatch" {
+    let w = ui.Scene.open<CtrlMsg>(64, 300.0, 200.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let app = CtrlState {}
+
+    let _ = w.step_with(app, mut sh, text, draw_toggle_test)
+    let tg = ui.key("root").child("tg")
+    let pill = tg.child("pill")
+    let thumb = pill.child("thumb")
+
+    let .Some(tgi) = w.slab.shown.find(tg) else { assert false; return }
+    let .Some(pi) = w.slab.shown.find(pill) else { assert false; return }
+    let .Some(thi) = w.slab.shown.find(thumb) else { assert false; return }
+    assert near_pt(w.slab.shown.presented[tgi].w, 56.0, 0.1)
+    assert near_pt(w.slab.shown.presented[tgi].h, 56.0, 0.1)
+    assert near_pt(w.slab.shown.presented[pi].w, 56.0, 0.1)
+    assert near_pt(w.slab.shown.presented[pi].h, 30.0, 0.1)
+    assert near_pt(w.slab.shown.presented[thi].w, 29.0, 0.1)
+    assert near_pt(w.slab.shown.presented[thi].h, 24.0, 0.1)
+    assert w.slab.shown.style[pi].bg == .Some(c_line())
+    assert w.slab.shown.style[pi].radius == 10.0
+    assert w.slab.shown.style[thi].bg == .Some(c_ink())
+    assert w.slab.shown.style[thi].radius == 7.0
+    let thumb_off_x = w.slab.shown.presented[thi].x
+
+    // Click inside touch target toggles state and moves thumb right.
+    w.input_with(mut app, .Down { x: 28.0, y: 28.0 }, draw_toggle_test, ctrl_on)
+    w.input_with(mut app, .Up { x: 28.0, y: 28.0 }, draw_toggle_test, ctrl_on)
+    assert app.toggled && app.clicks == 1
+
+    let _ = w.step_with(app, mut sh, text, draw_toggle_test)
+    let .Some(pi_on) = w.slab.shown.find(pill) else { assert false; return }
+    let .Some(thi_on) = w.slab.shown.find(thumb) else { assert false; return }
+    assert w.slab.shown.style[pi_on].bg == .Some(c_active())
+    assert near_pt(w.slab.shown.presented[thi_on].x - thumb_off_x, 21.0, 0.2)
+}
+
+test "switch matches geometry, colors, and click dispatch" {
+    let w = ui.Scene.open<CtrlMsg>(64, 300.0, 200.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let app = CtrlState {}
+
+    let _ = w.step_with(app, mut sh, text, draw_switch_test)
+    let sw = ui.key("root").child("sw")
+    let pill = sw.child("pill")
+    let thumb = pill.child("thumb")
+
+    let .Some(swi) = w.slab.shown.find(sw) else { assert false; return }
+    let .Some(pi) = w.slab.shown.find(pill) else { assert false; return }
+    let .Some(thi) = w.slab.shown.find(thumb) else { assert false; return }
+    assert near_pt(w.slab.shown.presented[swi].w, 68.0, 0.1)
+    assert near_pt(w.slab.shown.presented[swi].h, 64.0, 0.1)
+    assert near_pt(w.slab.shown.presented[pi].w, 68.0, 0.1)
+    assert near_pt(w.slab.shown.presented[pi].h, 38.0, 0.1)
+    assert near_pt(w.slab.shown.presented[thi].w, 30.0, 0.1)
+    assert near_pt(w.slab.shown.presented[thi].h, 30.0, 0.1)
+    assert w.slab.shown.style[pi].bg == .Some(c_line())
+    assert w.slab.shown.style[pi].radius == 20.0
+    assert w.slab.shown.style[thi].corners == ui.CornerShape.Circle
+    assert w.slab.shown.style[thi].bg == .Some(c_ink())
+    let thumb_off_x = w.slab.shown.presented[thi].x
+
+    w.input_with(mut app, .Down { x: 34.0, y: 32.0 }, draw_switch_test, ctrl_on)
+    w.input_with(mut app, .Up { x: 34.0, y: 32.0 }, draw_switch_test, ctrl_on)
+    assert app.switched && app.clicks == 1
+
+    let _ = w.step_with(app, mut sh, text, draw_switch_test)
+    let .Some(pi_on) = w.slab.shown.find(pill) else { assert false; return }
+    let .Some(thi_on) = w.slab.shown.find(thumb) else { assert false; return }
+    assert w.slab.shown.style[pi_on].bg == .Some(c_silver())
+    assert w.slab.shown.style[thi_on].bg == .Some(c_base())
+    assert near_pt(w.slab.shown.presented[thi_on].x - thumb_off_x, 30.0, 0.2)
+}
+
+test "choice renders tray, item sizes, selection styling, and dispatches index" {
+    let w = ui.Scene.open<CtrlMsg>(64, 500.0, 200.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let app = CtrlState {}
+
+    let _ = w.step_with(app, mut sh, text, draw_choice_test)
+    let ch = ui.key("root").child("ch")
+    let i0 = ch.index(0)
+    let i2 = ch.index(2)
+
+    let .Some(ci) = w.slab.shown.find(ch) else { assert false; return }
+    let .Some(n0) = w.slab.shown.find(i0) else { assert false; return }
+    let .Some(n2) = w.slab.shown.find(i2) else { assert false; return }
+    assert w.slab.shown.style[ci].bg == .Some(c_base())
+    assert w.slab.shown.style[ci].radius == 12.0
+    assert near_pt(w.slab.shown.presented[n0].w, 104.0, 0.1)
+    assert near_pt(w.slab.shown.presented[n0].h, 40.0, 0.1)
+    assert w.slab.shown.style[n0].bg == .Some(c_line())
+    assert w.slab.shown.style[n0].radius == 9.0
+    assert w.slab.shown.style[n2].bg == .None
+
+    // Click third item ("High").
+    let r2 = w.slab.shown.presented[n2]
+    let cx = r2.x + r2.w * 0.5
+    let cy = r2.y + r2.h * 0.5
+    w.input_with(mut app, .Down { x: cx, y: cy }, draw_choice_test, ctrl_on)
+    w.input_with(mut app, .Up { x: cx, y: cy }, draw_choice_test, ctrl_on)
+    assert app.choice_idx == 2 && app.clicks == 1
+
+    let _ = w.step_with(app, mut sh, text, draw_choice_test)
+    let .Some(n0_after) = w.slab.shown.find(i0) else { assert false; return }
+    let .Some(n2_after) = w.slab.shown.find(i2) else { assert false; return }
+    assert w.slab.shown.style[n0_after].bg == .None
+    assert w.slab.shown.style[n2_after].bg == .Some(c_line())
+}
+
+test "segment renders large tray, 108x64 items, selection styling, and dispatches index" {
+    let w = ui.Scene.open<CtrlMsg>(64, 500.0, 200.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let app = CtrlState {}
+
+    let _ = w.step_with(app, mut sh, text, draw_segment_test)
+    let seg = ui.key("root").child("seg")
+    let i0 = seg.index(0)
+    let i1 = seg.index(1)
+
+    let .Some(si) = w.slab.shown.find(seg) else { assert false; return }
+    let .Some(n0) = w.slab.shown.find(i0) else { assert false; return }
+    let .Some(n1) = w.slab.shown.find(i1) else { assert false; return }
+    assert w.slab.shown.style[si].bg == .Some(c_base())
+    assert w.slab.shown.style[si].radius == 16.0
+    assert near_pt(w.slab.shown.presented[n1].w, 108.0, 0.1)
+    assert near_pt(w.slab.shown.presented[n1].h, 64.0, 0.1)
+    assert w.slab.shown.style[n1].bg == .Some(c_raised())
+    assert w.slab.shown.style[n1].radius == 12.0
+    assert w.slab.shown.style[n0].bg == .None
+
+    let r0 = w.slab.shown.presented[n0]
+    let cx = r0.x + r0.w * 0.5
+    let cy = r0.y + r0.h * 0.5
+    w.input_with(mut app, .Down { x: cx, y: cy }, draw_segment_test, ctrl_on)
+    w.input_with(mut app, .Up { x: cx, y: cy }, draw_segment_test, ctrl_on)
+    assert app.segment_idx == 0 && app.clicks == 1
+
+    let _ = w.step_with(app, mut sh, text, draw_segment_test)
+    let .Some(n0_after) = w.slab.shown.find(i0) else { assert false; return }
+    let .Some(n1_after) = w.slab.shown.find(i1) else { assert false; return }
+    assert w.slab.shown.style[n0_after].bg == .Some(c_raised())
+    assert w.slab.shown.style[n1_after].bg == .None
+}
+
+test "range renders layout, divider, custom readout, and handles click/drag clamping" {
+    let w = ui.Scene.open<CtrlMsg>(64, 800.0, 200.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let app = CtrlState {}
+
+    let _ = w.step_with(app, mut sh, text, draw_range_test)
+    let rng = ui.key("root").child("rng")
+    let slider = rng.child("row").child("slider")
+    let div = rng.child("div")
+    let track = slider.child("track_row").child("track")
+    let thumb = slider.child("thumb_row").child("thumb")
+
+    let .Some(ri) = w.slab.shown.find(rng) else { assert false; return }
+    let .Some(si) = w.slab.shown.find(slider) else { assert false; return }
+    let .Some(di) = w.slab.shown.find(div) else { assert false; return }
+    let .Some(tri) = w.slab.shown.find(track) else { assert false; return }
+    let .Some(thi) = w.slab.shown.find(thumb) else { assert false; return }
+
+    assert near_pt(w.slab.shown.presented[ri].w, 676.0, 0.1)
+    assert near_pt(w.slab.shown.presented[ri].h, 68.0, 0.1)
+    assert near_pt(w.slab.shown.presented[si].w, 396.0, 0.1)
+    assert near_pt(w.slab.shown.presented[di].h, 1.0, 0.1)
+    assert near_pt(w.slab.shown.presented[tri].h, 6.0, 0.1)
+    assert w.slab.shown.style[tri].bg == .Some(c_line())
+    assert near_pt(w.slab.shown.presented[thi].w, 20.0, 0.1)
+    assert w.slab.shown.style[thi].corners == ui.CornerShape.Circle
+
+    // Drag midpoint -> 50%, beyond right -> 100%, beyond left -> 0%.
+    let sr = w.slab.shown.presented[si]
+    let cy = sr.y + sr.h * 0.5
+    w.input_with(mut app, .Down { x: sr.x + sr.w * 0.5, y: cy }, draw_range_test, ctrl_on)
+    assert w.is_dragging() && app.range_val == 50 && app.changes == 1
+    w.input_with(mut app, .Move { x: sr.x + sr.w + 100.0, y: cy }, draw_range_test, ctrl_on)
+    assert app.range_val == 100 && app.changes == 2
+    w.input_with(mut app, .Move { x: sr.x - 50.0, y: cy }, draw_range_test, ctrl_on)
+    assert app.range_val == 0 && app.changes == 3
+    w.input_with(mut app, .Up { x: sr.x + sr.w * 0.5, y: cy }, draw_range_test, ctrl_on)
+    assert !w.is_dragging() && app.range_val == 50 && app.changes == 4
+
+    // Custom readout omits divider when line == false.
+    let w2 = ui.Scene.open<CtrlMsg>(64, 600.0, 200.0)
+    w2.prefer(.Instant)
+    let _ = w2.step_with(app, mut sh, text, draw_range_readout_test)
+    assert w2.slab.shown.find(ui.key("root").child("rng").child("div")) is .None
+}
+
+test "level renders card geometry, icons, and supports drag interaction" {
+    let w = ui.Scene.open<CtrlMsg>(64, 600.0, 300.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let app = CtrlState {}
+
+    let _ = w.step_with(app, mut sh, text, draw_level_test)
+    let vol = ui.key("root").child("vol")
+    let slider = vol.child("slider")
+    let track = slider.child("track_row").child("track")
+    let thumb = slider.child("thumb_row").child("thumb")
+    let vol_ic = vol.child("header").child("lead").child("ic")
+    let bri_ic = ui.key("root").child("bri").child("header").child("lead").child("ic")
+
+    let .Some(vi) = w.slab.shown.find(vol) else { assert false; return }
+    let .Some(si) = w.slab.shown.find(slider) else { assert false; return }
+    let .Some(tri) = w.slab.shown.find(track) else { assert false; return }
+    let .Some(thi) = w.slab.shown.find(thumb) else { assert false; return }
+    assert w.slab.shown.find(vol_ic) is .Some(_)
+    assert w.slab.shown.find(bri_ic) is .Some(_)
+    assert near_pt(w.slab.shown.presented[vi].w, 448.0, 0.1)
+    assert near_pt(w.slab.shown.presented[vi].h, 116.0, 0.1)
+    assert w.slab.shown.style[vi].bg == .Some(c_panel())
+    assert w.slab.shown.style[vi].radius == RADIUS_PANEL
+    assert near_pt(w.slab.shown.presented[si].h, 64.0, 0.1)
+    assert near_pt(w.slab.shown.presented[tri].h, 8.0, 0.1)
+    assert near_pt(w.slab.shown.presented[thi].w, 24.0, 0.1)
+    assert w.slab.shown.style[thi].corners == ui.CornerShape.Circle
+
+    let sr = w.slab.shown.presented[si]
+    let cy = sr.y + sr.h * 0.5
+    let target_x = sr.x + 12.0 + (sr.w - 24.0) * 0.75
+    w.input_with(mut app, .Down { x: target_x, y: cy }, draw_level_test, ctrl_on)
+    w.input_with(mut app, .Up { x: target_x, y: cy }, draw_level_test, ctrl_on)
+    assert app.level_val == 75 && app.changes == 1
+}
+
+test "dropdown trigger opens overlay menu, styles selected row with check, and dispatches selection" {
+    let w = ui.Scene.open<CtrlMsg>(64, 400.0, 400.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let app = CtrlState {}
+
+    let _ = w.step_with(app, mut sh, text, draw_dropdown_test)
+    let trig = ui.key("root").child("trig")
+    let menu = ui.key("root").child("menu")
+    let .Some(ti) = w.slab.shown.find(trig) else { assert false; return }
+    assert near_pt(w.slab.shown.presented[ti].h, 56.0, 0.1)
+    assert w.slab.shown.style[ti].bg == .Some(c_raised())
+    assert w.slab.shown.style[ti].radius == RADIUS_CONTROL
+    assert w.slab.shown.find(menu) is .None
+
+    // Open menu via trigger click.
+    let tr = w.slab.shown.presented[ti]
+    w.input_with(mut app, .Down { x: tr.x + tr.w * 0.5, y: tr.y + tr.h * 0.5 }, draw_dropdown_test, ctrl_on)
+    w.input_with(mut app, .Up { x: tr.x + tr.w * 0.5, y: tr.y + tr.h * 0.5 }, draw_dropdown_test, ctrl_on)
+    assert app.menu_open && app.clicks == 1
+
+    let _ = w.step_with(app, mut sh, text, draw_dropdown_test)
+    let .Some(mi) = w.slab.shown.find(menu) else { assert false; return }
+    assert w.slab.shown.style[mi].bg == .Some(c_panel())
+    assert w.slab.shown.style[mi].border == .Some(c_line())
+    assert w.slab.shown.style[mi].border_w == 1.0
+    assert w.slab.shown.style[mi].radius == 18.0
+    assert w.slab.shown.style[mi].overlay
+    assert w.slab.shown.style[mi].fade_enter
+    assert w.slab.shown.style[mi].fade_exit
+
+    let r0 = menu.index(0)
+    let r1 = menu.index(1)
+    let r2 = menu.index(2)
+    let .Some(n1) = w.slab.shown.find(r1) else { assert false; return }
+    let .Some(n2) = w.slab.shown.find(r2) else { assert false; return }
+    assert near_pt(w.slab.shown.presented[n1].h, 56.0, 0.1)
+    assert w.slab.shown.style[n1].bg == .Some(c_raised())
+    assert w.slab.shown.style[n1].radius == 12.0
+    assert w.slab.shown.find(r1.child("chk")) is .Some(_)
+    assert w.slab.shown.find(r0.child("chk")) is .None
+
+    // Select option 2 ("5 min") -> updates index and closes menu.
+    let rr2 = w.slab.shown.presented[n2]
+    w.input_with(mut app, .Down { x: rr2.x + rr2.w * 0.5, y: rr2.y + rr2.h * 0.5 }, draw_dropdown_test, ctrl_on)
+    w.input_with(mut app, .Up { x: rr2.x + rr2.w * 0.5, y: rr2.y + rr2.h * 0.5 }, draw_dropdown_test, ctrl_on)
+    assert app.menu_idx == 2 && !app.menu_open && app.clicks == 2
+}
