@@ -126,6 +126,12 @@ pub const CMD_SET_SHORTCUTS: i32 = 5400
 pub const CMD_NOTIF_DISMISS: i32 = 5601
 pub const ACTION_RETURN_PILL_BASE: i32 = 6980
 pub const ACTION_VOLUME_HUD_POS_BASE: i32 = 5960
+pub const ACTION_EXPORT_DIAGNOSTICS: i32 = 7710
+pub const ACTION_BACKUP_SETTINGS: i32 = 7711
+pub const ACTION_RESTORE_SETTINGS: i32 = 7712
+pub const ACTION_ADB_WIFI_TOGGLE: i32 = 7720
+pub const ACTION_APPLY_ZRAM: i32 = 7730
+pub const ACTION_AUTO_ZRAM_BASE: i32 = 7731
 pub const VOLUME_HUD_DURATION_NS: u64 = 2_400_000_000u64
 
 @derive(Copy, Eq)
@@ -266,6 +272,11 @@ pub enum DashMsg {
     ToggleQuickWake
     ToggleTouchBeep
     SelectSystemTab { tab: SystemTab }
+    ToggleAutoZram
+    ApplyZramNow
+    ToggleAdbWifi
+    ExportDiagnostics
+    BackupSettings
     ToggleClock24h
     SetUnitSystem { imperial: i32 }
     SetTemperatureUnit { fahrenheit: i32 }
@@ -551,6 +562,24 @@ pub struct DashModel {
     pub host_notifs_active: bool = false
     pub notif_access_granted: bool = true
     pub notifs: Vec<NotifItem> = []
+
+    // Live device health, diagnostics & thermal guard
+    pub health_ram_used_mb: i32 = 612
+    pub health_ram_total_mb: i32 = 1024
+    pub health_zram_mb: i32 = 512
+    pub health_storage_free_tenths: i32 = 184
+    pub health_storage_total_tenths: i32 = 320
+    pub health_cpu_freq_mhz: i32 = 1200
+    pub health_cpu_temp_c: i32 = 54
+    pub health_device: str = "K2001N · Allwinner T3"
+    pub health_android: str = "Android 7.1.1 · API 25 · armeabi-v7a"
+    pub health_kernel: str = "Linux 3.10.65"
+    pub health_app_version: str = "0.3.0"
+    pub health_wifi_ip: str = "192.168.1.42"
+    pub host_health_active: bool = false
+    pub auto_zram_enabled: bool = false
+    pub adb_wifi_enabled: bool = false
+    pub thermal_throttle_active: bool = false
 
     // Global shell state
     pub return_pill_enabled: bool = false
@@ -1134,11 +1163,20 @@ pub fn model_effective_night_factor(s: DashModel) -> f32 {
     }
 }
 
+pub const THERMAL_DIM_ON_C: i32 = 78
+pub const THERMAL_DIM_OFF_C: i32 = 72
+pub const THERMAL_MAX_BRIGHTNESS: i32 = 60
+
 pub fn model_effective_brightness(s: DashModel) -> i32 {
     let f = model_effective_night_factor(s)
     let day = s.day_brightness.to_f32()
     let night = s.night_brightness.to_f32()
-    clamp_pct(std.f32.round(day + (night - day) * f).to_i32())
+    let base = clamp_pct(std.f32.round(day + (night - day) * f).to_i32())
+    if s.thermal_throttle_active && base > THERMAL_MAX_BRIGHTNESS {
+        THERMAL_MAX_BRIGHTNESS
+    } else {
+        base
+    }
 }
 
 pub fn model_night_active(s: DashModel) -> bool {
@@ -1440,6 +1478,127 @@ pub fn temperature_display(temp_c: i32, fahrenheit: bool) -> i32 {
 
 pub fn temperature_unit_label(fahrenheit: bool) -> str {
     if fahrenheit { "°F" } else { "°C" }
+}
+
+pub fn health_temp_valid(temp_c: i32) -> bool {
+    temp_c >= 0
+}
+
+/// Formats a temperature in C or F (e.g. 50 -> "122°F"), or "Unavailable".
+pub fn format_health_temp(temp_c: i32, fahrenheit: bool) -> str {
+    if !health_temp_valid(temp_c) {
+        "Unavailable"
+    } else {
+        "${temperature_display(temp_c, fahrenheit)}${temperature_unit_label(fahrenheit)}"
+    }
+}
+
+pub fn format_health_ram(used_mb: i32, total_mb: i32) -> str {
+    let used = if used_mb < 0 { 0 } else { used_mb }
+    let total = if total_mb < 0 { 0 } else { total_mb }
+    if total <= 0 {
+        "Unavailable"
+    } else {
+        "${used} / ${total} MB"
+    }
+}
+
+pub fn format_health_zram(zram_mb: i32) -> str {
+    if zram_mb > 0 { "${zram_mb} MB" } else { "Off" }
+}
+
+pub fn format_gb_tenths(tenths: i32) -> str {
+    let v = if tenths < 0 { 0 } else { tenths }
+    "${v / 10}.${v % 10} GB"
+}
+
+pub fn format_health_storage(free_tenths: i32, total_tenths: i32) -> str {
+    let total = if total_tenths < 0 { 0 } else { total_tenths }
+    if total <= 0 {
+        "Unavailable"
+    } else {
+        let free = if free_tenths < 0 { 0 } else if free_tenths > total { total } else { free_tenths }
+        "${format_gb_tenths(free)} free of ${format_gb_tenths(total)}"
+    }
+}
+
+pub fn format_health_cpu_freq(mhz: i32) -> str {
+    if mhz <= 0 {
+        "Unavailable"
+    } else if mhz < 1000 {
+        "${mhz} MHz"
+    } else {
+        let tenths = (mhz + 50) / 100
+        "${tenths / 10}.${tenths % 10} GHz"
+    }
+}
+
+pub fn format_health_memory_summary(used_mb: i32, total_mb: i32, zram_mb: i32) -> str {
+    let ram = format_health_ram(used_mb, total_mb)
+    if total_mb <= 0 {
+        "Unavailable"
+    } else if zram_mb > 0 {
+        "${ram} · ZRAM ${zram_mb} MB"
+    } else {
+        ram
+    }
+}
+
+/// Single-line mono telemetry footer for Quick Shade, omitting unavailable fields.
+pub fn model_telemetry_footer(s: DashModel) -> str {
+    let out = ""
+    if s.health_ram_total_mb > 0 {
+        let used = if s.health_ram_used_mb < 0 { 0 } else { s.health_ram_used_mb }
+        out = "RAM ${used}/${s.health_ram_total_mb} MB"
+    }
+    if s.health_zram_mb > 0 {
+        if out.len() > 0u64 { out = "${out} · " }
+        out = "${out}ZRAM ${s.health_zram_mb} MB"
+    }
+    if health_temp_valid(s.health_cpu_temp_c) {
+        if out.len() > 0u64 { out = "${out} · " }
+        out = "${out}${format_health_temp(s.health_cpu_temp_c, s.temp_fahrenheit)}"
+    }
+    if s.health_cpu_freq_mhz > 0 {
+        if out.len() > 0u64 { out = "${out} · " }
+        out = "${out}${format_health_cpu_freq(s.health_cpu_freq_mhz)}"
+    }
+    out
+}
+
+pub fn model_adb_wifi_endpoint(s: DashModel) -> str {
+    if !s.adb_wifi_enabled {
+        "Off"
+    } else {
+        let ip = if s.health_wifi_ip.len() > 0u64 { s.health_wifi_ip.clone() } else { "Offline" }
+        "${ip}:5555 · auto-off on ACC"
+    }
+}
+
+/// Applies the Blood-side thermal backlight guard with hysteresis and one-shot warning.
+pub fn update_thermal_guard(mut s: DashModel) -> bool {
+    let temp = s.health_cpu_temp_c
+    let was = s.thermal_throttle_active
+    if health_temp_valid(temp) && temp >= THERMAL_DIM_ON_C && !s.thermal_throttle_active {
+        s.thermal_throttle_active = true
+        push_event_toast(
+            mut s,
+            ToastKind.Warning,
+            "High head-unit temp — dimming display",
+            "",
+            "",
+            ToastAction.None,
+            6.0,
+        )
+    } else if health_temp_valid(temp) && temp <= THERMAL_DIM_OFF_C && s.thermal_throttle_active {
+        s.thermal_throttle_active = false
+    }
+    if s.thermal_throttle_active != was {
+        let _ = refresh_display_automation(mut s)
+        true
+    } else {
+        false
+    }
 }
 
 pub fn is_leap_year(year: i32) -> bool {
@@ -2307,6 +2466,32 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                         on_set_default_home: .Some(DashMsg.RepairDefaultHome)
                     },
                 )
+            } else if s.system_tab == SystemTab.Health {
+                draw_health_settings(
+                    mut v,
+                    "health",
+                    HealthSettingsProps {
+                        ram_used_mb: s.health_ram_used_mb
+                        ram_total_mb: s.health_ram_total_mb
+                        zram_mb: s.health_zram_mb
+                        storage_free_tenths: s.health_storage_free_tenths
+                        storage_total_tenths: s.health_storage_total_tenths
+                        cpu_temp_c: s.health_cpu_temp_c
+                        cpu_freq_mhz: s.health_cpu_freq_mhz
+                        temp_fahrenheit: s.temp_fahrenheit
+                        auto_zram_enabled: s.auto_zram_enabled
+                        adb_wifi_enabled: s.adb_wifi_enabled
+                        adb_wifi_endpoint: model_adb_wifi_endpoint(s)
+                    },
+                    HealthSettingsCallbacks<DashMsg> {
+                        on_toggle_auto_zram: DashMsg.ToggleAutoZram
+                        on_apply_zram: DashMsg.ApplyZramNow
+                        on_toggle_adb_wifi: DashMsg.ToggleAdbWifi
+                        on_export_diagnostics: DashMsg.ExportDiagnostics
+                        on_backup_settings: DashMsg.BackupSettings
+                        on_restore_settings: DashMsg.OpenConfirm { kind: ConfirmKind.RestoreSettings, subject_idx: 0 }
+                    },
+                )
             } else {
                 draw_datetime_settings(
                     mut v,
@@ -2347,7 +2532,22 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
             }
         }
         graphite.SettingsSection.About => {
-            draw_about_settings(mut v, "about")
+            draw_about_settings(
+                mut v,
+                "about",
+                AboutSettingsProps {
+                    device: s.health_device.clone()
+                    android: s.health_android.clone()
+                    kernel: s.health_kernel.clone()
+                    app_version: s.health_app_version.clone()
+                    wifi_ip: s.health_wifi_ip.clone()
+                    storage_free_tenths: s.health_storage_free_tenths
+                    storage_total_tenths: s.health_storage_total_tenths
+                    ram_used_mb: s.health_ram_used_mb
+                    ram_total_mb: s.health_ram_total_mb
+                    zram_mb: s.health_zram_mb
+                },
+            )
         }
     }
 }
@@ -2452,6 +2652,7 @@ priv fn draw_quick_shade(s: DashModel, mut v: ui.View<DashMsg>) {
             shade_slots: s.shade_slots
             notifs: notif_list
             notif_access_granted: s.notif_access_granted
+            telemetry: model_telemetry_footer(s)
         },
         QuickShadeCallbacks<DashMsg> {
             on_close: DashMsg.CloseQuickShade
@@ -2959,10 +3160,10 @@ priv fn bt_guard_reset(mut s: DashModel) -> bool {
     false
 }
 
-pub const SETTINGS_COUNT: u64 = 41u64
+pub const SETTINGS_COUNT: u64 = 42u64
 
 /// Applies persisted head-unit settings in ABI slot order with full range clamping.
-pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 41]) {
+pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 42]) {
     m.eq_preset_idx = clamp_i32(vals[0u64], 0, 8)
     m.loudness = vals[1u64] != 0
     m.eq_bass = graphite.clamp_db(vals[2u64])
@@ -3009,6 +3210,7 @@ pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 41]) {
     m.speed_alert_kmh = normalize_speed_alert_kmh(vals[38u64])
     m.motion_lock_enabled = vals[39u64] != 0
     m.return_pill_enabled = vals[40u64] != 0
+    m.auto_zram_enabled = vals[41u64] != 0
     m.speed_alert_active = false
     if !m.motion_lock_enabled {
         m.passenger_override = false
@@ -3026,7 +3228,12 @@ pub fn wake_screen(mut s: DashModel) -> bool {
         return false
     }
     s.screen_off = false
-    let target = clamp_pct(s.brightness)
+    let raw = clamp_pct(s.brightness)
+    let target = if s.thermal_throttle_active && raw > THERMAL_MAX_BRIGHTNESS {
+        THERMAL_MAX_BRIGHTNESS
+    } else {
+        raw
+    }
     s.brightness = target
     s.pending_actions.push(5900)
     s.pending_actions.push(2000 + target)
@@ -3208,8 +3415,13 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.CloseQuickShade => s.quick_shade_open = false
         DashMsg.SetShadeBrightness { pct } => {
             let p = clamp_pct(pct)
-            s.brightness = p
-            s.pending_actions.push(2000 + p)
+            let capped = if s.thermal_throttle_active && p > THERMAL_MAX_BRIGHTNESS {
+                THERMAL_MAX_BRIGHTNESS
+            } else {
+                p
+            }
+            s.brightness = capped
+            s.pending_actions.push(2000 + capped)
         }
         DashMsg.SetShadeVolume { pct } => {
             let p = clamp_pct(pct)
@@ -3297,6 +3509,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 || kind == ConfirmKind.RestartCarPlay
                 || kind == ConfirmKind.RestartBluetooth
                 || kind == ConfirmKind.ResetBtModule
+                || kind == ConfirmKind.RestoreSettings
             if destructive && motion_guard(mut s) {
                 return
             }
@@ -3313,6 +3526,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 || kind == ConfirmKind.RestartCarPlay
                 || kind == ConfirmKind.RestartBluetooth
                 || kind == ConfirmKind.ResetBtModule
+                || kind == ConfirmKind.RestoreSettings
             if destructive && motion_guard(mut s) {
                 return
             }
@@ -3341,6 +3555,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                         s.pending_actions.push(ACTION_FILES_EJECT_USB)
                     }
                 }
+                ConfirmKind.RestoreSettings => s.pending_actions.push(ACTION_RESTORE_SETTINGS)
                 ConfirmKind.None => {}
             }
         }
@@ -3943,6 +4158,19 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.pending_actions.push(6100 + if s.touch_beep { 1 } else { 0 })
         }
         DashMsg.SelectSystemTab { tab } => s.system_tab = tab
+        DashMsg.ToggleAutoZram => {
+            s.auto_zram_enabled = !s.auto_zram_enabled
+            s.pending_actions.push(ACTION_AUTO_ZRAM_BASE + if s.auto_zram_enabled { 1 } else { 0 })
+        }
+        DashMsg.ApplyZramNow => s.pending_actions.push(ACTION_APPLY_ZRAM)
+        DashMsg.ToggleAdbWifi => {
+            if !s.host_health_active {
+                s.adb_wifi_enabled = !s.adb_wifi_enabled
+            }
+            s.pending_actions.push(ACTION_ADB_WIFI_TOGGLE)
+        }
+        DashMsg.ExportDiagnostics => s.pending_actions.push(ACTION_EXPORT_DIAGNOSTICS)
+        DashMsg.BackupSettings => s.pending_actions.push(ACTION_BACKUP_SETTINGS)
         DashMsg.ToggleClock24h => {
             s.clock_24h = !s.clock_24h
             s.pending_actions.push(6800 + if s.clock_24h { 1 } else { 0 })

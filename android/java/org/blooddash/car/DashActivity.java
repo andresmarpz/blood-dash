@@ -142,7 +142,9 @@ public class DashActivity extends Activity {
     private FilesBridge filesBridge;
     private AppManagerBridge appManagerBridge;
     private MediaSessionBridge mediaSessionBridge;
+    private SystemHealthBridge healthBridge;
     private int pendingFilesRootId = -1;
+    private int pendingHealthAction = -1;
     private boolean lastMediaActive = false;
     private boolean lastMediaPlaying = false;
     private int lastMediaElapsed = -1;
@@ -321,6 +323,13 @@ public class DashActivity extends Activity {
 
     private native void nativeSetSettings(int[] values);
 
+    private native void nativeSetHealth(
+            int ramUsedMb, int ramTotalMb, int zramMb,
+            int storageFreeTenths, int storageTotalTenths,
+            int cpuFreqMhz, int cpuTempC);
+
+    private native void nativeSetAdbWifi(boolean enabled);
+
     private native void nativeSetState(
             int btState, int carplayState, int isPlaying,
             int pairedCount, int activePairedIdx,
@@ -493,6 +502,7 @@ public class DashActivity extends Activity {
                         pushNotifications();
                         pushMediaSessionState();
                         syncReturnPillOverlay();
+                        if (healthBridge != null) healthBridge.pushAll();
                         drainActions();
                     }
                 });
@@ -763,6 +773,71 @@ public class DashActivity extends Activity {
         carPlayWatchdog = new CarPlayWatchdog(this);
         carPlayWatchdog.setBluetoothBridge(bluetoothBridge);
         hardwareControl = new HardwareControl(this);
+        healthBridge = new SystemHealthBridge(this);
+        healthBridge.setHardwareControl(hardwareControl);
+        hardwareControl.setHealthBridge(healthBridge);
+        healthBridge.setListener(new SystemHealthBridge.Listener() {
+            @Override
+            public void onTelemetry(
+                    int ramUsedMb, int ramTotalMb, int zramMb,
+                    int storageFreeTenths, int storageTotalTenths,
+                    int cpuFreqMhz, int cpuTempC) {
+                if (!surfaceReady) return;
+                nativeSetHealth(
+                        ramUsedMb, ramTotalMb, zramMb,
+                        storageFreeTenths, storageTotalTenths,
+                        cpuFreqMhz, cpuTempC);
+                if (glView != null) glView.requestRender();
+            }
+
+            @Override
+            public void onHardwareInfo(String device, String androidAbi, String kernel, String appVersion) {
+                if (!surfaceReady) return;
+                nativeSetString(32, device);
+                nativeSetString(33, androidAbi);
+                nativeSetString(34, kernel);
+                nativeSetString(35, appVersion);
+                if (glView != null) glView.requestRender();
+            }
+
+            @Override
+            public void onWifiIp(String ip) {
+                if (!surfaceReady) return;
+                nativeSetString(36, ip);
+                if (glView != null) glView.requestRender();
+            }
+
+            @Override
+            public void onAdbWifiState(boolean enabled) {
+                if (!surfaceReady) return;
+                nativeSetAdbWifi(enabled);
+                if (glView != null) glView.requestRender();
+            }
+
+            @Override
+            public void onStatusMessage(String message) {
+                showStatusToast(message);
+                if (glView != null) glView.requestRender();
+            }
+
+            @Override
+            public void onSettingsRestored(int[] values, String shortcuts, String timezoneOverride) {
+                if (hardwareControl == null) return;
+                hardwareControl.applyRestoredSettings(values, shortcuts, timezoneOverride);
+                if (!surfaceReady) return;
+                nativeSetSettings(hardwareControl.snapshotSettings());
+                nativeSetString(28, hardwareControl.getShortcutsSerialized());
+                if (bluetoothBridge != null) {
+                    bluetoothBridge.setAutoReconnect(hardwareControl.isAutoReconnectEnabled());
+                }
+                if (carPlayWatchdog != null) {
+                    carPlayWatchdog.setAutoLaunchCarPlay(hardwareControl.isAutoLaunchCarPlayEnabled());
+                }
+                syncReturnPillOverlay();
+                refreshClockFromHost();
+                if (glView != null) glView.requestRender();
+            }
+        });
         bluetoothBridge.setAutoReconnect(hardwareControl.isAutoReconnectEnabled());
         carPlayWatchdog.setAutoLaunchCarPlay(hardwareControl.isAutoLaunchCarPlayEnabled());
         hardwareControl.applyPersistedSettings();
@@ -1452,6 +1527,7 @@ public class DashActivity extends Activity {
         glView.onResume();
         mainHandler.removeCallbacks(clockTicker);
         mainHandler.post(clockTicker);
+        if (healthBridge != null) healthBridge.onResume();
         if (gpsMonitor != null && gpsMonitor.hasLocationPermission()) {
             gpsMonitor.start();
         }
@@ -1477,6 +1553,7 @@ public class DashActivity extends Activity {
     protected void onPause() {
         activityResumed = false;
         mainHandler.removeCallbacks(clockTicker);
+        if (healthBridge != null) healthBridge.onPause();
         glView.onPause();
         syncReturnPillOverlay();
         super.onPause();
@@ -1496,6 +1573,7 @@ public class DashActivity extends Activity {
             unregisterReceiver(timeChangeReceiver);
         } catch (Exception ignored) {
         }
+        if (healthBridge != null) healthBridge.release();
         if (bluetoothBridge != null) bluetoothBridge.release();
         if (carPlayWatchdog != null) carPlayWatchdog.release();
         if (hardwareControl != null) hardwareControl.release();
@@ -1792,9 +1870,47 @@ public class DashActivity extends Activity {
                 if (hardwareControl != null) hardwareControl.deleteTripAtIndex(code - 7550);
             } else if (code >= 7600 && code <= 7700) {
                 if (hardwareControl != null) hardwareControl.applyScvVolume(code - 7600);
+            } else if (code == SystemHealthBridge.ACTION_EXPORT_DIAGNOSTICS
+                    || code == SystemHealthBridge.ACTION_BACKUP_SETTINGS
+                    || code == SystemHealthBridge.ACTION_RESTORE_SETTINGS) {
+                handleStorageHealthAction(code);
+            } else if (code == SystemHealthBridge.ACTION_ADB_WIFI_TOGGLE) {
+                if (healthBridge != null) healthBridge.toggleAdbWifi();
+            } else if (code == SystemHealthBridge.ACTION_APPLY_ZRAM) {
+                if (healthBridge != null) healthBridge.applyZramNow();
+            } else if (code == SystemHealthBridge.ACTION_AUTO_ZRAM_BASE
+                    || code == SystemHealthBridge.ACTION_AUTO_ZRAM_BASE + 1) {
+                boolean enabled = code == SystemHealthBridge.ACTION_AUTO_ZRAM_BASE + 1;
+                if (hardwareControl != null) hardwareControl.setAutoZramEnabled(enabled);
+                if (enabled && healthBridge != null) healthBridge.applyZramNow();
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to handle action " + code, e);
+        }
+    }
+
+    private void handleStorageHealthAction(int code) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            pendingHealthAction = code;
+            requestPermissions(new String[]{
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, REQ_STORAGE_PERM);
+            return;
+        }
+        runHealthAction(code);
+    }
+
+    private void runHealthAction(int code) {
+        if (healthBridge == null) return;
+        if (code == SystemHealthBridge.ACTION_EXPORT_DIAGNOSTICS) {
+            healthBridge.exportDiagnostics();
+        } else if (code == SystemHealthBridge.ACTION_BACKUP_SETTINGS) {
+            healthBridge.backupSettings();
+        } else if (code == SystemHealthBridge.ACTION_RESTORE_SETTINGS) {
+            healthBridge.restoreSettings();
         }
     }
 
@@ -1843,6 +1959,14 @@ public class DashActivity extends Activity {
                 Manifest.permission.READ_EXTERNAL_STORAGE);
         if (!storageGranted) {
             showStatusToast("Storage permission denied");
+        }
+        if (pendingHealthAction >= 0) {
+            int pending = pendingHealthAction;
+            pendingHealthAction = -1;
+            if (storageGranted) {
+                runHealthAction(pending);
+            }
+            return;
         }
         int rootId = pendingFilesRootId >= 0 ? pendingFilesRootId : FilesBridge.ROOT_INTERNAL;
         pendingFilesRootId = -1;

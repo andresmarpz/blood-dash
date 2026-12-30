@@ -459,7 +459,7 @@ test "Trips modal guards: quick shade swipe blocked, Back/Home/Reverse close, to
 
 test "persisted settings carry scv_level and bt_auto_resume 1-for-1" {
     let m = DashModel.new()
-    let vals: [i32; 41] = [
+    let vals: [i32; 42] = [
         0, 1, 6, -3, 3, -2, 3,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -469,7 +469,7 @@ test "persisted settings carry scv_level and bt_auto_resume 1-for-1" {
         0, 0, 1,
         3, 0,
         0, 1,
-        0,
+        0, 0,
     ]
     apply_persisted_settings(mut m, vals)
     assert m.scv_level == 3
@@ -492,7 +492,7 @@ test "persisted settings carry scv_level and bt_auto_resume 1-for-1" {
     }) { .Some(v) => v, .None => false }
     assert ok
 
-    let vals2: [i32; 41] = [
+    let vals2: [i32; 42] = [
         0, 1, 6, -3, 3, -2, 3,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -502,7 +502,7 @@ test "persisted settings carry scv_level and bt_auto_resume 1-for-1" {
         0, 0, 1,
         1, 1,
         80, 0,
-        0,
+        0, 0,
     ]
     provide { std.Unsafe } {
         let dst = std.ffi.MutPtr.from_raw<i32>(ptr)

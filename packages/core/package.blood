@@ -46,6 +46,8 @@ Package {
             "dash_set_local_media",
             "dash_set_usb_state",
             "dash_set_default_home",
+            "dash_set_health",
+            "dash_set_adb_wifi",
             "dash_touch",
             "dash_scroll",
             "dash_pop_action",

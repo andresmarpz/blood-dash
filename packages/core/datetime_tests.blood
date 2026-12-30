@@ -229,7 +229,7 @@ test "timezone list filters case-insensitively and selection emits CMD_SET_TIMEZ
 
 test "persisted settings round-trip includes all date, time, and unit slots" {
     let m = DashModel.new()
-    let vals: [i32; 41] = [
+    let vals: [i32; 42] = [
         0, 1, 6, -3, 3, -2, 3,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -239,7 +239,7 @@ test "persisted settings round-trip includes all date, time, and unit slots" {
         0, 0, 1,
         2, 1,
         80, 1,
-        0,
+        0, 0,
     ]
     apply_persisted_settings(mut m, vals)
     assert !m.clock_24h

@@ -1862,6 +1862,35 @@ Java_org_blooddash_car_DashActivity_nativeSetSettings(
 }
 
 JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetHealth(
+        JNIEnv* env, jobject thiz,
+        jint ramUsedMb, jint ramTotalMb, jint zramMb,
+        jint storageFreeTenths, jint storageTotalTenths,
+        jint cpuFreqMhz, jint cpuTempC) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_health(
+            &g_inst, g_handle,
+            (u32)ramUsedMb, (u32)ramTotalMb, (u32)zramMb,
+            (u32)storageFreeTenths, (u32)storageTotalTenths,
+            (u32)cpuFreqMhz, (u32)cpuTempC);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetAdbWifi(
+        JNIEnv* env, jobject thiz, jboolean enabled) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_adb_wifi(&g_inst, g_handle, enabled ? 1u : 0u);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
 Java_org_blooddash_car_DashActivity_nativeSetGps(
         JNIEnv* env, jobject thiz,
         jint gpsState, jfloat speedKmh, jfloat tripKm, jint tripMin, jint avgKmh) {

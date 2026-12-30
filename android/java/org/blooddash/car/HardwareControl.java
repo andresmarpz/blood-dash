@@ -144,6 +144,7 @@ public class HardwareControl {
     private static final String PREF_MOTION_LOCK = "motion_lock_enabled";
     private static final String PREF_SHORTCUTS = "cockpit_shortcuts";
     private static final String PREF_RETURN_PILL = "return_pill_enabled";
+    private static final String PREF_AUTO_ZRAM = "auto_zram_enabled";
     private static final int[] SPEED_ALERT_CHOICES_KMH = {0, 60, 80, 100, 120};
     public static final String DEFAULT_SHORTCUTS = "0,1,2,3,4|0,1,2,3";
     private static final String PREF_ACC_OFF_EPOCH_MS = "acc_off_epoch_ms";
@@ -243,6 +244,7 @@ public class HardwareControl {
     private boolean scvApplying = false;
     private boolean callActive = false;
     private ToneGenerator speedAlertTone = null;
+    private SystemHealthBridge healthBridge;
 
     private Object settingFeature = null;
     private boolean settingServiceBound = false;
@@ -408,6 +410,10 @@ public class HardwareControl {
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    public void setHealthBridge(SystemHealthBridge healthBridge) {
+        this.healthBridge = healthBridge;
     }
 
     private static int readKeyValue(Intent intent) {
@@ -1443,6 +1449,18 @@ public class HardwareControl {
         }
     }
 
+    public String getTimezoneOverride() {
+        return prefs.getString(PREF_TIMEZONE_OVERRIDE, "");
+    }
+
+    public void setTimezoneOverride(String tzId) {
+        if (tzId == null || tzId.length() == 0 || !isValidTimeZoneId(tzId)) {
+            prefs.edit().remove(PREF_TIMEZONE_OVERRIDE).apply();
+        } else {
+            prefs.edit().putString(PREF_TIMEZONE_OVERRIDE, tzId).apply();
+        }
+    }
+
     public boolean isAutoTimezoneEnabled() {
         return prefs.getBoolean(PREF_AUTO_TIMEZONE, true);
     }
@@ -1561,6 +1579,15 @@ public class HardwareControl {
         return prefs.getBoolean(PREF_RETURN_PILL, false);
     }
 
+    /** Persists boot-time Auto-ZRAM & OOM protection toggle (Blood slot 42). */
+    public void setAutoZramEnabled(boolean enabled) {
+        prefs.edit().putBoolean(PREF_AUTO_ZRAM, enabled).apply();
+    }
+
+    public boolean isAutoZramEnabled() {
+        return prefs.getBoolean(PREF_AUTO_ZRAM, false);
+    }
+
     /** Compact serialized Dock/Quick Shade shortcut slots synced to Blood string slot 28. */
     public String getShortcutsSerialized() {
         String raw = prefs.getString(PREF_SHORTCUTS, DEFAULT_SHORTCUTS);
@@ -1643,6 +1670,9 @@ public class HardwareControl {
     }
 
     private void handleAccOff() {
+        if (healthBridge != null) {
+            healthBridge.disableAdbWifiOnAccOff();
+        }
         long nowMs = System.currentTimeMillis();
         int latE5 = gpsMonitor != null ? gpsMonitor.getLatE5() : 0;
         int lonE5 = gpsMonitor != null ? gpsMonitor.getLonE5() : 0;
@@ -1880,7 +1910,7 @@ public class HardwareControl {
         return fmt.format(new Date(nowMs));
     }
 
-    /** Returns all 41 persisted settings in Blood `apply_persisted_settings` slot order. */
+    /** Returns all 42 persisted settings in Blood `apply_persisted_settings` slot order. */
     public int[] snapshotSettings() {
         return new int[]{
                 getEqPreset(),
@@ -1923,8 +1953,57 @@ public class HardwareControl {
                 isBtAutoResumeEnabled() ? 1 : 0,
                 getSpeedAlertKmh(),
                 isMotionLockEnabled() ? 1 : 0,
-                isReturnPillEnabled() ? 1 : 0
+                isReturnPillEnabled() ? 1 : 0,
+                isAutoZramEnabled() ? 1 : 0
         };
+    }
+
+    /** Applies a strictly validated settings backup on the main thread and re-enforces hardware. */
+    public void applyRestoredSettings(int[] vals, String shortcuts, String timezoneOverride) {
+        if (vals == null || vals.length < 42) return;
+        setEqPreset(vals[0]);
+        setLoudness(vals[1] != 0);
+        setEqBand(0, vals[2]);
+        setEqBand(1, vals[3]);
+        setEqBand(2, vals[4]);
+        setSoundStage(vals[5], vals[6]);
+        setChannelVolume(CHANNEL_MEDIA, vals[7] / 100f);
+        setChannelVolume(CHANNEL_NAV, vals[8] / 100f);
+        setChannelVolume(CHANNEL_BT, vals[9] / 100f);
+        setChannelVolume(CHANNEL_WAKE, vals[10] / 100f);
+        setDayBrightness(vals[11] / 100f);
+        setNightBrightness(vals[12] / 100f);
+        setHeadlightAutoDim(vals[13] != 0);
+        setPicturePreset(vals[14]);
+        setPictureParams(vals[15], vals[16]);
+        setAutoLaunchCarPlay(vals[17] != 0);
+        setAllowDrivingVideo(vals[18] != 0);
+        setReverseAudioMode(vals[19]);
+        setReverseAutoSwitch(vals[20] != 0);
+        setReverseMirror(vals[21] != 0);
+        setQuickWake(vals[22] != 0);
+        setTouchKeyBeep(vals[23] != 0);
+        setAutoReconnect(vals[24] != 0);
+        setNightDim(vals[25] != 0);
+        setVolumeHudPos(vals[26]);
+        setClock24h(vals[27] != 0);
+        setImperialUnits(vals[28] != 0);
+        setTemperatureFahrenheit(vals[29] != 0);
+        setAutoTime(vals[30] != 0);
+        setAutoTimezone(vals[31] != 0);
+        setGpsRtcSync(vals[32] != 0);
+        setAutoNightMode(vals[33]);
+        setNightTintMode(vals[34]);
+        setNightTintAuto(vals[35] != 0);
+        setScvLevel(vals[36]);
+        setBtAutoResume(vals[37] != 0);
+        setSpeedAlertKmh(vals[38]);
+        setMotionLockEnabled(vals[39] != 0);
+        setReturnPillEnabled(vals[40] != 0);
+        setAutoZramEnabled(vals[41] != 0);
+        if (shortcuts != null) setShortcutsSerialized(shortcuts);
+        setTimezoneOverride(timezoneOverride);
+        applyPersistedSettings();
     }
 
     /** Enforces persisted display, volume, driving and system settings on startup. */
@@ -2172,7 +2251,7 @@ public class HardwareControl {
         return runRootSetTime(targetMillis);
     }
 
-    private static boolean runSuCommand(String command) {
+    static boolean runSuCommand(String command) {
         Process process = null;
         try {
             ProcessBuilder pb = new ProcessBuilder("su", "-c", command);

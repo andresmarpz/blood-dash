@@ -258,7 +258,7 @@ priv fn draw_test_system(_s: SVTestState, mut v: ui.View<SVTestMsg>) {
 }
 
 priv fn draw_test_about(_s: SVTestState, mut v: ui.View<SVTestMsg>) {
-    draw_about_settings(mut v, "about")
+    draw_about_settings(mut v, "about", AboutSettingsProps {})
 }
 
 // ---------- Tests ----------
@@ -539,16 +539,17 @@ test "about settings renders spec sheet centered within pane bounds" {
     assert scene.rect_of(root.child("header").child("title")) is .Some
     assert scene.rect_of(root.child("header").child("version")) is .Some
     let specs = root.child("specs")
-    assert scene.rect_of(specs.child("processor")) is .Some
+    assert scene.rect_of(specs.child("device")) is .Some
+    assert scene.rect_of(specs.child("android")) is .Some
+    assert scene.rect_of(specs.child("kernel")) is .Some
+    assert scene.rect_of(specs.child("app_version")) is .Some
+    assert scene.rect_of(specs.child("wifi_ip")) is .Some
+    assert scene.rect_of(specs.child("storage")) is .Some
     assert scene.rect_of(specs.child("memory")) is .Some
-    assert scene.rect_of(specs.child("display")) is .Some
-    assert scene.rect_of(specs.child("wireless")) is .Some
-    assert scene.rect_of(specs.child("os")) is .Some
-    assert scene.rect_of(specs.child("firmware")) is .Some
     assert scene.rect_of(specs.child("engine")) is .Some
     assert scene.rect_of(root.child("license")) is .Some
 
     // Label column fixed at 160px
-    let lbl_col = specs.child("processor").child("lbl_col")
+    let lbl_col = specs.child("device").child("lbl_col")
     assert scene.rect_of(lbl_col) is .Some(r) && r.w == 160.0
 }

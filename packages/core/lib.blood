@@ -969,7 +969,7 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
     }
     provide { std.Unsafe } {
         match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-            let vals: [i32; 41] = [
+            let vals: [i32; 42] = [
                 rt.model.eq_preset_idx,
                 if rt.model.loudness { 1 } else { 0 },
                 rt.model.eq_bass,
@@ -1011,6 +1011,7 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
                 rt.model.speed_alert_kmh,
                 if rt.model.motion_lock_enabled { 1 } else { 0 },
                 if rt.model.return_pill_enabled { 1 } else { 0 },
+                if rt.model.auto_zram_enabled { 1 } else { 0 },
             ]
             let n = std.num.min<u64>(count.to_u64(), SETTINGS_COUNT)
             let src: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw<i32>(vals_ptr)
@@ -1029,6 +1030,70 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
             .Some(v) => v
             .None => 0
         }
+    }
+}
+
+/// Pushes 5-second live device telemetry; sets host_health_active and runs the Blood thermal guard.
+@export("dash_set_health")
+pub fn dash_set_health(
+    handle: u64,
+    ram_used_mb: i32,
+    ram_total_mb: i32,
+    zram_mb: i32,
+    storage_free_tenths: i32,
+    storage_total_tenths: i32,
+    cpu_freq_mhz: i32,
+    cpu_temp_c: i32,
+) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let ru = if ram_used_mb < 0 { 0 } else { ram_used_mb }
+        let rt_total = if ram_total_mb < 0 { 0 } else { ram_total_mb }
+        let used = if rt_total > 0 && ru > rt_total { rt_total } else { ru }
+        let zr = if zram_mb < 0 { 0 } else { zram_mb }
+        let st_total = if storage_total_tenths < 0 { 0 } else { storage_total_tenths }
+        let st_free = if storage_free_tenths < 0 { 0 } else if st_total > 0 && storage_free_tenths > st_total { st_total } else { storage_free_tenths }
+        let freq = if cpu_freq_mhz < 0 { 0 } else { cpu_freq_mhz }
+        let temp = if cpu_temp_c < -1 { -1 } else if cpu_temp_c > 200 { 200 } else { cpu_temp_c }
+        let changed = !rt.model.host_health_active
+            || rt.model.health_ram_used_mb != used
+            || rt.model.health_ram_total_mb != rt_total
+            || rt.model.health_zram_mb != zr
+            || rt.model.health_storage_free_tenths != st_free
+            || rt.model.health_storage_total_tenths != st_total
+            || rt.model.health_cpu_freq_mhz != freq
+            || rt.model.health_cpu_temp_c != temp
+        rt.model.host_health_active = true
+        rt.model.health_ram_used_mb = used
+        rt.model.health_ram_total_mb = rt_total
+        rt.model.health_zram_mb = zr
+        rt.model.health_storage_free_tenths = st_free
+        rt.model.health_storage_total_tenths = st_total
+        rt.model.health_cpu_freq_mhz = freq
+        rt.model.health_cpu_temp_c = temp
+        let thermal_changed = update_thermal_guard(mut rt.model)
+        if changed || thermal_changed {
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+/// Reports verified ADB-over-Wi-Fi state pushed back from Android after toggle/ACC-off.
+@export("dash_set_adb_wifi")
+pub fn dash_set_adb_wifi(handle: u64, enabled: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let e = enabled != 0
+        if rt.model.adb_wifi_enabled != e {
+            rt.model.adb_wifi_enabled = e
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
     }
 }
 
@@ -1371,6 +1436,36 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
                     rt.model.local_media_app = s
                     rt.scene.invalidate()
                 }
+            } else if slot == 32 {
+                rt.model.host_health_active = true
+                if rt.model.health_device != s {
+                    rt.model.health_device = s
+                    rt.scene.invalidate()
+                }
+            } else if slot == 33 {
+                rt.model.host_health_active = true
+                if rt.model.health_android != s {
+                    rt.model.health_android = s
+                    rt.scene.invalidate()
+                }
+            } else if slot == 34 {
+                rt.model.host_health_active = true
+                if rt.model.health_kernel != s {
+                    rt.model.health_kernel = s
+                    rt.scene.invalidate()
+                }
+            } else if slot == 35 {
+                rt.model.host_health_active = true
+                if rt.model.health_app_version != s {
+                    rt.model.health_app_version = s
+                    rt.scene.invalidate()
+                }
+            } else if slot == 36 {
+                rt.model.host_health_active = true
+                if rt.model.health_wifi_ip != s {
+                    rt.model.health_wifi_ip = s
+                    rt.scene.invalidate()
+                }
             }
             1
         }) {
@@ -1512,7 +1607,8 @@ priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
             || (m.settings_section == graphite.SettingsSection.SoundEq
                 && m.sound_tab == graphite.SoundTab.Volume)
             || (m.settings_section == graphite.SettingsSection.System
-                && m.system_tab == SystemTab.DateTime)
+                && (m.system_tab == SystemTab.DateTime
+                    || m.system_tab == SystemTab.Health))
             || (m.settings_section == graphite.SettingsSection.Connections
                 && (m.connections_sub == ConnectionsSubView.Wifi
                     || m.connections_sub == ConnectionsSubView.Overview
@@ -2229,9 +2325,9 @@ test "dock handle supports tap, swipe up to open, and outside tap to dismiss" {
     assert !m.dock_open
 }
 
-test "apply_persisted_settings populates and clamps all 41 slots" {
+test "apply_persisted_settings populates and clamps all 42 slots" {
     let m = DashModel.new()
-    let vals: [i32; 41] = [
+    let vals: [i32; 42] = [
         4, 0, -9, 2, 11, -5, 6,
         35, 60, 75, 20,
         90, 15, 0, 2, 70, 65,
@@ -2241,7 +2337,7 @@ test "apply_persisted_settings populates and clamps all 41 slots" {
         1, 2, 0,
         2, 1,
         80, 1,
-        1,
+        1, 1,
     ]
     apply_persisted_settings(mut m, vals)
     assert m.eq_preset_idx == 4
@@ -2285,10 +2381,11 @@ test "apply_persisted_settings populates and clamps all 41 slots" {
     assert m.speed_alert_kmh == 80
     assert m.motion_lock_enabled
     assert m.return_pill_enabled
+    assert m.auto_zram_enabled
     assert m.brightness == 15
 
     // Out-of-range clamping and night_dim=0 picking day_brightness
-    let clamped: [i32; 41] = [
+    let clamped: [i32; 42] = [
         99, 7, -40, 40, -13, -20, 20,
         -5, 140, 200, -1,
         150, -10, 5, 9, -20, 120,
@@ -2298,7 +2395,7 @@ test "apply_persisted_settings populates and clamps all 41 slots" {
         99, -5, 7,
         9, 1,
         200, 0,
-        2,
+        2, 1,
     ]
     apply_persisted_settings(mut m, clamped)
     assert m.eq_preset_idx == 8
@@ -2339,9 +2436,10 @@ test "apply_persisted_settings populates and clamps all 41 slots" {
     assert m.speed_alert_kmh == 120
     assert !m.motion_lock_enabled
     assert m.return_pill_enabled
+    assert m.auto_zram_enabled
     assert m.brightness == 100
 
-    let clamped_lo: [i32; 41] = [
+    let clamped_lo: [i32; 42] = [
         0, 1, 0, 0, 0, 0, 0,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -2351,7 +2449,7 @@ test "apply_persisted_settings populates and clamps all 41 slots" {
         -1, 4, 0,
         -4, 0,
         10, 1,
-        0,
+        0, 0,
     ]
     apply_persisted_settings(mut m, clamped_lo)
     assert m.volume_hud_pos == 0
@@ -2369,6 +2467,7 @@ test "apply_persisted_settings populates and clamps all 41 slots" {
     assert m.speed_alert_kmh == 0
     assert m.motion_lock_enabled
     assert !m.return_pill_enabled
+    assert !m.auto_zram_enabled
 }
 
 test "dash_set_settings ABI rejects null pointer and non-positive count" {

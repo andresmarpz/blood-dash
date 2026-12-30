@@ -8,12 +8,14 @@ pub const SETTINGS_CARD_INNER_W: f32 = 684.0
 pub enum SystemTab {
     General
     DateTime
+    Health
 }
 
 pub fn system_tab_label(tab: SystemTab) -> str {
     match tab {
         SystemTab.General => "General"
         SystemTab.DateTime => "Date & Time"
+        SystemTab.Health => "Health"
     }
 }
 
@@ -21,6 +23,7 @@ pub fn system_tab_key(tab: SystemTab) -> str {
     match tab {
         SystemTab.General => "general"
         SystemTab.DateTime => "datetime"
+        SystemTab.Health => "health"
     }
 }
 
@@ -2467,12 +2470,12 @@ priv fn system_tabs_inner<Msg: std.Clone>(
         text_trim: ui.TextTrim.Cap
     })
 
-    let tabs: [SystemTab; 2] = [SystemTab.General, SystemTab.DateTime]
-    let row_gap = if carplay_connected { 20.0 } else { 32.0 }
+    let tabs: [SystemTab; 3] = [SystemTab.General, SystemTab.DateTime, SystemTab.Health]
+    let row_gap = if carplay_connected { 14.0 } else { 24.0 }
     v.row(key, ui.Box { w: .Hug, h: .Hug, gap: row_gap, align: .Center }) { mut v =>
         v.row("tray", ui.Box { w: .Hug, h: .Hug, align: .Center, style: tray_st }) { mut v =>
             let i: u64 = 0u64
-            while i < 2u64 {
+            while i < 3u64 {
                 let tab = tabs[i]
                 let is_sel = tab == active
                 let item_st = if is_sel { selected_st } else { unselected_st }
@@ -2483,7 +2486,7 @@ priv fn system_tabs_inner<Msg: std.Clone>(
                 v.row(
                     tkey,
                     ui.Box {
-                        w: .Fixed { pt: 128.0 }
+                        w: .Fixed { pt: 104.0 }
                         h: .Fixed { pt: 40.0 }
                         align: .Center
                         justify: .Center
@@ -2870,7 +2873,284 @@ pub fn draw_datetime_settings<Msg: std.Clone>(
     }
 }
 
+// ---------- 5C. System Health & Tools ----------
+
+pub struct HealthSettingsProps {
+    pub ram_used_mb: i32 = 612
+    pub ram_total_mb: i32 = 1024
+    pub zram_mb: i32 = 512
+    pub storage_free_tenths: i32 = 184
+    pub storage_total_tenths: i32 = 320
+    pub cpu_temp_c: i32 = 54
+    pub cpu_freq_mhz: i32 = 1200
+    pub temp_fahrenheit: bool = false
+    pub auto_zram_enabled: bool = false
+    pub adb_wifi_enabled: bool = false
+    pub adb_wifi_endpoint: str = "Off"
+}
+
+pub struct HealthSettingsCallbacks<Msg> {
+    pub on_toggle_auto_zram: Msg
+    pub on_apply_zram: Msg
+    pub on_toggle_adb_wifi: Msg
+    pub on_export_diagnostics: Msg
+    pub on_backup_settings: Msg
+    pub on_restore_settings: Msg
+}
+
+priv fn health_temp_color(temp_c: i32) -> ui.Color {
+    if temp_c >= 85 {
+        graphite.c_danger()
+    } else if temp_c >= 78 {
+        ui.Color.srgb(0xF2u8, 0xB8u8, 0x5Cu8, 1.0)
+    } else {
+        graphite.c_ink()
+    }
+}
+
+priv fn health_value_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: str,
+    value_color: ui.Color,
+    divider: bool,
+) {
+    let outer = v.open_col(key, ui.Box { w: .Fill, h: .Hug })
+    defer v.end(move outer)
+    let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+    sv_draw_copy(mut v, label, "")
+    let val_st = v.style(ui.Style {
+        color: .Some(value_color)
+        font: graphite.font_mono(18.0)
+        text_trim: ui.TextTrim.Cap
+    })
+    v.text("val", value, val_st)
+    v.end(move r)
+    sv_draw_divider(mut v, divider)
+}
+
+/// Renders the scrollable `Health` live telemetry, memory and diagnostics pane.
+pub fn draw_health_settings<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: HealthSettingsProps,
+    cb: HealthSettingsCallbacks<Msg>,
+) {
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    defer v.end(move root)
+    let card_st = sv_group_style(mut v)
+    let note_st = v.style(ui.Style {
+        color: .Some(graphite.c_muted())
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    // Group: Live health
+    {
+        let grp = v.open_col("live", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Live health")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+
+        {
+            let ram = v.open_col("ram", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 10.0 } })
+            let ram_hdr = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "RAM", "")
+            let ram_val_st = v.style(ui.Style {
+                color: .Some(graphite.c_ink())
+                font: graphite.font_mono(18.0)
+                text_trim: ui.TextTrim.Cap
+            })
+            v.text("val", format_health_ram(props.ram_used_mb, props.ram_total_mb), ram_val_st)
+            v.end(move ram_hdr)
+            let track_st = v.style(ui.Style {
+                bg: .Some(graphite.c_progress_track())
+                corners: ui.CornerShape.Capsule
+            })
+            let fill_st = v.style(ui.Style {
+                bg: .Some(graphite.c_progress_fill())
+                corners: ui.CornerShape.Capsule
+            })
+            let total_mb = if props.ram_total_mb <= 0 { 1 } else { props.ram_total_mb }
+            let used_mb = clamp_i32_local(props.ram_used_mb, 0, total_mb)
+            let fill_w = 684.0 * used_mb.to_f32() / total_mb.to_f32()
+            if fill_w < 0.0 { fill_w = 0.0 }
+            let track = v.open_row("track", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, style: track_st })
+            if fill_w > 0.0 {
+                v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 8.0 }, style: fill_st })
+            }
+            v.end(move track)
+            v.end(move ram)
+            sv_draw_divider(mut v, true)
+        }
+
+        health_value_row(mut v, "zram", "ZRAM", format_health_zram(props.zram_mb), graphite.c_ink(), true)
+        health_value_row(
+            mut v,
+            "storage",
+            "Internal storage",
+            format_health_storage(props.storage_free_tenths, props.storage_total_tenths),
+            graphite.c_ink(),
+            true,
+        )
+        health_value_row(
+            mut v,
+            "temp",
+            "SoC temperature",
+            format_health_temp(props.cpu_temp_c, props.temp_fahrenheit),
+            health_temp_color(props.cpu_temp_c),
+            true,
+        )
+        health_value_row(
+            mut v,
+            "cpu",
+            "CPU frequency",
+            format_health_cpu_freq(props.cpu_freq_mhz),
+            graphite.c_ink(),
+            false,
+        )
+        let note_row = v.open_row("note_row", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center })
+        v.text("note", "Live while foregrounded · refreshes every 5 s", note_st)
+        v.end(move note_row)
+    }
+
+    // Group: Memory & stability
+    {
+        let grp = v.open_col("memory", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Memory & stability")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        {
+            let outer = v.open_col("auto_zram", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Auto-ZRAM & OOM guard", "Configure 512 MB ZRAM and protect from OOM on boot")
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            graphite.toggle(mut v, "sw", props.auto_zram_enabled, cb.on_toggle_auto_zram.clone())
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, true)
+        }
+        {
+            let outer = v.open_col("apply_zram", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Apply ZRAM now", "Runs in background · reports root status")
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            graphite.compact_button(
+                mut v,
+                "apply_btn",
+                "Apply now",
+                graphite.CompactTone.Primary,
+                false,
+                0.0,
+                false,
+                cb.on_apply_zram.clone(),
+            )
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, false)
+        }
+    }
+
+    // Group: Developer & diagnostics
+    {
+        let grp = v.open_col("dev", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Developer & diagnostics")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        {
+            let outer = v.open_col("adb_wifi", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "ADB over Wi-Fi", props.adb_wifi_endpoint.clone())
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            graphite.toggle(mut v, "sw", props.adb_wifi_enabled, cb.on_toggle_adb_wifi.clone())
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, true)
+        }
+        {
+            let outer = v.open_col("export_diag", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Diagnostics bundle", "Device, memory, thermal snapshot and scrubbed logs")
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            graphite.compact_button(
+                mut v,
+                "export_btn",
+                "Export",
+                graphite.CompactTone.Normal,
+                false,
+                0.0,
+                false,
+                cb.on_export_diagnostics.clone(),
+            )
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, true)
+        }
+        {
+            let outer = v.open_col("backup", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Backup settings", "Save non-secret settings to USB or Downloads")
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            graphite.compact_button(
+                mut v,
+                "backup_btn",
+                "Back up",
+                graphite.CompactTone.Normal,
+                false,
+                0.0,
+                false,
+                cb.on_backup_settings.clone(),
+            )
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, true)
+        }
+        {
+            let outer = v.open_col("restore", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Restore settings", "Load blood-dash-settings.json (confirm required)")
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            graphite.compact_button(
+                mut v,
+                "restore_btn",
+                "Restore",
+                graphite.CompactTone.Normal,
+                false,
+                0.0,
+                false,
+                cb.on_restore_settings.clone(),
+            )
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, false)
+        }
+    }
+}
+
 // ---------- 6. About ----------
+
+pub struct AboutSettingsProps {
+    pub device: str = "K2001N · Allwinner T3"
+    pub android: str = "Android 7.1.1 · API 25 · armeabi-v7a"
+    pub kernel: str = "Linux 3.10.65"
+    pub app_version: str = "0.3.0"
+    pub wifi_ip: str = "192.168.1.42"
+    pub storage_free_tenths: i32 = 184
+    pub storage_total_tenths: i32 = 320
+    pub ram_used_mb: i32 = 612
+    pub ram_total_mb: i32 = 1024
+    pub zram_mb: i32 = 512
+}
 
 priv fn about_spec_row<Msg>(
     mut v: ui.View<Msg>,
@@ -2890,8 +3170,8 @@ priv fn about_spec_row<Msg>(
     }
 }
 
-/// Renders the centered `About` hardware and software spec sheet.
-pub fn draw_about_settings<Msg>(mut v: ui.View<Msg>, key: str) {
+/// Renders the centered `About` live hardware and software spec sheet.
+pub fn draw_about_settings<Msg>(mut v: ui.View<Msg>, key: str, props: AboutSettingsProps) {
     let title_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
         font: settings_font_sized(38.0, ui.FACE_SEMIBOLD, -0.03)
@@ -2926,22 +3206,36 @@ pub fn draw_about_settings<Msg>(mut v: ui.View<Msg>, key: str) {
             h: .Fill
             align: .Center
             justify: .SpaceBetween
-            pad: ui.Insets.xy(0.0, 12.0)
+            pad: ui.Insets.xy(0.0, 10.0)
         },
     ) { mut v =>
-        v.col("header", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        v.col("header", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
             v.text("title", "blood-dash", title_st)
-            v.text("version", "Version 0.3.0", version_st)
+            v.text("version", "Version ${props.app_version}", version_st)
         }
 
-        v.col("specs", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
-            about_spec_row(mut v, "processor", "Processor", "K2001N · Allwinner T3 · Quad Cortex-A7", lbl_st, val_st)
-            about_spec_row(mut v, "memory", "Memory", "2 GB RAM · 512 MB ZRAM · 32 GB eMMC", lbl_st, val_st)
-            about_spec_row(mut v, "display", "Display", "1024 × 600 · 160 dpi · OpenGL ES 2.0", lbl_st, val_st)
-            about_spec_row(mut v, "wireless", "Wireless", "XR829 · Wi-Fi and Bluetooth", lbl_st, val_st)
-            v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 12.0 })
-            about_spec_row(mut v, "os", "Operating system", "Android 7.1.1 · API 25 · Linux 3.10.65", lbl_st, val_st)
-            about_spec_row(mut v, "firmware", "Firmware", "K2001N_JYT_S212303 · ZLink 5.2.72", lbl_st, val_st)
+        v.col("specs", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 9.0 }) { mut v =>
+            about_spec_row(mut v, "device", "Device", props.device.clone(), lbl_st, val_st)
+            about_spec_row(mut v, "android", "Android / ABI", props.android.clone(), lbl_st, val_st)
+            about_spec_row(mut v, "kernel", "Kernel", props.kernel.clone(), lbl_st, val_st)
+            about_spec_row(mut v, "app_version", "App version", props.app_version.clone(), lbl_st, val_st)
+            about_spec_row(mut v, "wifi_ip", "Wi-Fi IP", props.wifi_ip.clone(), lbl_st, val_st)
+            about_spec_row(
+                mut v,
+                "storage",
+                "Storage",
+                format_health_storage(props.storage_free_tenths, props.storage_total_tenths),
+                lbl_st,
+                val_st,
+            )
+            about_spec_row(
+                mut v,
+                "memory",
+                "Memory",
+                format_health_memory_summary(props.ram_used_mb, props.ram_total_mb, props.zram_mb),
+                lbl_st,
+                val_st,
+            )
             about_spec_row(mut v, "engine", "Engine", "Blood 0.0.27 · Native ARMv7 · Graphite UI", lbl_st, val_st)
         }
 

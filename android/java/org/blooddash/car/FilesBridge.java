@@ -553,6 +553,11 @@ public class FilesBridge {
         }
     }
 
+    /** Returns the currently mounted USB storage root, or null when none is mounted. */
+    public static File getMountedUsbRoot() {
+        return resolveUsbRoot();
+    }
+
     private static File resolveUsbRoot() {
         // Scan /mnt/usb_storage*, /mnt/media_rw/*, and /storage/* (excluding emulated/self).
         File found = scanUsbParent(new File("/mnt"), "usb_storage", true);

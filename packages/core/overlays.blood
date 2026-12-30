@@ -349,6 +349,7 @@ pub enum ConfirmKind {
     ResetBtModule
     MotionLockOverride
     EjectUsb
+    RestoreSettings
 }
 
 pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
@@ -363,6 +364,7 @@ pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
         ConfirmKind.ResetBtModule => "Reset Bluetooth module?"
         ConfirmKind.MotionLockOverride => "Driving safety lock"
         ConfirmKind.EjectUsb => "Eject USB drive?"
+        ConfirmKind.RestoreSettings => "Restore settings?"
     }
 }
 
@@ -378,6 +380,7 @@ pub fn confirm_body(kind: ConfirmKind) -> str {
         ConfirmKind.ResetBtModule => "The Bluetooth module will restart and disconnect active phones."
         ConfirmKind.MotionLockOverride => "Controls that need attention are locked above 15 km/h. Unlock only when you are a passenger."
         ConfirmKind.EjectUsb => "USB storage will be unmounted. Close open files before removing the drive."
+        ConfirmKind.RestoreSettings => "Settings from blood-dash-settings.json will replace current audio, display and system preferences."
     }
 }
 
@@ -393,12 +396,13 @@ pub fn confirm_button_label(kind: ConfirmKind) -> str {
         ConfirmKind.ResetBtModule => "Reset"
         ConfirmKind.MotionLockOverride => "I'm a passenger (unlock)"
         ConfirmKind.EjectUsb => "Eject"
+        ConfirmKind.RestoreSettings => "Restore"
     }
 }
 
 pub fn confirm_button_tone(kind: ConfirmKind) -> graphite.CompactTone {
     match kind {
-        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule | ConfirmKind.EjectUsb => graphite.CompactTone.Danger
+        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule | ConfirmKind.EjectUsb | ConfirmKind.RestoreSettings => graphite.CompactTone.Danger
         ConfirmKind.MotionLockOverride => graphite.CompactTone.Primary
         _ => graphite.CompactTone.Primary
     }
@@ -889,6 +893,7 @@ pub struct QuickShadeProps {
     pub shade_slots: [i32; 4] = [0, 1, 2, 3]
     pub notifs: Vec<NotifItem> = []
     pub notif_access_granted: bool = true
+    pub telemetry: str = ""
 }
 
 pub struct QuickShadeCallbacks<Msg> {
@@ -1042,7 +1047,7 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
         border_w: 1.0
         border: .Some(c_overlay_border())
         radius: graphite.RADIUS_PANEL
-        pad: ui.Insets.all(20.0)
+        pad: ui.Insets.all(16.0)
         shadow_blur: 20.0
         shadow_dy: 8.0
         shadow_alpha: 0.45
@@ -1096,7 +1101,7 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     let band = v.open_row("band", ui.Box { w: .Fill, h: .Hug, align: .Start })
     overlay_scrim_band(mut v, "scrim_left", cb.on_close.clone())
 
-    let card = v.open_col("card", ui.Box { w: .Fixed { pt: 960.0 }, h: .Hug, gap: 16.0, style: card_st })
+    let card = v.open_col("card", ui.Box { w: .Fixed { pt: 960.0 }, h: .Hug, gap: 10.0, style: card_st })
 
     // 1. Header row: clock + date on left, Settings + Power on right
     let hdr = v.open_row(
@@ -1378,7 +1383,19 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     }
     v.end(move notif_sec)
 
-    // 5. Bottom grab handle row
+    // 5. Mono live telemetry footer (omitted fields keep the line clean)
+    if props.telemetry.len() > 0u64 {
+        let tele_st = v.style(ui.Style {
+            color: .Some(graphite.c_quiet())
+            font: graphite.font_mono(14.0)
+            text_trim: ui.TextTrim.Cap
+        })
+        let foot = v.open_row("telemetry", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center })
+        v.text("txt", props.telemetry.clone(), tele_st)
+        v.end(move foot)
+    }
+
+    // 6. Bottom grab handle row
     shade_grab_handle(mut v, "grab_row", cb.on_close.clone())
 
     v.end(move card)

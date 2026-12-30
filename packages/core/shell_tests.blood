@@ -599,7 +599,7 @@ test "MediaSession arbitration routes HomePlayer controls and swipes to local me
 }
 
 test "return_pill_enabled persists 1-for-1 in slot 41 and Display toggle/status wire actions" {
-    assert SETTINGS_COUNT == 41u64
+    assert SETTINGS_COUNT == 42u64
     let m = DashModel.new()
     assert !m.return_pill_enabled
     assert model_return_pill_status(m) == "Off"
@@ -623,8 +623,8 @@ test "return_pill_enabled persists 1-for-1 in slot 41 and Display toggle/status 
     }) { .Some(v) => v, .None => false }
     assert active_status
 
-    // All 41 slots accepted through dash_set_settings; slot 40/41 controls return_pill_enabled.
-    let vals: [i32; 41] = [
+    // All 42 slots accepted through dash_set_settings; slot 40/41 controls return_pill_enabled and slot 42 auto_zram_enabled.
+    let vals: [i32; 42] = [
         0, 1, 6, -3, 3, -2, 3,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -634,7 +634,7 @@ test "return_pill_enabled persists 1-for-1 in slot 41 and Display toggle/status 
         0, 0, 1,
         0, 1,
         0, 1,
-        1,
+        1, 0,
     ]
     provide { std.Unsafe } {
         let ptr = match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| rt.last_cmd_payload_ptr) {
@@ -644,7 +644,7 @@ test "return_pill_enabled persists 1-for-1 in slot 41 and Display toggle/status 
         assert ptr != 0u64
         let dst = std.ffi.MutPtr.from_raw<i32>(ptr)
         let i = 0u64
-        while i < 41u64 {
+        while i < 42u64 {
             dst.add(i).write(vals[i])
             i += 1u64
         }
@@ -653,7 +653,7 @@ test "return_pill_enabled persists 1-for-1 in slot 41 and Display toggle/status 
         .Some(v) => v
         .None => 0u64
     }
-    assert dash_set_settings(h, ptr_all, 41) == 1
+    assert dash_set_settings(h, ptr_all, 42) == 1
     let enabled_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.return_pill_enabled) {
         .Some(v) => v
         .None => false
