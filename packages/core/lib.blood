@@ -141,6 +141,145 @@ pub fn dash_set_playback_pos(handle: u64, elapsed_s: i32, duration_s: i32) -> i3
     }
 }
 
+@export("dash_set_wifi")
+pub fn dash_set_wifi(
+    handle: u64,
+    enabled: i32,
+    connected: i32,
+    signal: i32,
+    count: i32,
+    saved_mask: i32,
+    conn_idx: i32,
+) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let en = enabled != 0
+        let conn = connected != 0
+        let sig = if signal < 0 { 0 } else if signal > 4 { 4 } else { signal }
+        let cnt = if count < 0 { 0 } else if count > 4 { 4 } else { count }
+        let cidx = if conn_idx < -1 { -1 } else if conn_idx > 3 { 3 } else { conn_idx }
+        if rt.model.wifi_enabled != en
+            || rt.model.wifi_connected != conn
+            || rt.model.wifi_signal != sig
+            || rt.model.wifi_scan_count != cnt
+            || rt.model.wifi_saved_mask != saved_mask
+            || rt.model.wifi_conn_idx != cidx
+        {
+            rt.model.wifi_enabled = en
+            rt.model.wifi_connected = conn
+            rt.model.wifi_signal = sig
+            rt.model.wifi_scan_count = cnt
+            rt.model.wifi_saved_mask = saved_mask
+            rt.model.wifi_conn_idx = cidx
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+priv fn read_utf8_ptr(ptr: u64, len: i32, max_len: u64) -> str needs { std.Unsafe } {
+    if len <= 0 || ptr == 0u64 { return "" }
+    let n = std.num.min<u64>(len.to_u64(), max_len)
+    let buf: Vec<u8> = Vec.with_capacity<u8>(n)
+    let src: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw<u8>(ptr)
+    let i = 0u64
+    while i < n {
+        buf.push(src.add(i).read())
+        i += 1u64
+    }
+    try {
+        std.text.from_utf8_slice(buf.view_of())?
+    } catch {
+        std.Malformed => ""
+    }
+}
+
+@export("dash_files_begin")
+pub fn dash_files_begin(
+    handle: u64,
+    root_id: i32,
+    usb_mounted: i32,
+    subpath_ptr: u64,
+    subpath_len: i32,
+    free_ptr: u64,
+    free_len: i32,
+) -> i32 {
+    if subpath_len < 0 || (subpath_len > 0 && subpath_ptr == 0u64) { return 0 }
+    if free_len < 0 || (free_len > 0 && free_ptr == 0u64) { return 0 }
+    provide { std.Unsafe } {
+        match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+            let subpath = read_utf8_ptr(subpath_ptr, subpath_len, 512u64)
+            let free = read_utf8_ptr(free_ptr, free_len, 64u64)
+            FilesModel.begin_host(
+                mut rt.model.files,
+                storage_root_from_id(root_id),
+                usb_mounted != 0,
+                subpath,
+                free,
+            )
+            1
+        }) {
+            .Some(v) => v
+            .None => 0
+        }
+    }
+}
+
+@export("dash_files_push_entry")
+pub fn dash_files_push_entry(
+    handle: u64,
+    kind_id: i32,
+    name_ptr: u64,
+    name_len: i32,
+    meta_ptr: u64,
+    meta_len: i32,
+    host_idx: i32,
+) -> i32 {
+    if name_len < 0 || (name_len > 0 && name_ptr == 0u64) { return 0 }
+    if meta_len < 0 || (meta_len > 0 && meta_ptr == 0u64) { return 0 }
+    provide { std.Unsafe } {
+        match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+            let name = read_utf8_ptr(name_ptr, name_len, 256u64)
+            let meta = read_utf8_ptr(meta_ptr, meta_len, 64u64)
+            FilesModel.push_host_entry(
+                mut rt.model.files,
+                file_kind_from_id(kind_id),
+                name,
+                meta,
+                host_idx,
+            )
+            1
+        }) {
+            .Some(v) => v
+            .None => 0
+        }
+    }
+}
+
+@export("dash_files_commit")
+pub fn dash_files_commit(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        FilesModel.commit_host(mut rt.model.files)
+        rt.scene.invalidate()
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_files_is_host_selected")
+pub fn dash_files_is_host_selected(handle: u64, host_idx: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |rt| {
+        if FilesModel.is_host_selected(rt.model.files, host_idx) { 1 } else { 0 }
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
 @export("dash_set_settings")
 pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
     if count <= 0 || vals_ptr == 0u64 {
@@ -246,7 +385,7 @@ pub fn dash_set_clock(handle: u64, hour: i32, minute: i32, weekday: i32, month: 
     }
 }
 
-/// String slots: 0 = bt_device, 1 = track_title, 2 = track_artist, 3 = status_toast, 4 = call_caller, 5..8 = paired_phones[0..3].
+/// String slots: 0 = bt_device, 1 = track_title, 2 = track_artist, 3 = status_toast, 4 = call_caller, 5..8 = paired_phones[0..3], 9 = wifi_ssid, 10..13 = wifi_scan_ssids[0..3].
 @export("dash_set_string")
 pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
     if len < 0 || (len > 0 && ptr == 0u64) { return 0 }
@@ -296,6 +435,17 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
                 let idx = (slot - 5).to_u64()
                 if rt.model.paired_phones[idx] != s {
                     rt.model.paired_phones[idx] = s
+                    rt.scene.invalidate()
+                }
+            } else if slot == 9 {
+                if rt.model.wifi_ssid != s {
+                    rt.model.wifi_ssid = s
+                    rt.scene.invalidate()
+                }
+            } else if slot >= 10 && slot <= 13 {
+                let idx = (slot - 10).to_u64()
+                if rt.model.wifi_scan_ssids[idx] != s {
+                    rt.model.wifi_scan_ssids[idx] = s
                     rt.scene.invalidate()
                 }
             }
@@ -981,4 +1131,320 @@ test "toggle call mute emits ACTION_CALL_MUTE 7003 and connections renders live 
     assert sc.rect_of(bt_card.child("phone_1")) is .Some
     assert sc.rect_of(bt_card.child("phone_2")) is .Some
     assert sc.rect_of(bt_card.child("phone_3")) is .None
+}
+
+test "dash_set_wifi updates and clamps signal, scan count, and connected index" {
+    let h = dash_init(1024, 600)
+    assert dash_set_wifi(h, 1, 1, 4, 3, 5, 2) == 1
+    let ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.wifi_enabled
+            && rt.model.wifi_connected
+            && rt.model.wifi_signal == 4
+            && rt.model.wifi_scan_count == 3
+            && rt.model.wifi_saved_mask == 5
+            && rt.model.wifi_conn_idx == 2
+    }) { .Some(v) => v, .None => false }
+    assert ok
+
+    // Clamp high values
+    assert dash_set_wifi(h, 0, 0, 99, 12, 15, 9) == 1
+    let hi = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.wifi_enabled
+            && !rt.model.wifi_connected
+            && rt.model.wifi_signal == 4
+            && rt.model.wifi_scan_count == 4
+            && rt.model.wifi_saved_mask == 15
+            && rt.model.wifi_conn_idx == 3
+    }) { .Some(v) => v, .None => false }
+    assert hi
+
+    // Clamp low values
+    assert dash_set_wifi(h, 1, 0, -5, -2, 0, -9) == 1
+    let lo = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.wifi_enabled
+            && !rt.model.wifi_connected
+            && rt.model.wifi_signal == 0
+            && rt.model.wifi_scan_count == 0
+            && rt.model.wifi_saved_mask == 0
+            && rt.model.wifi_conn_idx == -1
+    }) { .Some(v) => v, .None => false }
+    assert lo
+}
+
+test "wifi actions emit 7100, 7101, 7102, and 7110..7113" {
+    let m = DashModel.new()
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    on(mut m, DashMsg.ToggleWifi, mut cmds)
+    assert !m.wifi_enabled
+    assert m.pending_actions[0u64] == ACTION_WIFI_OFF
+    assert ACTION_WIFI_OFF == 7100
+
+    on(mut m, DashMsg.ToggleWifi, mut cmds)
+    assert m.wifi_enabled
+    assert m.pending_actions[1u64] == ACTION_WIFI_ON
+    assert ACTION_WIFI_ON == 7101
+
+    on(mut m, DashMsg.ScanWifi, mut cmds)
+    assert m.pending_actions[2u64] == ACTION_WIFI_SCAN
+    assert ACTION_WIFI_SCAN == 7102
+
+    on(mut m, DashMsg.ConnectWifi { idx: 0 }, mut cmds)
+    on(mut m, DashMsg.ConnectWifi { idx: 3 }, mut cmds)
+    on(mut m, DashMsg.ConnectWifi { idx: -4 }, mut cmds)
+    on(mut m, DashMsg.ConnectWifi { idx: 9 }, mut cmds)
+    assert m.pending_actions[3u64] == 7110
+    assert m.pending_actions[4u64] == 7113
+    assert m.pending_actions[5u64] == 7110
+    assert m.pending_actions[6u64] == 7113
+}
+
+test "connections wifi renders live networks and dispatches toggle, scan, and connect" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.Connections
+    m.connections_sub = ConnectionsSubView.Wifi
+    m.wifi_enabled = true
+    m.wifi_connected = true
+    m.wifi_ssid = "AndroidWifi"
+    m.wifi_scan_count = 3
+    m.wifi_scan_ssids = ["AndroidWifi", "Home-5G", "Cafe-Open", ""]
+    m.wifi_saved_mask = 3
+    m.wifi_conn_idx = 0
+
+    step_home(mut sc, m, mut sh, txt)
+    let wifi_root = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("connections")
+    let top_card = wifi_root.child("wifi_grp").child("card")
+    let net_card = wifi_root.child("networks_grp").child("card")
+    assert sc.rect_of(net_card.child("net_0")) is .Some
+    assert sc.rect_of(net_card.child("net_1")) is .Some
+    assert sc.rect_of(net_card.child("net_2")) is .Some
+    assert sc.rect_of(net_card.child("net_3")) is .None
+
+    let scan_id = top_card.child("current").child("row").child("end").child("choose_btn")
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: scan_id })
+    assert m.pending_actions[0u64] == ACTION_WIFI_SCAN
+
+    let net2_id = net_card.child("net_2").child("row")
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: net2_id })
+    assert m.pending_actions[1u64] == ACTION_WIFI_CONNECT_BASE + 2
+
+    let sw_id = top_card.child("current").child("row").child("end").child("wifi_sw")
+    dispatch_dash(mut sc, mut m, ui.Input.Activate { id: sw_id })
+    assert !m.wifi_enabled
+    assert m.pending_actions[2u64] == ACTION_WIFI_OFF
+
+    // Turning Wi-Fi off hides the scanned network list card
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(wifi_root.child("networks_grp")) is .None
+}
+
+test "files host-backed actions emit root, nav up, open, copy, and delete codes" {
+    let m = DashModel.new()
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    // Opening Files emits ACTION_FILES_OPEN_ROOT_BASE + current root id (Internal=0)
+    on(mut m, DashMsg.OpenFiles, mut cmds)
+    assert m.screen == Screen.Files
+    assert m.pending_actions[0u64] == ACTION_FILES_OPEN_ROOT_BASE
+    assert ACTION_FILES_OPEN_ROOT_BASE == 7200
+
+    // Switching root emits 7200 + root_id (UsbDrive=1)
+    on(mut m, DashMsg.FilesSelectRoot { root: StorageRoot.UsbDrive }, mut cmds)
+    assert m.pending_actions[1u64] == 7201
+
+    // Enter host-backed mode inside a subfolder; Back emits ACTION_FILES_NAV_UP (7210)
+    FilesModel.begin_host(mut m.files, .UsbDrive, true, "Music", "12.0 GB free")
+    FilesModel.push_host_entry(mut m.files, .Audio, "Zed.mp3", "5 MB", 0)
+    FilesModel.push_host_entry(mut m.files, .Folder, "Albums", "2 items", 1)
+    FilesModel.commit_host(mut m.files)
+
+    on(mut m, DashMsg.BackHome, mut cmds)
+    assert m.screen == Screen.Files
+    assert m.pending_actions[2u64] == ACTION_FILES_NAV_UP
+    assert ACTION_FILES_NAV_UP == 7210
+
+    // Tapping sorted row 0 ("Albums", host_idx=1) in normal mode emits 7221
+    on(mut m, DashMsg.FilesRowClick { idx: 0u64 }, mut cmds)
+    assert m.pending_actions[3u64] == ACTION_FILES_OPEN_ENTRY_BASE + 1
+
+    // Select sorted row 1 ("Zed.mp3", host_idx=0) and confirm copy to Downloads (id=2)
+    m.files.select_mode = true
+    on(mut m, DashMsg.FilesRowClick { idx: 1u64 }, mut cmds)
+    assert FilesModel.is_host_selected(m.files, 0)
+    assert !FilesModel.is_host_selected(m.files, 1)
+    on(mut m, DashMsg.FilesPickCopyTarget { root: StorageRoot.Downloads }, mut cmds)
+    on(mut m, DashMsg.FilesOpenCopy, mut cmds)
+    assert m.files.modal == FilesModal.CopyDest
+    on(mut m, DashMsg.FilesConfirmCopy, mut cmds)
+    assert m.files.modal == FilesModal.None
+    assert m.pending_actions[4u64] == 7302
+    // Selection preserved until Java reads it and refreshes via dash_files_begin
+    assert FilesModel.is_host_selected(m.files, 0)
+
+    // Confirm delete emits 7310 and preserves selection until host refreshes
+    on(mut m, DashMsg.FilesOpenDelete, mut cmds)
+    assert m.files.modal == FilesModal.DeleteConfirm
+    on(mut m, DashMsg.FilesConfirmDelete, mut cmds)
+    assert m.files.modal == FilesModal.None
+    assert m.pending_actions[5u64] == ACTION_FILES_DELETE
+    assert ACTION_FILES_DELETE == 7310
+    assert FilesModel.is_host_selected(m.files, 0)
+
+    // At root (subpath == ""), Back returns Home
+    FilesModel.begin_host(mut m.files, .UsbDrive, true, "", "12.0 GB free")
+    on(mut m, DashMsg.BackHome, mut cmds)
+    assert m.screen == Screen.Home
+}
+
+test "dash_files FFI begin/push/commit/is_host_selected guards and sorting" {
+    let h = dash_init(1024, 600)
+    assert dash_files_begin(h, 0, 1, 1u64, -1, 0u64, 0) == 0
+    assert dash_files_begin(h, 0, 1, 0u64, 4, 0u64, 0) == 0
+    assert dash_files_push_entry(h, 0, 0u64, 4, 0u64, 0, 0) == 0
+    assert dash_files_begin(h, 1, 0, 0u64, 0, 0u64, 0) == 1
+    assert dash_files_commit(h) == 1
+    assert dash_files_is_host_selected(h, 0) == 0
+
+    let state_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.files.host_backed
+            && rt.model.files.root == StorageRoot.UsbDrive
+            && !rt.model.files.usb_mounted
+            && rt.model.files.entries.len() == 0u64
+    }) { .Some(v) => v, .None => false }
+    assert state_ok
+}
+
+test "all 12 AppId tiles dispatch exact native screens or Android action codes" {
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    // Native Blood screens
+    let m_settings = DashModel.new()
+    m_settings.dock_open = true
+    m_settings.connections_sub = ConnectionsSubView.Wifi
+    on(mut m_settings, DashMsg.LaunchApp { app: graphite.AppId.Settings }, mut cmds)
+    assert !m_settings.dock_open
+    assert m_settings.screen == Screen.Settings
+    assert m_settings.connections_sub == ConnectionsSubView.Overview
+    assert m_settings.pending_actions.len() == 0u64
+
+    let m_eq = DashModel.new()
+    m_eq.dock_open = true
+    m_eq.settings_section = graphite.SettingsSection.Display
+    m_eq.sound_tab = graphite.SoundTab.Balance
+    m_eq.eq_presets_open = true
+    on(mut m_eq, DashMsg.LaunchApp { app: graphite.AppId.Equalizer }, mut cmds)
+    assert !m_eq.dock_open
+    assert m_eq.screen == Screen.Settings
+    assert m_eq.settings_section == graphite.SettingsSection.SoundEq
+    assert m_eq.sound_tab == graphite.SoundTab.Eq
+    assert !m_eq.eq_presets_open
+    assert m_eq.pending_actions.len() == 0u64
+
+    let m_files = DashModel.new()
+    m_files.dock_open = true
+    on(mut m_files, DashMsg.LaunchApp { app: graphite.AppId.Files }, mut cmds)
+    assert !m_files.dock_open
+    assert m_files.screen == Screen.Files
+    assert m_files.pending_actions.len() == 1u64
+    assert m_files.pending_actions[0u64] == ACTION_FILES_OPEN_ROOT_BASE
+
+    // External Android apps
+    let external: [(graphite.AppId, i32); 9] = [
+        (graphite.AppId.CarPlay, ACTION_CARPLAY),
+        (graphite.AppId.YouTube, ACTION_VIDEO),
+        (graphite.AppId.NewPipe, ACTION_APP_NEWPIPE),
+        (graphite.AppId.Maps, ACTION_APP_MAPS),
+        (graphite.AppId.Music, ACTION_APP_MUSIC),
+        (graphite.AppId.Gallery, ACTION_APP_GALLERY),
+        (graphite.AppId.Calendar, ACTION_APP_CALENDAR),
+        (graphite.AppId.Clock, ACTION_APP_CLOCK),
+        (graphite.AppId.Terminal, ACTION_APP_TERMINAL),
+    ]
+    assert ACTION_CARPLAY == 1
+    assert ACTION_VIDEO == 2
+    assert ACTION_APP_NEWPIPE == 7401
+    assert ACTION_APP_MAPS == 7402
+    assert ACTION_APP_MUSIC == 7403
+    assert ACTION_APP_GALLERY == 7404
+    assert ACTION_APP_CALENDAR == 7405
+    assert ACTION_APP_CLOCK == 7406
+    assert ACTION_APP_TERMINAL == 7407
+
+    let i: i32 = 0
+    while i < 9 {
+        let (app, expected_code) = external[i.to_u64()]
+        let m = DashModel.new()
+        m.screen = Screen.AppLibrary
+        m.dock_open = true
+        on(mut m, DashMsg.LaunchApp { app }, mut cmds)
+        assert !m.dock_open
+        assert m.screen == Screen.AppLibrary
+        assert m.pending_actions.len() == 1u64
+        assert m.pending_actions[0u64] == expected_code
+        i += 1
+    }
+}
+
+test "status_toast renders non-blocking Graphite pill overlay when non-empty" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+
+    // Empty toast renders no overlay
+    step_home(mut sc, m, mut sh, txt)
+    let toast_id = ui.key("home_stack").child("status_toast_overlay")
+    let pill_id = toast_id.child("pill")
+    let home_root = ui.key("home_stack").child("root")
+    let home_r_empty = rect_of_dash(sc, home_root)
+    assert sc.rect_of(toast_id) is .None
+    assert sc.rect_of(pill_id) is .None
+
+    // Non-empty toast renders pill near bottom-center without shifting Home layout
+    m.status_toast = "Maps not installed"
+    step_home(mut sc, m, mut sh, txt)
+    let home_r_toast = rect_of_dash(sc, home_root)
+    assert home_r_toast.x == home_r_empty.x
+    assert home_r_toast.y == home_r_empty.y
+    assert home_r_toast.w == home_r_empty.w
+    assert home_r_toast.h == home_r_empty.h
+    match sc.rect_of(pill_id) {
+        .Some(r) => {
+            assert r.w > 80.0
+            assert r.h >= 30.0
+            let cx = r.x + r.w * 0.5
+            assert cx > 460.0 && cx < 564.0
+            assert r.y > 480.0 && r.y + r.h <= 580.0
+        }
+        .None => assert false
+    }
+
+    // Toast also renders over AppLibrary and clears cleanly when empty
+    m.screen = Screen.AppLibrary
+    let app_toast_id = ui.key("app_lib_stack").child("status_toast_overlay")
+    let app_pill_id = app_toast_id.child("pill")
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(app_pill_id) is .Some
+    assert sc.rect_of(ui.key("app_lib_stack").child("app_lib")) is .Some
+
+    m.status_toast = ""
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(app_toast_id) is .None
+    assert sc.rect_of(app_pill_id) is .None
+
+    // Toast also renders over Settings and Files
+    m.status_toast = "Clock not installed"
+    m.screen = Screen.Settings
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("settings_stack").child("status_toast_overlay").child("pill")) is .Some
+
+    m.screen = Screen.Files
+    step_home(mut sc, m, mut sh, txt)
+    assert sc.rect_of(ui.key("files_stack").child("status_toast_overlay").child("pill")) is .Some
 }

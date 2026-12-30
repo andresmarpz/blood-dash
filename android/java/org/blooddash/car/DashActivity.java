@@ -1,9 +1,11 @@
 package org.blooddash.car;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -19,13 +21,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.AlarmClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.Toast;
 
 import java.util.Calendar;
 
@@ -62,6 +64,46 @@ public class DashActivity extends Activity {
     private static final int TOUCH_DOWN = 0;
     private static final int TOUCH_MOVE = 1;
     private static final int TOUCH_UP = 2;
+    private static final int REQ_STORAGE_PERM = 1001;
+    private static final long STATUS_TOAST_MS = 3000L;
+
+    private static final String[] NEWPIPE_PACKAGES = {
+            "org.schabi.newpipe",
+            "org.polymorphicshade.newpipe"
+    };
+    private static final String[] MAPS_PACKAGES = {
+            "com.google.android.apps.maps",
+            "app.organicmaps",
+            "net.osmand.plus",
+            "net.osmand",
+            "com.waze",
+            "com.nwd.navi"
+    };
+    private static final String[] MUSIC_PACKAGES = {
+            "com.nwd.music",
+            "com.android.music",
+            "com.google.android.music",
+            "com.spotify.music",
+            "org.videolan.vlc"
+    };
+    private static final String[] GALLERY_PACKAGES = {
+            "com.android.gallery3d",
+            "com.google.android.apps.photos",
+            "com.simplemobiletools.gallery.pro"
+    };
+    private static final String[] CALENDAR_PACKAGES = {
+            "com.android.calendar",
+            "com.google.android.calendar"
+    };
+    private static final String[] CLOCK_PACKAGES = {
+            "com.android.deskclock",
+            "com.google.android.deskclock"
+    };
+    private static final String[] TERMINAL_PACKAGES = {
+            "com.termux",
+            "jackpal.androidterm",
+            "com.android.terminal"
+    };
 
     private static class FontAtlas {
         byte[] pixels;
@@ -86,6 +128,9 @@ public class DashActivity extends Activity {
     private CarPlayWatchdog carPlayWatchdog;
     private HardwareControl hardwareControl;
     private GpsMonitor gpsMonitor;
+    private WifiBridge wifiBridge;
+    private FilesBridge filesBridge;
+    private int pendingFilesRootId = -1;
 
     private int btState = 0;
     private int carplayState = 0;
@@ -104,6 +149,16 @@ public class DashActivity extends Activity {
     private int lastCallMuted = -1;
     private int lastTrackElapsed = -1;
     private int lastTrackDuration = -1;
+
+    private final Runnable clearToastRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (statusToast.length() > 0) {
+                statusToast = "";
+                pushState();
+            }
+        }
+    };
 
     private final Runnable clockTicker = new Runnable() {
         @Override
@@ -180,6 +235,16 @@ public class DashActivity extends Activity {
     private native void nativeSetCall(int state, int elapsedSec, int muted);
 
     private native void nativeSetPlaybackPos(int elapsedSec, int durationSec);
+
+    private native void nativeSetWifi(int enabled, int connected, int signal, int count, int savedMask, int connIdx);
+
+    private native void nativeFilesBegin(int rootId, int usbMounted, String subpath, String freeSpace);
+
+    private native void nativeFilesPushEntry(int kindId, String name, String meta, int hostIdx);
+
+    private native void nativeFilesCommit();
+
+    private native int nativeFilesIsHostSelected(int hostIdx);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -322,11 +387,7 @@ public class DashActivity extends Activity {
 
             @Override
             public void onStatusMessage(String message) {
-                statusToast = message == null ? "" : message;
-                pushState();
-                if (message != null && message.length() > 0) {
-                    Toast.makeText(DashActivity.this, message, Toast.LENGTH_SHORT).show();
-                }
+                showStatusToast(message);
             }
         });
 
@@ -348,8 +409,7 @@ public class DashActivity extends Activity {
             @Override
             public void onMuteToggle() {
                 boolean muted = hardwareControl.toggleMute();
-                statusToast = muted ? "Muted" : "Unmuted";
-                pushState();
+                showStatusToast(muted ? "Muted" : "Unmuted");
             }
             @Override
             public void onVoiceDial() {
@@ -357,11 +417,7 @@ public class DashActivity extends Activity {
             }
             @Override
             public void onStatusMessage(String message) {
-                statusToast = message == null ? "" : message;
-                pushState();
-                if (message != null && message.length() > 0) {
-                    Toast.makeText(DashActivity.this, message, Toast.LENGTH_SHORT).show();
-                }
+                showStatusToast(message);
             }
         });
 
@@ -383,6 +439,60 @@ public class DashActivity extends Activity {
             }
         });
         gpsMonitor.start();
+
+        wifiBridge = new WifiBridge(this);
+        wifiBridge.setListener(new WifiBridge.Listener() {
+            @Override
+            public void onWifiStateChanged() {
+                pushState();
+            }
+        });
+        wifiBridge.start();
+
+        filesBridge = new FilesBridge(this);
+        filesBridge.setSink(new FilesBridge.Sink() {
+            @Override
+            public void begin(int rootId, boolean usbMounted, String subpath, String freeSpace) {
+                if (surfaceReady) {
+                    nativeFilesBegin(rootId, usbMounted ? 1 : 0, subpath, freeSpace);
+                }
+            }
+
+            @Override
+            public void pushEntry(int kindId, String name, String meta, int hostIdx) {
+                if (surfaceReady) {
+                    nativeFilesPushEntry(kindId, name, meta, hostIdx);
+                }
+            }
+
+            @Override
+            public void commit() {
+                if (surfaceReady) {
+                    nativeFilesCommit();
+                    if (glView != null) glView.requestRender();
+                }
+            }
+
+            @Override
+            public boolean isHostSelected(int hostIdx) {
+                return surfaceReady && nativeFilesIsHostSelected(hostIdx) != 0;
+            }
+
+            @Override
+            public void onStatusMessage(String message) {
+                showStatusToast(message);
+            }
+        });
+        filesBridge.start();
+    }
+
+    private void showStatusToast(String message) {
+        mainHandler.removeCallbacks(clearToastRunnable);
+        statusToast = message == null ? "" : message;
+        pushState();
+        if (statusToast.length() > 0) {
+            mainHandler.postDelayed(clearToastRunnable, STATUS_TOAST_MS);
+        }
     }
 
     private void pushState() {
@@ -398,6 +508,8 @@ public class DashActivity extends Activity {
                 lastBridgeToast = bridgeToast;
                 if (bridgeToast.length() > 0) {
                     statusToast = bridgeToast;
+                    mainHandler.removeCallbacks(clearToastRunnable);
+                    mainHandler.postDelayed(clearToastRunnable, STATUS_TOAST_MS);
                 }
             }
             String[] names = bluetoothBridge.getPairedNames();
@@ -423,6 +535,21 @@ public class DashActivity extends Activity {
         }
         if (carPlayWatchdog != null) {
             carplayState = carPlayWatchdog.getState();
+        }
+        if (wifiBridge != null) {
+            nativeSetString(9, wifiBridge.getSsid());
+            String[] ssids = wifiBridge.getScanSsids();
+            for (int i = 0; i < WifiBridge.MAX_NETWORKS; i++) {
+                String slotSsid = (ssids != null && i < ssids.length && ssids[i] != null) ? ssids[i] : "";
+                nativeSetString(10 + i, slotSsid);
+            }
+            nativeSetWifi(
+                    wifiBridge.isEnabled() ? 1 : 0,
+                    wifiBridge.isConnected() ? 1 : 0,
+                    wifiBridge.getSignalLevel(),
+                    wifiBridge.getScanCount(),
+                    wifiBridge.getSavedMask(),
+                    wifiBridge.getConnectedIdx());
         }
         nativeSetState(btState, carplayState, isPlaying ? 1 : 0,
                 pairedCount, activePairedIdx,
@@ -507,10 +634,13 @@ public class DashActivity extends Activity {
     @Override
     protected void onDestroy() {
         mainHandler.removeCallbacks(clockTicker);
+        mainHandler.removeCallbacks(clearToastRunnable);
         if (bluetoothBridge != null) bluetoothBridge.release();
         if (carPlayWatchdog != null) carPlayWatchdog.release();
         if (hardwareControl != null) hardwareControl.release();
         if (gpsMonitor != null) gpsMonitor.release();
+        if (wifiBridge != null) wifiBridge.stop();
+        if (filesBridge != null) filesBridge.stop();
         super.onDestroy();
     }
 
@@ -633,9 +763,86 @@ public class DashActivity extends Activity {
                 if (bluetoothBridge != null) bluetoothBridge.hangUpCall();
             } else if (code == 7003) {
                 if (bluetoothBridge != null) bluetoothBridge.toggleCallMute();
+            } else if (code == 7100) {
+                if (wifiBridge != null) wifiBridge.setWifiEnabled(false);
+            } else if (code == 7101) {
+                if (wifiBridge != null) wifiBridge.setWifiEnabled(true);
+            } else if (code == 7102) {
+                if (wifiBridge != null) wifiBridge.triggerScan();
+            } else if (code >= 7110 && code <= 7113) {
+                if (wifiBridge != null) wifiBridge.connectNetwork(code - 7110);
+            } else if (code >= 7200 && code <= 7205) {
+                ensureStoragePermissionAndOpenRoot(code - 7200);
+            } else if (code == 7210) {
+                if (filesBridge != null) filesBridge.navigateUp();
+            } else if (code >= 7220 && code <= 7299) {
+                if (filesBridge != null) filesBridge.openEntry(code - 7220);
+            } else if (code >= 7300 && code <= 7302) {
+                if (filesBridge != null) filesBridge.copySelected(code - 7300);
+            } else if (code == 7310) {
+                if (filesBridge != null) filesBridge.deleteSelected();
+            } else if (code == 7401) {
+                if (!tryLaunchFirstAvailable(NEWPIPE_PACKAGES, null)) {
+                    if (hardwareControl == null || !hardwareControl.launchVideoApp()) {
+                        showStatusToast("NewPipe not installed");
+                    }
+                }
+            } else if (code == 7402) {
+                launchFirstAvailable(MAPS_PACKAGES, Intent.CATEGORY_APP_MAPS, "Maps");
+            } else if (code == 7403) {
+                launchFirstAvailable(MUSIC_PACKAGES, Intent.CATEGORY_APP_MUSIC, "Music");
+            } else if (code == 7404) {
+                launchFirstAvailable(GALLERY_PACKAGES, Intent.CATEGORY_APP_GALLERY, "Gallery");
+            } else if (code == 7405) {
+                launchFirstAvailable(CALENDAR_PACKAGES, Intent.CATEGORY_APP_CALENDAR, "Calendar");
+            } else if (code == 7406) {
+                launchFirstAvailable(CLOCK_PACKAGES, AlarmClock.ACTION_SHOW_ALARMS, "Clock");
+            } else if (code == 7407) {
+                launchFirstAvailable(TERMINAL_PACKAGES, null, "Terminal");
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to handle action " + code, e);
+        }
+    }
+
+    private void ensureStoragePermissionAndOpenRoot(int rootId) {
+        if (filesBridge == null) return;
+        boolean hasRead = checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean hasWrite = checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+        if (hasRead && hasWrite) {
+            filesBridge.openRoot(rootId);
+            return;
+        }
+        pendingFilesRootId = rootId;
+        requestPermissions(new String[]{
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+        }, REQ_STORAGE_PERM);
+        filesBridge.openRoot(rootId);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_STORAGE_PERM) return;
+        boolean granted = grantResults != null && grantResults.length > 0;
+        if (granted) {
+            for (int res : grantResults) {
+                if (res != PackageManager.PERMISSION_GRANTED) {
+                    granted = false;
+                    break;
+                }
+            }
+        }
+        if (!granted) {
+            showStatusToast("Storage permission denied");
+        }
+        int rootId = pendingFilesRootId >= 0 ? pendingFilesRootId : FilesBridge.ROOT_INTERNAL;
+        pendingFilesRootId = -1;
+        if (filesBridge != null) {
+            filesBridge.openRoot(rootId);
         }
     }
 
@@ -649,6 +856,50 @@ public class DashActivity extends Activity {
         }
     }
 
+    private boolean launchFirstAvailable(String[] packages, String categoryOrAction, String label) {
+        if (tryLaunchFirstAvailable(packages, categoryOrAction)) {
+            return true;
+        }
+        Log.w(TAG, label + " not installed");
+        showStatusToast(label + " not installed");
+        return false;
+    }
+
+    private boolean tryLaunchFirstAvailable(String[] packages, String categoryOrAction) {
+        PackageManager pm = getPackageManager();
+        if (packages != null) {
+            for (String pkg : packages) {
+                try {
+                    Intent intent = pm.getLaunchIntentForPackage(pkg);
+                    if (intent == null) continue;
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                    return true;
+                } catch (Exception e) {
+                    Log.w(TAG, "Unable to launch " + pkg + ": " + e.getMessage());
+                }
+            }
+        }
+        if (categoryOrAction != null && categoryOrAction.length() > 0) {
+            try {
+                Intent intent;
+                if (categoryOrAction.startsWith("android.intent.category.")) {
+                    intent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, categoryOrAction);
+                } else {
+                    intent = new Intent(categoryOrAction);
+                }
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (intent.resolveActivity(pm) != null) {
+                    startActivity(intent);
+                    return true;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Unable to launch " + categoryOrAction + ": " + e.getMessage());
+            }
+        }
+        return false;
+    }
+
     private void launchPackage(String pkg, String label) {
         Intent intent = getPackageManager().getLaunchIntentForPackage(pkg);
         if (intent != null) {
@@ -656,7 +907,7 @@ public class DashActivity extends Activity {
             startActivity(intent);
         } else {
             Log.w(TAG, label + " not installed (" + pkg + ")");
-            Toast.makeText(this, label + " not installed", Toast.LENGTH_SHORT).show();
+            showStatusToast(label + " not installed");
         }
     }
 

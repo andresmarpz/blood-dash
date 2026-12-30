@@ -252,11 +252,20 @@ pub struct PairedPhone {
     pub preferred: bool = false
 }
 
+pub struct WifiNetwork {
+    pub ssid: str
+    pub connected: bool = false
+    pub saved: bool = false
+}
+
 pub struct ConnectionsSettingsProps {
     pub sub_view: ConnectionsSubView = ConnectionsSubView.Overview
     pub phones: Vec<PairedPhone> = []
+    pub wifi_enabled: bool = true
     pub wifi_connected: bool = true
+    pub wifi_signal: i32 = 3
     pub wifi_network: str = "Lifan-Hotspot"
+    pub wifi_networks: Vec<WifiNetwork> = []
     pub auto_reconnect: bool = true
     pub bt_name: str = "Lifan 320"
     pub bt_pin: str = "1234"
@@ -270,6 +279,9 @@ pub struct ConnectionsSettingsCallbacks<Msg> {
     pub on_cancel_pairing: Msg
     pub on_choose_wifi: Msg
     pub on_open_saved_networks: Msg
+    pub on_toggle_wifi: Option<Msg> = .None
+    pub on_scan_wifi: Option<Msg> = .None
+    pub on_connect_wifi: [Option<Msg>; 4] = [.None, .None, .None, .None]
 }
 
 priv fn draw_connections_overview<Msg: std.Clone>(
@@ -279,10 +291,12 @@ priv fn draw_connections_overview<Msg: std.Clone>(
     cb: ConnectionsSettingsCallbacks<Msg>,
     on_open_phone: |i32| -> Msg,
 ) {
-    let wifi_value = if props.wifi_connected {
+    let wifi_value = if !props.wifi_enabled {
+        "Off"
+    } else if props.wifi_connected {
         if props.wifi_network.len() > 0u64 { props.wifi_network } else { "Connected" }
     } else {
-        "Off"
+        "Disconnected"
     }
     let phone_count: i32 = props.phones.len().to_i32()
     let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill })
@@ -617,48 +631,106 @@ priv fn draw_connections_wifi<Msg: std.Clone>(
     props: ConnectionsSettingsProps,
     cb: ConnectionsSettingsCallbacks<Msg>,
 ) {
-    let ssid_label = if props.wifi_network.len() > 0u64 { props.wifi_network } else { "Not connected" }
-    let ssid_detail = if props.wifi_connected { "Connected" } else { "Disconnected" }
+    let ssid_label = if !props.wifi_enabled {
+        "Wi-Fi off"
+    } else if props.wifi_network.len() > 0u64 {
+        props.wifi_network
+    } else {
+        "Not connected"
+    }
+    let ssid_detail = if !props.wifi_enabled {
+        "Turn on Wi-Fi to scan"
+    } else if props.wifi_connected {
+        "Connected"
+    } else {
+        "Disconnected"
+    }
+    let toggle_msg = match cb.on_toggle_wifi {
+        .Some(m) => m.clone()
+        .None => cb.on_choose_wifi.clone()
+    }
+    let scan_msg = match cb.on_scan_wifi {
+        .Some(m) => m.clone()
+        .None => cb.on_choose_wifi.clone()
+    }
 
-    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, gap: 16.0 })
+    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, gap: 12.0 })
     defer v.end(move root)
     let card_st = sv_group_style(mut v)
 
-    let grp = v.open_col("wifi_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
-    defer v.end(move grp)
-    sv_group_header(mut v, "Wi-Fi & hotspot")
-    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
-    defer v.end(move card)
-
     {
-        let outer = v.open_col("current", ui.Box { w: .Fill, h: .Hug })
-        defer v.end(move outer)
-        let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-        sv_draw_copy(mut v, ssid_label, ssid_detail)
-        let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
-        graphite.compact_button(
+        let grp = v.open_col("wifi_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Wi-Fi")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+
+        {
+            let outer = v.open_col("current", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, ssid_label, ssid_detail)
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center })
+            graphite.toggle(mut v, "wifi_sw", props.wifi_enabled, toggle_msg)
+            graphite.compact_button(
+                mut v,
+                "choose_btn",
+                "Scan",
+                graphite.CompactTone.Normal,
+                false,
+                0.0,
+                false,
+                scan_msg,
+            )
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, true)
+        }
+        graphite.preference_nav(
             mut v,
-            "choose_btn",
-            "Choose network",
-            graphite.CompactTone.Normal,
+            "saved",
+            "Saved networks",
+            "",
+            "Android settings",
             false,
-            0.0,
-            false,
-            cb.on_choose_wifi.clone(),
+            cb.on_open_saved_networks.clone(),
         )
-        v.end(move end_g)
-        v.end(move r)
-        sv_draw_divider(mut v, true)
     }
-    graphite.preference_nav(
-        mut v,
-        "saved",
-        "Saved networks",
-        "",
-        "Android settings",
-        false,
-        cb.on_open_saved_networks.clone(),
-    )
+
+    if props.wifi_enabled && props.wifi_networks.len() > 0u64 {
+        let count: i32 = if props.wifi_networks.len() > 4u64 { 4 } else { props.wifi_networks.len().to_i32() }
+        let ngrp = v.open_col("networks_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move ngrp)
+        sv_group_header(mut v, "Networks")
+        let ncard = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move ncard)
+
+        let i: i32 = 0
+        while i < count {
+            let net = props.wifi_networks[i.to_u64()]
+            let status = if net.connected {
+                "Connected"
+            } else if net.saved {
+                "Saved"
+            } else {
+                "Open"
+            }
+            let conn_msg = match cb.on_connect_wifi[i.to_u64()] {
+                .Some(m) => m.clone()
+                .None => cb.on_choose_wifi.clone()
+            }
+            graphite.preference_nav(
+                mut v,
+                "net_${i}",
+                net.ssid,
+                "",
+                status,
+                i + 1 < count,
+                conn_msg,
+            )
+            i = i + 1
+        }
+    }
 }
 
 /// Renders the `Connections` settings pane and all sub-views (`03B`, `03C`, `03E`).

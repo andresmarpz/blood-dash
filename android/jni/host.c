@@ -220,6 +220,7 @@ static WasmBuf g_wb_icons = {0, 0};
 static WasmBuf g_wb_clips = {0, 0};
 static WasmBuf g_wb_text = {0, 0};
 static WasmBuf g_wb_str = {0, 0};
+static WasmBuf g_wb_str2 = {0, 0};
 static WasmBuf g_wb_adv = {0, 0};
 static WasmBuf g_wb_settings = {0, 0};
 
@@ -1643,6 +1644,105 @@ Java_org_blooddash_car_DashActivity_nativeSetPlaybackPos(
             &g_inst, g_handle, (u32)elapsedSec, (u32)durationSec);
     }
     pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetWifi(
+        JNIEnv* env, jobject thiz,
+        jint enabled, jint connected, jint signal,
+        jint count, jint savedMask, jint connIdx) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_wifi(
+            &g_inst, g_handle,
+            (u32)enabled, (u32)connected, (u32)signal,
+            (u32)count, (u32)savedMask, (u32)connIdx);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+static u32 copy_jstring_to_wb(JNIEnv* env, WasmBuf* wb, jstring value, jsize max_len, jsize* out_len) {
+    *out_len = 0;
+    if (!value) return 0u;
+    jsize len = (*env)->GetStringUTFLength(env, value);
+    if (len <= 0) return 0u;
+    if (len > max_len) len = max_len;
+    const char* chars = (*env)->GetStringUTFChars(env, value, NULL);
+    if (!chars) return 0u;
+    u32 ptr = ensure_wasm_buf(wb, (u32)len, 4u);
+    wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
+    if (ptr && mem && mem->data) {
+        memcpy(mem->data + ptr, chars, (size_t)len);
+        *out_len = len;
+    } else {
+        ptr = 0u;
+    }
+    (*env)->ReleaseStringUTFChars(env, value, chars);
+    return ptr;
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeFilesBegin(
+        JNIEnv* env, jobject thiz,
+        jint rootId, jint usbMounted, jstring subpath, jstring freeSpace) {
+    (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || !g_handle) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    jsize sub_len = 0, free_len = 0;
+    u32 sub_ptr = copy_jstring_to_wb(env, &g_wb_str, subpath, 512, &sub_len);
+    u32 free_ptr = copy_jstring_to_wb(env, &g_wb_str2, freeSpace, 64, &free_len);
+    w2c_blood__dash_dash_files_begin(
+        &g_inst, g_handle, (u32)rootId, (u32)usbMounted,
+        (u64)sub_ptr, (u32)sub_len, (u64)free_ptr, (u32)free_len);
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeFilesPushEntry(
+        JNIEnv* env, jobject thiz,
+        jint kindId, jstring name, jstring meta, jint hostIdx) {
+    (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || !g_handle) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    jsize name_len = 0, meta_len = 0;
+    u32 name_ptr = copy_jstring_to_wb(env, &g_wb_str, name, 256, &name_len);
+    u32 meta_ptr = copy_jstring_to_wb(env, &g_wb_str2, meta, 64, &meta_len);
+    w2c_blood__dash_dash_files_push_entry(
+        &g_inst, g_handle, (u32)kindId,
+        (u64)name_ptr, (u32)name_len, (u64)meta_ptr, (u32)meta_len,
+        (u32)hostIdx);
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeFilesCommit(JNIEnv* env, jobject thiz) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_files_commit(&g_inst, g_handle);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT jint JNICALL
+Java_org_blooddash_car_DashActivity_nativeFilesIsHostSelected(
+        JNIEnv* env, jobject thiz, jint hostIdx) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || !g_handle) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    u32 sel = w2c_blood__dash_dash_files_is_host_selected(&g_inst, g_handle, (u32)hostIdx);
+    pthread_mutex_unlock(&g_lock);
+    return (jint)sel;
 }
 
 JNIEXPORT jint JNICALL

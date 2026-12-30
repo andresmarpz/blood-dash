@@ -83,6 +83,7 @@ pub struct FileEntry {
     pub meta: str
     pub kind: FileKind
     pub selected: bool
+    pub host_idx: i32 = -1
 }
 
 pub struct FilesModel {
@@ -93,6 +94,8 @@ pub struct FilesModel {
     pub sort_asc: bool
     pub modal: FilesModal
     pub copy_target: StorageRoot
+    pub host_backed: bool = false
+    pub usb_mounted: bool = true
     pub entries: Vec<FileEntry>
 }
 
@@ -140,6 +143,39 @@ pub fn storage_root_label(root: StorageRoot) -> str {
     }
 }
 
+pub fn storage_root_id(root: StorageRoot) -> i32 {
+    match root {
+        .Internal => 0
+        .UsbDrive => 1
+        .Downloads => 2
+        .Audio => 3
+        .Videos => 4
+        .Images => 5
+    }
+}
+
+pub fn storage_root_from_id(id: i32) -> StorageRoot {
+    match id {
+        1 => .UsbDrive
+        2 => .Downloads
+        3 => .Audio
+        4 => .Videos
+        5 => .Images
+        _ => .Internal
+    }
+}
+
+pub fn file_kind_from_id(id: i32) -> FileKind {
+    match id {
+        0 => .Folder
+        1 => .Audio
+        2 => .Video
+        3 => .Image
+        4 => .Playlist
+        _ => .Other
+    }
+}
+
 pub fn storage_root_key(root: StorageRoot) -> str {
     match root {
         .Internal => "internal"
@@ -170,7 +206,7 @@ pub fn storage_root_subpath(root: StorageRoot) -> str {
 }
 
 priv fn make_entry(name: str, meta: str, kind: FileKind) -> FileEntry {
-    FileEntry { name: name.clone(), meta: meta.clone(), kind, selected: false }
+    FileEntry { name: name.clone(), meta: meta.clone(), kind, selected: false, host_idx: -1 }
 }
 
 priv fn demo_entries_for(root: StorageRoot) -> Vec<FileEntry> {
@@ -250,6 +286,7 @@ priv fn sort_entries(entries: Vec<FileEntry>, asc: bool) -> Vec<FileEntry> {
             meta: src.meta.clone()
             kind: src.kind
             selected: src.selected
+            host_idx: src.host_idx
         }
         out.push(move item)
         i = i + 1
@@ -268,12 +305,14 @@ priv fn sort_entries(entries: Vec<FileEntry>, asc: bool) -> Vec<FileEntry> {
                     meta: prev.meta.clone()
                     kind: prev.kind
                     selected: prev.selected
+                    host_idx: prev.host_idx
                 }
                 let tmp_curr = FileEntry {
                     name: curr.name.clone()
                     meta: curr.meta.clone()
                     kind: curr.kind
                     selected: curr.selected
+                    host_idx: curr.host_idx
                 }
                 out[(j - 1).to_u64()] = move tmp_curr
                 out[j.to_u64()] = move tmp_prev
@@ -383,6 +422,61 @@ pub fn FilesModel.close_modal(mut m: FilesModel) {
     m.modal = .None
 }
 
+pub fn FilesModel.begin_host(
+    mut m: FilesModel,
+    root: StorageRoot,
+    usb_mounted: bool,
+    subpath: str,
+    free_space: str,
+) {
+    m.host_backed = true
+    m.root = root
+    m.usb_mounted = usb_mounted
+    m.subpath = subpath.clone()
+    m.free_space = free_space.clone()
+    m.select_mode = false
+    m.modal = .None
+    m.copy_target = match root {
+        .UsbDrive => .Internal
+        _ => .UsbDrive
+    }
+    m.entries = []
+}
+
+pub fn FilesModel.push_host_entry(
+    mut m: FilesModel,
+    kind: FileKind,
+    name: str,
+    meta: str,
+    host_idx: i32,
+) {
+    let item = FileEntry {
+        name: name.clone()
+        meta: meta.clone()
+        kind
+        selected: false
+        host_idx
+    }
+    m.entries.push(move item)
+}
+
+pub fn FilesModel.commit_host(mut m: FilesModel) {
+    m.entries = sort_entries(m.entries, m.sort_asc)
+}
+
+pub fn FilesModel.is_host_selected(m: FilesModel, host_idx: i32) -> bool {
+    let i: i32 = 0
+    let total: i32 = m.entries.len().to_i32()
+    while i < total {
+        let e = m.entries[i.to_u64()]
+        if e.host_idx == host_idx && e.selected {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
 pub fn FilesModel.delete_selected(mut m: FilesModel) -> i32 {
     let kept: Vec<FileEntry> = []
     let removed: i32 = 0
@@ -398,6 +492,7 @@ pub fn FilesModel.delete_selected(mut m: FilesModel) -> i32 {
                 meta: e.meta.clone()
                 kind: e.kind
                 selected: false
+                host_idx: e.host_idx
             }
             kept.push(move copy)
         }
@@ -681,16 +776,23 @@ priv fn draw_storage_rail<Msg: std.Clone>(
 priv fn draw_copy_dest_row<Msg: std.Clone + std.Storable>(
     mut v: ui.View<Msg>,
     dest: StorageRoot,
-    picked_target: StorageRoot,
+    model: FilesModel,
     dest_active_st: ui.StyleId,
     dest_idle_st: ui.StyleId,
     lbl_st: ui.StyleId,
     meta_st: ui.StyleId,
     pick_msg: Msg,
 ) {
-    let is_picked = dest == picked_target
+    let is_picked = dest == model.copy_target
     let row_st = if is_picked { dest_active_st } else { dest_idle_st }
     let fg = if is_picked { graphite.c_ink() } else { graphite.c_quiet() }
+    let free_lbl = if !model.host_backed {
+        storage_root_free_space(dest)
+    } else if dest == model.root {
+        model.free_space.clone()
+    } else {
+        ""
+    }
     let r = v.open_row(
         storage_root_key(dest),
         ui.Box {
@@ -704,7 +806,9 @@ priv fn draw_copy_dest_row<Msg: std.Clone + std.Storable>(
     v.on_click(pick_msg.clone())
     draw_root_icon(mut v, "ic", dest, 22.0, fg)
     v.text_box("lbl", storage_root_label(dest), .Fill, .Hug, lbl_st)
-    v.text("free", storage_root_free_space(dest), meta_st)
+    if free_lbl.len() > 0u64 {
+        v.text("free", free_lbl, meta_st)
+    }
     if is_picked {
         draw_check_mark(mut v, "chk", graphite.c_active())
     }
@@ -753,9 +857,9 @@ priv fn draw_files_modals<Msg: std.Clone + std.Storable>(
                         font: files_font_meta()
                         text_trim: ui.TextTrim.Cap
                     })
-                    draw_copy_dest_row(mut v, .Internal, model.copy_target, dest_active_st, dest_idle_st, lbl_st, meta_st, actions.on_pick_copy_internal.clone())
-                    draw_copy_dest_row(mut v, .UsbDrive, model.copy_target, dest_active_st, dest_idle_st, lbl_st, meta_st, actions.on_pick_copy_usb.clone())
-                    draw_copy_dest_row(mut v, .Downloads, model.copy_target, dest_active_st, dest_idle_st, lbl_st, meta_st, actions.on_pick_copy_downloads.clone())
+                    draw_copy_dest_row(mut v, .Internal, model, dest_active_st, dest_idle_st, lbl_st, meta_st, actions.on_pick_copy_internal.clone())
+                    draw_copy_dest_row(mut v, .UsbDrive, model, dest_active_st, dest_idle_st, lbl_st, meta_st, actions.on_pick_copy_usb.clone())
+                    draw_copy_dest_row(mut v, .Downloads, model, dest_active_st, dest_idle_st, lbl_st, meta_st, actions.on_pick_copy_downloads.clone())
                 },
                 |mut v| {
                     graphite.compact_button(
@@ -898,7 +1002,16 @@ pub fn draw_files_view<Msg: std.Clone + std.Storable>(
 
     let list_g = v.open_scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 10.0 })
     let total: i32 = model.entries.len().to_i32()
-    if total == 0 {
+    if model.root == .UsbDrive && !model.usb_mounted {
+        let emp_g = v.open_col(
+            "usb_empty",
+            ui.Box { w: .Fill, h: .Fixed { pt: 180.0 }, gap: 10.0, align: .Center, justify: .Center },
+        )
+        draw_root_icon(mut v, "ic", .UsbDrive, 36.0, graphite.c_muted())
+        v.text("title", "No USB drive mounted", name_st)
+        v.text("sub", "Insert a FAT32 or exFAT drive to browse files", meta_st)
+        v.end(move emp_g)
+    } else if total == 0 {
         let emp_g = v.open_row(
             "empty",
             ui.Box { w: .Fill, h: .Fixed { pt: 120.0 }, align: .Center, justify: .Center },

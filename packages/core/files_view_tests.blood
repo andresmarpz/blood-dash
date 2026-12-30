@@ -321,3 +321,56 @@ test "files Delete modal cancels cleanly and removes selected entries on confirm
     assert !s.files.select_mode
     assert FilesModel.selected_count(s.files) == 0
 }
+
+test "files host-backed sorting preserves host_idx and selection queries" {
+    let m = FilesModel.demo()
+    FilesModel.begin_host(mut m, .Internal, true, "Music/Rock", "24.5 GB free")
+    assert m.host_backed
+    assert m.usb_mounted
+    assert m.root == .Internal
+    assert m.subpath == "Music/Rock"
+    assert m.free_space == "24.5 GB free"
+    assert FilesModel.breadcrumb(m) == "Internal storage / Music/Rock"
+
+    FilesModel.push_host_entry(mut m, .Audio, "Zebra.mp3", "4.2 MB", 0)
+    FilesModel.push_host_entry(mut m, .Folder, "Albums", "3 items", 1)
+    FilesModel.push_host_entry(mut m, .Playlist, "Mix.m3u", "1 KB", 2)
+    FilesModel.commit_host(mut m)
+
+    assert m.entries.len() == 3u64
+    // Sorted ascending: Albums (host_idx=1), Mix.m3u (2), Zebra.mp3 (0)
+    assert m.entries[0u64].name == "Albums"
+    assert m.entries[0u64].host_idx == 1
+    assert m.entries[1u64].name == "Mix.m3u"
+    assert m.entries[1u64].host_idx == 2
+    assert m.entries[2u64].name == "Zebra.mp3"
+    assert m.entries[2u64].host_idx == 0
+
+    // Toggle selection on sorted row 2 ("Zebra.mp3", host_idx=0)
+    FilesModel.toggle_entry_selected(mut m, 2u64)
+    assert FilesModel.is_host_selected(m, 0)
+    assert !FilesModel.is_host_selected(m, 1)
+    assert !FilesModel.is_host_selected(m, 2)
+
+    // Re-sort descending keeps host_idx & selection attached to Zebra.mp3
+    FilesModel.toggle_sort(mut m)
+    assert m.entries[0u64].name == "Zebra.mp3"
+    assert m.entries[0u64].host_idx == 0
+    assert m.entries[0u64].selected
+    assert FilesModel.is_host_selected(m, 0)
+    assert !FilesModel.is_host_selected(m, 1)
+}
+
+test "files usb unmounted renders dedicated empty state" {
+    let s = make_test_state()
+    FilesModel.begin_host(mut s.files, .UsbDrive, false, "", "")
+    let w = ui.Scene.open<FilesMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+
+    let list = ui.key("files_screen").child("root").child("body").child("pane").child("list")
+    assert w.slab.v.decl.find(list.child("usb_empty")) is .Some(_)
+    assert w.slab.v.decl.find(list.child("usb_empty").child("title")) is .Some(_)
+    assert w.slab.v.decl.find(list.child("usb_empty").child("sub")) is .Some(_)
+    assert w.slab.v.decl.find(list.child("empty")) is .None
+}
