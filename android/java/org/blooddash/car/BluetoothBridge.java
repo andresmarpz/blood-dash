@@ -1,13 +1,19 @@
 package org.blooddash.car;
 
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.ServiceConnection;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
@@ -43,6 +49,13 @@ public class BluetoothBridge {
     public static final int CALL_ACTIVE = 2;
 
     public static final int MAX_PAIRED = 4;
+    public static final int MAX_DISCOVERED = 16;
+
+    public static final int CMD_BT_PAIR_DEVICE = 5201;
+    public static final int CMD_BT_SET_NAME = 5202;
+    public static final int CMD_BT_SET_PIN = 5203;
+    public static final int CMD_BT_SET_PREFERRED = 5204;
+    public static final int CMD_BT_SEND_DTMF = 5205;
 
     public interface Listener {
         void onBluetoothStateChanged();
@@ -51,6 +64,18 @@ public class BluetoothBridge {
     private static final String TAG = "BloodDash";
     private static final String GOC_SERIAL = "/dev/goc_serial";
     private static final String BC03_PACKAGE = "com.bt.bc03";
+    private static final String BT_SERVICE_CLASS = "com.bt.bc03.BTService";
+    private static final String PREFS_NAME = "blood_dash_bt";
+    private static final String PREF_DEVICE_NAME = "bt_device_name";
+    private static final String PREF_PIN = "bt_pin";
+    private static final String PREF_PREFERRED_MAC = "bt_preferred_mac";
+    private static final String PREF_AUTO_ANSWER = "bt_auto_answer";
+    private static final String[] BT_FEATURE_STUBS = {
+            "com.bt.bc03.BTFeature$Stub",
+            "com.bt.BTFeature$Stub",
+            "com.bt.bc03.BTManager$Stub",
+            "com.bt.bc03.IBTFeature$Stub"
+    };
 
     private static final String ACTION_BT_START_SERVICE = "com.bt.ACTION_START_SERVICE";
     private static final String ACTION_BT_STATE_CHANGE = "com.bt.ACTION_BT_STATE_CHANGE";
@@ -81,6 +106,12 @@ public class BluetoothBridge {
     private static final String ACTION_BT_BEGIN_CALL_ONLINE = "com.bt.ACTION_BT_BEGIN_CALL_ONLINE";
     private static final String ACTION_BT_END_CALL = "com.bt.ACTION_BT_END_CALL";
     private static final String ACTION_MCU_STATE_CHANGE = "com.nwd.action.ACTION_MCU_STATE_CHANGE";
+    private static final String ACTION_BT_DEVICE_FOUND = "com.bt.ACTION_BT_DEVICE_FOUND";
+    private static final String ACTION_BT_DISCOVER_START = "com.bt.ACTION_BT_DISCOVER_START";
+    private static final String ACTION_BT_DISCOVER_FINISH = "com.bt.ACTION_BT_DISCOVER_FINISH";
+    private static final String ACTION_BT_VOICE_AT_CAR = "com.nwd.ACTION_BT_VOICE_AT_CAR";
+    private static final String ACTION_BT_VOICE_AT_PHONE = "com.nwd.ACTION_BT_VOICE_AT_PHONE";
+    private static final String ACTION_BT_POWER_RESET = "com.nwd.ACTION_BT_POWER_RESET";
 
     private static final long RECONNECT_BASE_MS = 2000L;
     private static final long RECONNECT_MAX_MS = 30000L;
@@ -97,6 +128,8 @@ public class BluetoothBridge {
 
     private final Context context;
     private final AudioManager audioManager;
+    private final SharedPreferences prefs;
+    private final BluetoothAdapter bluetoothAdapter;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Listener listener;
 
@@ -117,6 +150,20 @@ public class BluetoothBridge {
     private final List<String> pairedAddrs = new ArrayList<String>();
     private int activePairedIdx = 0;
     private String activeAddr = "";
+    private boolean btEnabled = true;
+    private boolean autoAnswer = false;
+    private String btDeviceName = "Lifan 320";
+    private String btPin = "1234";
+    private String preferredMac = "";
+    private boolean callAudioOnPhone = false;
+    private boolean scanning = false;
+    private final List<String> discoveredNames = new ArrayList<String>();
+    private final List<String> discoveredAddrs = new ArrayList<String>();
+    private int mockScanToken = 0;
+    private boolean androidDiscoveryActive = false;
+    private Object btFeature = null;
+    private boolean btFeatureBound = false;
+    private boolean btFeatureAvailable = false;
 
     private boolean hfpLinked = false;
     private boolean a2dpLinked = false;
@@ -163,8 +210,9 @@ public class BluetoothBridge {
                 setToast("Reconnecting Bluetooth");
                 if (serialAvailable) {
                     sendAt("AT#MG");
-                    if (activeAddr.length() == 12) {
-                        sendAt("AT#MI" + activeAddr);
+                    String rAddr = reconnectAddress();
+                    if (rAddr.length() == 12) {
+                        sendAt("AT#MI" + rAddr);
                     } else {
                         sendAt("AT#MI");
                     }
@@ -188,9 +236,55 @@ public class BluetoothBridge {
         }
     };
 
+    private final ServiceConnection btFeatureConnection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder service) {
+            Object feature = null;
+            for (int i = 0; i < BT_FEATURE_STUBS.length && feature == null; i++) {
+                try {
+                    Class<?> stub = Class.forName(BT_FEATURE_STUBS[i]);
+                    Method asInterface = stub.getMethod("asInterface", IBinder.class);
+                    Object candidate = asInterface.invoke(null, service);
+                    if (candidate != null) feature = candidate;
+                } catch (Throwable ignored) {
+                }
+            }
+            synchronized (BluetoothBridge.this) {
+                btFeature = feature;
+                btFeatureAvailable = feature != null;
+            }
+            postNotifyState();
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            synchronized (BluetoothBridge.this) {
+                btFeature = null;
+                btFeatureAvailable = false;
+            }
+            postNotifyState();
+        }
+    };
+
     public BluetoothBridge(Context context) {
         this.context = context.getApplicationContext();
         this.audioManager = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
+        this.prefs = this.context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        BluetoothAdapter adapter = null;
+        try {
+            adapter = BluetoothAdapter.getDefaultAdapter();
+        } catch (Throwable ignored) {
+        }
+        this.bluetoothAdapter = adapter;
+        String storedName = prefs.getString(PREF_DEVICE_NAME, "Lifan 320");
+        if (storedName == null || storedName.trim().length() == 0) storedName = "Lifan 320";
+        btDeviceName = storedName;
+        String storedPin = prefs.getString(PREF_PIN, "1234");
+        if (storedPin == null || storedPin.length() == 0) storedPin = "1234";
+        btPin = storedPin;
+        String storedMac = prefs.getString(PREF_PREFERRED_MAC, "");
+        preferredMac = normalizeMac(storedMac);
+        autoAnswer = prefs.getBoolean(PREF_AUTO_ANSWER, false);
     }
 
     public void setListener(Listener listener) {
@@ -233,6 +327,15 @@ public class BluetoothBridge {
         filter.addAction(ACTION_BT_BEGIN_CALL_ONLINE);
         filter.addAction(ACTION_BT_END_CALL);
         filter.addAction(ACTION_MCU_STATE_CHANGE);
+        filter.addAction(ACTION_BT_DEVICE_FOUND);
+        filter.addAction(ACTION_BT_DISCOVER_START);
+        filter.addAction(ACTION_BT_DISCOVER_FINISH);
+        filter.addAction(ACTION_BT_VOICE_AT_CAR);
+        filter.addAction(ACTION_BT_VOICE_AT_PHONE);
+        filter.addAction(BluetoothDevice.ACTION_FOUND);
+        filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED);
+        filter.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
+        filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
         context.registerReceiver(btReceiver, filter);
 
         boolean hasSerial = new File(GOC_SERIAL).exists();
@@ -255,8 +358,26 @@ public class BluetoothBridge {
             sendAt("AT#MV");
             sendAt("AT#MX");
             sendAt("AT#MX0");
+            sendAt("AT#MM");
+            sendAt("AT#MN");
+            sendAt("AT#MF");
         } else {
             broadcastQueryId3();
+        }
+        if (btServicePresent) {
+            bindBtFeature();
+        }
+    }
+
+    private void bindBtFeature() {
+        if (btFeatureBound || released) return;
+        try {
+            Intent intent = new Intent(ACTION_BT_START_SERVICE);
+            intent.setClassName(BC03_PACKAGE, BT_SERVICE_CLASS);
+            btFeatureBound = context.bindService(intent, btFeatureConnection, Context.BIND_AUTO_CREATE);
+        } catch (Throwable t) {
+            btFeatureBound = false;
+            Log.w(TAG, "BTFeature bind failed: " + t.getMessage());
         }
     }
 
@@ -283,8 +404,143 @@ public class BluetoothBridge {
         notifyState();
     }
 
-    public boolean isMockMode() {
+    private void reportSerialUnavailable() {
+        if (!btServicePresent && bluetoothAdapter == null) {
+            statusToast = "Bluetooth service unavailable";
+        } else {
+            statusToast = "Requires serial BT control";
+        }
+        notifyState();
+    }
+
+    private void postNotifyState() {
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!released) notifyState();
+            }
+        });
+    }
+
+    private static String normalizeMac(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == ':' || c == '-' || c == ' ') continue;
+            if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+                sb.append(Character.toUpperCase(c));
+            } else {
+                return "";
+            }
+        }
+        return sb.length() == 12 ? sb.toString() : "";
+    }
+
+    private static boolean isValidPin(String pin) {
+        if (pin == null) return false;
+        if (pin.length() < 4 || pin.length() > 8) return false;
+        for (int i = 0; i < pin.length(); i++) {
+            char c = pin.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    private static String cleanDeviceName(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.length() == 0) return "";
+        if (trimmed.getBytes(StandardCharsets.UTF_8).length > 32) return "";
+        return trimmed;
+    }
+
+    private boolean invokeBtFeature(String method, Class<?>[] params, Object... args) {
+        Object feature = btFeature;
+        if (feature == null) return false;
+        try {
+            Method m = feature.getClass().getMethod(method, params);
+            Object result = m.invoke(feature, args);
+            if (result instanceof Boolean) return ((Boolean) result).booleanValue();
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "BTFeature." + method + " failed");
+            return false;
+        }
+    }
+
+    private boolean isAdapterEnabledSafe() {
+        if (bluetoothAdapter == null) return false;
+        try {
+            return bluetoothAdapter.isEnabled();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public synchronized boolean isMockMode() {
         return mockMode;
+    }
+
+    public synchronized String[] getPairedMacs() {
+        return pairedAddrs.toArray(new String[0]);
+    }
+
+    public synchronized String getDiscoveredDevicesText() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < discoveredAddrs.size() && i < MAX_DISCOVERED; i++) {
+            if (i > 0) sb.append('\n');
+            String name = discoveredNames.get(i);
+            if (name == null || name.length() == 0) name = discoveredAddrs.get(i);
+            sb.append(name);
+            sb.append('\t');
+            sb.append(discoveredAddrs.get(i));
+        }
+        return sb.toString();
+    }
+
+    public synchronized boolean isBtEnabled() {
+        return btEnabled;
+    }
+
+    public synchronized boolean isAutoAnswer() {
+        return autoAnswer;
+    }
+
+    public synchronized boolean isScanning() {
+        return scanning;
+    }
+
+    public synchronized boolean isSerialAvailable() {
+        return serialAvailable;
+    }
+
+    public synchronized boolean isFeatureAvailable() {
+        return btFeatureAvailable;
+    }
+
+    public synchronized boolean isAdapterAvailable() {
+        return isAdapterEnabledSafe();
+    }
+
+    public synchronized boolean isServiceAvailable() {
+        return btServicePresent;
+    }
+
+    public synchronized String getBtDeviceName() {
+        return btDeviceName;
+    }
+
+    public synchronized String getBtPin() {
+        return btPin;
+    }
+
+    public synchronized String getPreferredMac() {
+        return preferredMac;
+    }
+
+    public synchronized boolean isCallAudioOnPhone() {
+        return callAudioOnPhone;
     }
 
     public synchronized boolean isConnected() {
@@ -469,8 +725,9 @@ public class BluetoothBridge {
         setToast("Reconnecting Bluetooth");
         if (serialAvailable) {
             sendAt("AT#MG");
-            if (activeAddr.length() == 12) {
-                sendAt("AT#MI" + activeAddr);
+            String rAddr = reconnectAddress();
+            if (rAddr.length() == 12) {
+                sendAt("AT#MI" + rAddr);
             } else {
                 sendAt("AT#MI");
             }
@@ -557,8 +814,13 @@ public class BluetoothBridge {
             return;
         }
         String name = pairedNames.get(index);
+        String forgottenMac = pairedAddrs.get(index);
         if (!mockMode && serialAvailable) {
             sendAt("AT#CV" + (index + 1));
+        }
+        if (forgottenMac != null && forgottenMac.length() == 12 && forgottenMac.equalsIgnoreCase(preferredMac)) {
+            preferredMac = "";
+            prefs.edit().putString(PREF_PREFERRED_MAC, "").apply();
         }
         boolean wasActive = index == activePairedIdx;
         pairedNames.remove(index);
@@ -760,6 +1022,432 @@ public class BluetoothBridge {
         notifyState();
     }
 
+
+    public synchronized void pairDevice(String rawMac) {
+        String mac = normalizeMac(rawMac);
+        if (mac.length() != 12) {
+            statusToast = "Invalid device address";
+            notifyState();
+            return;
+        }
+        if (mockMode) {
+            if (pairedAddrs.contains(mac)) {
+                statusToast = "Device already paired";
+                notifyState();
+                return;
+            }
+            if (pairedNames.size() >= MAX_PAIRED) {
+                statusToast = "Pairing list full";
+                notifyState();
+                return;
+            }
+            String name = discoveredNameForMac(mac);
+            if (name.length() == 0) name = "Paired Phone";
+            pairedNames.add(name);
+            pairedAddrs.add(mac);
+            removeDiscovered(mac);
+            statusToast = "Paired " + name;
+            notifyState();
+            return;
+        }
+        if (!serialAvailable) {
+            reportSerialUnavailable();
+            return;
+        }
+        sendAt("AT#DB" + mac);
+        statusToast = "Pairing with device";
+        notifyState();
+    }
+
+    public synchronized void setDeviceName(String name) {
+        String clean = cleanDeviceName(name);
+        if (clean.length() == 0) {
+            statusToast = "Name must be 1 to 32 characters";
+            notifyState();
+            return;
+        }
+        if (mockMode) {
+            btDeviceName = clean;
+            prefs.edit().putString(PREF_DEVICE_NAME, clean).apply();
+            statusToast = "Bluetooth name saved";
+            notifyState();
+            return;
+        }
+        if (btFeatureAvailable && invokeBtFeature("setLocalDeviceName", new Class<?>[]{String.class}, clean)) {
+            btDeviceName = clean;
+            prefs.edit().putString(PREF_DEVICE_NAME, clean).apply();
+            statusToast = "Bluetooth name saved";
+            notifyState();
+            return;
+        }
+        if (serialAvailable) {
+            sendAt("AT#MM" + clean);
+            btDeviceName = clean;
+            prefs.edit().putString(PREF_DEVICE_NAME, clean).apply();
+            statusToast = "Bluetooth name saved";
+            notifyState();
+            return;
+        }
+        if (btServicePresent) {
+            statusToast = "Bluetooth name write unavailable";
+        } else {
+            statusToast = "Bluetooth service unavailable";
+        }
+        notifyState();
+    }
+
+    public synchronized void setPin(String pin) {
+        String clean = pin == null ? "" : pin.trim();
+        if (!isValidPin(clean)) {
+            statusToast = "PIN must be 4 to 8 digits";
+            notifyState();
+            return;
+        }
+        if (mockMode) {
+            btPin = clean;
+            prefs.edit().putString(PREF_PIN, clean).apply();
+            statusToast = "Pairing PIN updated";
+            notifyState();
+            return;
+        }
+        if (btFeatureAvailable && invokeBtFeature("setPinCode", new Class<?>[]{String.class}, clean)) {
+            btPin = clean;
+            prefs.edit().putString(PREF_PIN, clean).apply();
+            statusToast = "Pairing PIN updated";
+            notifyState();
+            return;
+        }
+        if (serialAvailable) {
+            sendAt("AT#MN" + clean);
+            btPin = clean;
+            prefs.edit().putString(PREF_PIN, clean).apply();
+            statusToast = "Pairing PIN updated";
+            notifyState();
+            return;
+        }
+        if (btServicePresent) {
+            statusToast = "Pairing PIN write unavailable";
+        } else {
+            statusToast = "Bluetooth service unavailable";
+        }
+        notifyState();
+    }
+
+    public synchronized void setPreferredMac(String rawMac) {
+        String mac = normalizeMac(rawMac);
+        if (mac.length() != 12) {
+            statusToast = "Invalid device address";
+            notifyState();
+            return;
+        }
+        preferredMac = mac;
+        prefs.edit().putString(PREF_PREFERRED_MAC, mac).apply();
+        statusToast = "Preferred phone updated";
+        notifyState();
+    }
+
+    public synchronized void sendDtmf(String ch) {
+        if (ch == null || ch.length() != 1) return;
+        char c = ch.charAt(0);
+        if (!((c >= '0' && c <= '9') || c == '*' || c == '#')) return;
+        if (mockMode) return;
+        if (!serialAvailable) {
+            reportSerialUnavailable();
+            return;
+        }
+        sendAt("AT#CX" + ch);
+    }
+
+    public synchronized void redial() {
+        if (mockMode) {
+            statusToast = "Redialing last call";
+            notifyState();
+            return;
+        }
+        if (!serialAvailable) {
+            reportSerialUnavailable();
+            return;
+        }
+        sendAt("AT#CH");
+        statusToast = "Redialing last call";
+        notifyState();
+    }
+
+    public synchronized void toggleAudioRoute() {
+        if (mockMode) {
+            callAudioOnPhone = !callAudioOnPhone;
+            statusToast = callAudioOnPhone ? "Call audio on phone" : "Call audio on car";
+            notifyState();
+            return;
+        }
+        if (serialAvailable) {
+            sendAt("AT#CO");
+            statusToast = "Switching call audio";
+            notifyState();
+            return;
+        }
+        if (callState != CALL_NONE && audioManager != null) {
+            try {
+                callAudioOnPhone = !callAudioOnPhone;
+                audioManager.setSpeakerphoneOn(!callAudioOnPhone);
+                statusToast = callAudioOnPhone ? "Call audio on phone" : "Call audio on car";
+                notifyState();
+                return;
+            } catch (Throwable t) {
+                Log.w(TAG, "Call audio route toggle failed: " + t.getMessage());
+            }
+        }
+        reportSerialUnavailable();
+    }
+
+    public synchronized void setPower(boolean on) {
+        if (mockMode) {
+            btEnabled = on;
+            if (!on) {
+                mockScanToken++;
+                scanning = false;
+                cancelReconnect();
+                hfpLinked = false;
+                a2dpLinked = false;
+                avrcpLinked = false;
+                setDisconnectedState();
+            }
+            statusToast = on ? "Bluetooth on" : "Bluetooth off";
+            notifyState();
+            return;
+        }
+        if (serialAvailable) {
+            sendAt(on ? "AT#P1" : "AT#P0");
+            btEnabled = on;
+            if (!on) {
+                mockScanToken++;
+                scanning = false;
+                cancelReconnect();
+                hfpLinked = false;
+                a2dpLinked = false;
+                avrcpLinked = false;
+                setDisconnectedState();
+            }
+            statusToast = on ? "Bluetooth on" : "Bluetooth off";
+            notifyState();
+            return;
+        }
+        if (bluetoothAdapter != null) {
+            try {
+                boolean ok = on ? bluetoothAdapter.enable() : bluetoothAdapter.disable();
+                if (ok) {
+                    btEnabled = on;
+                    if (!on) {
+                        scanning = false;
+                        cancelReconnect();
+                        hfpLinked = false;
+                        a2dpLinked = false;
+                        avrcpLinked = false;
+                        setDisconnectedState();
+                    }
+                    statusToast = on ? "Bluetooth on" : "Bluetooth off";
+                    notifyState();
+                    return;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "BluetoothAdapter power toggle failed: " + t.getMessage());
+            }
+        }
+        if (btFeatureAvailable) {
+            boolean ok = invokeBtFeature(on ? "startBlueTooth_BC" : "stopBlueTooth_BC", new Class<?>[0]);
+            if (ok) {
+                btEnabled = on;
+                if (!on) {
+                    scanning = false;
+                    cancelReconnect();
+                    hfpLinked = false;
+                    a2dpLinked = false;
+                    avrcpLinked = false;
+                    setDisconnectedState();
+                }
+                statusToast = on ? "Bluetooth on" : "Bluetooth off";
+                notifyState();
+                return;
+            }
+        }
+        reportSerialUnavailable();
+    }
+
+    public synchronized void toggleAutoAnswer() {
+        if (mockMode || serialAvailable) {
+            autoAnswer = !autoAnswer;
+            prefs.edit().putBoolean(PREF_AUTO_ANSWER, autoAnswer).apply();
+            if (serialAvailable && !mockMode) {
+                sendAt(autoAnswer ? "AT#MP1" : "AT#MP0");
+            }
+            statusToast = autoAnswer ? "Auto-answer on" : "Auto-answer off";
+            notifyState();
+            return;
+        }
+        reportSerialUnavailable();
+    }
+
+    public synchronized void resetModule() {
+        if (mockMode) {
+            statusToast = "Bluetooth module reset";
+            notifyState();
+            return;
+        }
+        if (serialAvailable) {
+            sendAt("AT#CZ");
+            statusToast = "Bluetooth module reset";
+            notifyState();
+            return;
+        }
+        if (btServicePresent) {
+            Intent intent = new Intent(ACTION_BT_POWER_RESET);
+            intent.setPackage(BC03_PACKAGE);
+            context.sendBroadcast(intent);
+            statusToast = "Bluetooth module reset";
+            notifyState();
+            return;
+        }
+        reportServiceUnavailable();
+    }
+
+    public synchronized void startScan() {
+        if (scanning) return;
+        if (mockMode) {
+            discoveredNames.clear();
+            discoveredAddrs.clear();
+            rememberDiscoveredInternal("Pixel 8", "3C5A37001122");
+            rememberDiscoveredInternal("Galaxy S24", "B827EB445566");
+            rememberDiscoveredInternal("Sofía’s iPhone", "A4C361998877");
+            scanning = true;
+            statusToast = "Scanning for devices";
+            notifyState();
+            final int token = ++mockScanToken;
+            mainHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    synchronized (BluetoothBridge.this) {
+                        if (released || !mockMode || token != mockScanToken) return;
+                        if (scanning) {
+                            scanning = false;
+                            notifyState();
+                        }
+                    }
+                }
+            }, 4000L);
+            return;
+        }
+        if (serialAvailable) {
+            discoveredNames.clear();
+            discoveredAddrs.clear();
+            scanning = true;
+            sendAt("AT#SD");
+            statusToast = "Scanning for devices";
+            notifyState();
+            mainHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    synchronized (BluetoothBridge.this) {
+                        if (released || mockMode) return;
+                        if (scanning && serialAvailable) {
+                            sendAt("AT#ST");
+                            scanning = false;
+                            notifyState();
+                        }
+                    }
+                }
+            }, 30000L);
+            return;
+        }
+        if (bluetoothAdapter != null && isAdapterEnabledSafe()) {
+            try {
+                discoveredNames.clear();
+                discoveredAddrs.clear();
+                boolean ok = bluetoothAdapter.startDiscovery();
+                if (ok) {
+                    androidDiscoveryActive = true;
+                    scanning = true;
+                    statusToast = "Scanning for devices";
+                    notifyState();
+                    return;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "BluetoothAdapter discovery failed: " + t.getMessage());
+            }
+        }
+        reportSerialUnavailable();
+    }
+
+    public synchronized void stopScan() {
+        if (mockMode) {
+            mockScanToken++;
+            if (scanning) {
+                scanning = false;
+                notifyState();
+            }
+            return;
+        }
+        if (serialAvailable) {
+            if (scanning) {
+                sendAt("AT#ST");
+                scanning = false;
+                notifyState();
+            }
+            return;
+        }
+        if (bluetoothAdapter != null && androidDiscoveryActive) {
+            try {
+                bluetoothAdapter.cancelDiscovery();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (scanning || androidDiscoveryActive) {
+            androidDiscoveryActive = false;
+            scanning = false;
+            notifyState();
+        }
+    }
+
+    private synchronized String discoveredNameForMac(String mac) {
+        for (int i = 0; i < discoveredAddrs.size(); i++) {
+            if (discoveredAddrs.get(i).equalsIgnoreCase(mac)) {
+                return discoveredNames.get(i);
+            }
+        }
+        return "";
+    }
+
+    private synchronized void removeDiscovered(String mac) {
+        for (int i = discoveredAddrs.size() - 1; i >= 0; i--) {
+            if (discoveredAddrs.get(i).equalsIgnoreCase(mac)) {
+                discoveredAddrs.remove(i);
+                discoveredNames.remove(i);
+            }
+        }
+    }
+
+    private synchronized boolean rememberDiscovered(String name, String rawAddr) {
+        String mac = normalizeMac(rawAddr);
+        if (mac.length() != 12) return false;
+        String clean = name == null ? "" : name.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').trim();
+        if (clean.length() == 0) clean = mac;
+        if (clean.length() > 32) clean = clean.substring(0, 32);
+        for (int i = 0; i < discoveredAddrs.size(); i++) {
+            if (discoveredAddrs.get(i).equals(mac)) {
+                boolean changed = !discoveredNames.get(i).equals(clean);
+                discoveredNames.set(i, clean);
+                return changed;
+            }
+        }
+        if (discoveredAddrs.size() >= MAX_DISCOVERED) return false;
+        discoveredAddrs.add(mac);
+        discoveredNames.add(clean);
+        return true;
+    }
+
+    private void rememberDiscoveredInternal(String name, String rawAddr) {
+        rememberDiscovered(name, rawAddr);
+    }
+
     // ---------------------------------------------------------------- real path
 
     private void startSerialThreads() {
@@ -917,6 +1605,77 @@ public class BluetoothBridge {
             if (autoReconnect && !isConnected() && !pairedNames.isEmpty()) {
                 scheduleReconnect(400L);
             }
+            return;
+        }
+        if (ACTION_BT_DEVICE_FOUND.equals(action)) {
+            String name = safeExtra(intent, "extra_bt_device_name");
+            String addr = safeExtra(intent, "extra_bt_device_address");
+            if (rememberDiscovered(name, addr)) {
+                notifyState();
+            }
+            return;
+        }
+        if (BluetoothDevice.ACTION_FOUND.equals(action)) {
+            try {
+                BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                if (device != null) {
+                    String name = device.getName();
+                    String addr = device.getAddress();
+                    if (rememberDiscovered(name, addr)) {
+                        notifyState();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
+        if (ACTION_BT_DISCOVER_START.equals(action) || BluetoothAdapter.ACTION_DISCOVERY_STARTED.equals(action)) {
+            if (!scanning) {
+                scanning = true;
+                notifyState();
+            }
+            return;
+        }
+        if (ACTION_BT_DISCOVER_FINISH.equals(action) || BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
+            androidDiscoveryActive = false;
+            if (scanning) {
+                scanning = false;
+                notifyState();
+            }
+            return;
+        }
+        if (ACTION_BT_VOICE_AT_CAR.equals(action)) {
+            if (callAudioOnPhone) {
+                callAudioOnPhone = false;
+                notifyState();
+            }
+            return;
+        }
+        if (ACTION_BT_VOICE_AT_PHONE.equals(action)) {
+            if (!callAudioOnPhone) {
+                callAudioOnPhone = true;
+                notifyState();
+            }
+            return;
+        }
+        if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
+            int adapterState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
+            boolean changed = false;
+            if (adapterState == BluetoothAdapter.STATE_ON && !btEnabled) {
+                btEnabled = true;
+                changed = true;
+            } else if (adapterState == BluetoothAdapter.STATE_OFF) {
+                if (btEnabled) {
+                    btEnabled = false;
+                    changed = true;
+                }
+                if (scanning) {
+                    scanning = false;
+                    changed = true;
+                }
+                androidDiscoveryActive = false;
+            }
+            if (changed) notifyState();
             return;
         }
         if (ACTION_BT_STATE_CHANGE.equals(action)) {
@@ -1165,23 +1924,30 @@ public class BluetoothBridge {
     }
 
     private synchronized void rememberPaired(String name, String address) {
-        if (address.length() != 12 || name.length() == 0) return;
+        String mac = normalizeMac(address);
+        if (mac.length() != 12 || name == null || name.length() == 0) return;
         for (int i = 0; i < pairedAddrs.size(); i++) {
-            if (pairedAddrs.get(i).equalsIgnoreCase(address)) {
+            if (pairedAddrs.get(i).equalsIgnoreCase(mac)) {
                 pairedNames.set(i, name);
-                if (pairedNames.get(i).equals(btDevice) || activeAddr.equalsIgnoreCase(address)) {
+                if (pairedNames.get(i).equals(btDevice) || activeAddr.equalsIgnoreCase(mac)) {
                     activePairedIdx = i;
-                    activeAddr = address;
+                    activeAddr = mac;
                 }
                 return;
             }
         }
         if (pairedNames.size() >= MAX_PAIRED) return;
         pairedNames.add(name);
-        pairedAddrs.add(address);
-        if (activeAddr.length() == 12 && activeAddr.equalsIgnoreCase(address)) {
+        pairedAddrs.add(mac);
+        if (activeAddr.length() == 12 && activeAddr.equalsIgnoreCase(mac)) {
             activePairedIdx = pairedNames.size() - 1;
         }
+    }
+
+    private String reconnectAddress() {
+        if (activeAddr.length() == 12) return activeAddr;
+        if (preferredMac.length() == 12) return preferredMac;
+        return "";
     }
 
     private synchronized void handleSerialFrame(byte[] raw) {
@@ -1196,6 +1962,45 @@ public class BluetoothBridge {
             return;
         }
         String rest = new String(raw, 2, raw.length - 2, StandardCharsets.UTF_8).trim();
+        if ("MC".equals(op)) {
+            callAudioOnPhone = false;
+            notifyState();
+            return;
+        }
+        if ("MD".equals(op)) {
+            callAudioOnPhone = true;
+            notifyState();
+            return;
+        }
+        if ("MM".equals(op)) {
+            String name = rest.trim();
+            if (name.length() > 0 && name.length() <= 32 && !name.equals(btDeviceName)) {
+                btDeviceName = name;
+                prefs.edit().putString(PREF_DEVICE_NAME, name).apply();
+                notifyState();
+            }
+            return;
+        }
+        if ("MN".equals(op)) {
+            String pin = rest.trim();
+            if (isValidPin(pin) && !pin.equals(btPin)) {
+                btPin = pin;
+                prefs.edit().putString(PREF_PIN, pin).apply();
+                notifyState();
+            }
+            return;
+        }
+        if ("MF".equals(op)) {
+            if (rest.length() >= 2) {
+                boolean next = rest.charAt(1) == '1';
+                if (autoAnswer != next) {
+                    autoAnswer = next;
+                    prefs.edit().putBoolean(PREF_AUTO_ANSWER, next).apply();
+                    notifyState();
+                }
+            }
+            return;
+        }
         if ("MG".equals(op)) {
             int n = parseLeadingInt(rest);
             hfpLinked = n >= 3;
@@ -1335,7 +2140,21 @@ public class BluetoothBridge {
         }
         if ("IX".equals(op)) {
             if (rest.length() > 12) {
-                statusToast = "Found " + rest.substring(12);
+                String addr = rest.substring(0, 12);
+                String name = rest.substring(12).trim();
+                if (rememberDiscovered(name, addr)) {
+                    notifyState();
+                }
+            } else if (rest.length() == 12) {
+                if (rememberDiscovered("", rest)) {
+                    notifyState();
+                }
+            }
+            return;
+        }
+        if ("IY".equals(op)) {
+            if (scanning) {
+                scanning = false;
                 notifyState();
             }
             return;
@@ -1410,7 +2229,7 @@ public class BluetoothBridge {
         int idx = rest.charAt(0) - '0';
         if (idx < 0 || idx > 9) return;
         String payload = rest.substring(1);
-        String addr = payload.length() >= 12 ? payload.substring(0, 12) : "";
+        String addr = payload.length() >= 12 ? normalizeMac(payload.substring(0, 12)) : "";
         String name = payload.length() > 12 ? payload.substring(12).trim() : "";
         if (idx == 0) {
             if (name.length() > 0) btDevice = name;
@@ -1504,12 +2323,20 @@ public class BluetoothBridge {
     private synchronized void initMockState() {
         pairedNames.clear();
         pairedAddrs.clear();
+        discoveredNames.clear();
+        discoveredAddrs.clear();
         pairedNames.add("iPhone");
         pairedAddrs.add("001122334455");
         pairedNames.add("Passenger Phone");
         pairedAddrs.add("AABBCCDDEEFF");
         activePairedIdx = 0;
         activeAddr = pairedAddrs.get(0);
+        if (preferredMac.length() != 12) {
+            preferredMac = activeAddr;
+        }
+        btEnabled = true;
+        scanning = false;
+        callAudioOnPhone = false;
         btState = BT_CONNECTED;
         btDevice = pairedNames.get(0);
         hfpLinked = true;
@@ -1612,6 +2439,7 @@ public class BluetoothBridge {
         String clean = caller == null ? "" : caller.trim();
         if (callState == CALL_NONE) {
             callStartElapsedMs = 0L;
+            callAudioOnPhone = false;
             if (callMuted) {
                 callMuted = false;
                 applyMicMute(false);
@@ -1627,6 +2455,9 @@ public class BluetoothBridge {
 
     private void enterActiveCall(String caller) {
         String clean = caller == null ? "" : caller.trim();
+        if (callState == CALL_NONE) {
+            callAudioOnPhone = false;
+        }
         if (callState != CALL_ACTIVE) {
             callStartElapsedMs = SystemClock.elapsedRealtime();
         }
@@ -1642,6 +2473,7 @@ public class BluetoothBridge {
         callState = CALL_NONE;
         callCaller = "";
         callStartElapsedMs = 0L;
+        callAudioOnPhone = false;
         if (callMuted) {
             callMuted = false;
             applyMicMute(false);
@@ -1680,7 +2512,7 @@ public class BluetoothBridge {
         }
     }
 
-    public void release() {
+    public synchronized void release() {
         if (released) return;
         released = true;
         cancelReconnect();
@@ -1688,6 +2520,21 @@ public class BluetoothBridge {
         try {
             context.unregisterReceiver(btReceiver);
         } catch (Exception ignored) {
+        }
+        if (bluetoothAdapter != null && androidDiscoveryActive) {
+            try {
+                bluetoothAdapter.cancelDiscovery();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (btFeatureBound) {
+            try {
+                context.unbindService(btFeatureConnection);
+            } catch (Exception ignored) {
+            }
+            btFeatureBound = false;
+            btFeature = null;
+            btFeatureAvailable = false;
         }
         serialAvailable = false;
         closeQuietly(serialIn);

@@ -21,10 +21,25 @@ pub const ACTION_TOGGLE_MUTE: i32 = 50
 pub const ACTION_CALL_ANSWER: i32 = 7001
 pub const ACTION_CALL_HANGUP: i32 = 7002
 pub const ACTION_CALL_MUTE: i32 = 7003
+pub const ACTION_BT_POWER_ON: i32 = 7020
+pub const ACTION_BT_POWER_OFF: i32 = 7021
+pub const ACTION_BT_AUTO_ANSWER_TOGGLE: i32 = 7022
+pub const ACTION_BT_RESET_MODULE: i32 = 7023
+pub const ACTION_BT_TOGGLE_AUDIO_ROUTE: i32 = 7024
+pub const ACTION_BT_REDIAL: i32 = 7025
+pub const ACTION_BT_SCAN_START: i32 = 7026
+pub const ACTION_BT_SCAN_STOP: i32 = 7027
 pub const ACTION_WIFI_OFF: i32 = 7100
 pub const ACTION_WIFI_ON: i32 = 7101
 pub const ACTION_WIFI_SCAN: i32 = 7102
 pub const ACTION_WIFI_CONNECT_BASE: i32 = 7110
+
+// UTF-8 host command queue IDs consumed by DashActivity/BluetoothBridge (never log payloads).
+pub const CMD_BT_PAIR_DEVICE: i32 = 5201
+pub const CMD_BT_SET_NAME: i32 = 5202
+pub const CMD_BT_SET_PIN: i32 = 5203
+pub const CMD_BT_SET_PREFERRED: i32 = 5204
+pub const CMD_BT_SEND_DTMF: i32 = 5205
 
 // UTF-8 host command queue IDs consumed by DashActivity/WifiBridge (never log payloads).
 pub const CMD_WIFI_CONNECT_WPA: i32 = 5101
@@ -37,6 +52,10 @@ pub const CMD_WIFI_DISCONNECT: i32 = 5105
 pub const KEY_PURPOSE_WIFI_WPA: i32 = 5201
 pub const KEY_PURPOSE_WIFI_HIDDEN_SSID: i32 = 5202
 pub const KEY_PURPOSE_WIFI_HIDDEN_PASS: i32 = 5203
+
+// Keyboard purpose IDs for Blood-native Bluetooth identity flows.
+pub const KEY_PURPOSE_BT_NAME: i32 = 5301
+pub const KEY_PURPOSE_BT_PIN: i32 = 5302
 pub const ACTION_FILES_OPEN_ROOT_BASE: i32 = 7200
 pub const ACTION_FILES_NAV_UP: i32 = 7210
 pub const ACTION_FILES_OPEN_ENTRY_BASE: i32 = 7220
@@ -101,6 +120,18 @@ pub enum DashMsg {
     ScanWifi
     ConnectWifi { idx: i32 }
     ToggleBt
+    ToggleBtPower
+    ToggleBtAutoAnswer
+    EditBtName
+    EditBtPin
+    ScanBtDevices
+    PairBtDevice { idx: i32 }
+    RedialLastCall
+    ResetBtModule
+    ToggleCallAudioRoute
+    ToggleCallKeypad
+    CloseCallKeypad
+    SendCallDtmf { ch: str }
     DemoCycleSpeed
 
     // Settings navigation
@@ -247,6 +278,9 @@ pub struct DashModel {
     pub call_caller: str = "Sofía"
     pub call_elapsed_s: i32 = 84
     pub call_muted: bool = false
+    pub call_audio_on_phone: bool = false
+    pub call_dtmf_open: bool = false
+    pub call_dtmf_sent: str = ""
 
     // Driving & camera preferences
     pub auto_launch_carplay: bool = true
@@ -257,8 +291,17 @@ pub struct DashModel {
 
     // Connections
     pub auto_reconnect: bool = true
+    pub bt_enabled: bool = true
+    pub bt_auto_answer: bool = false
     pub bt_name: str = "Lifan 320"
     pub bt_pin: str = "1234"
+    pub bt_serial_available: bool = false
+    pub bt_feature_available: bool = false
+    pub bt_adapter_available: bool = false
+    pub bt_service_available: bool = false
+    pub bt_scanning: bool = false
+    pub bt_discovered: Vec<BtDiscoveredDevice> = []
+    pub bt_preferred_mac: str = "A4C361112233"
     pub preferred_phone_idx: i32 = 0
 
     // Sound & EQ
@@ -311,6 +354,7 @@ pub struct DashModel {
     pub paired_count: i32 = 2
     pub active_paired_idx: i32 = 0
     pub paired_phones: [str; 4] = ["Andrés’ iPhone", "Pixel 8", "", ""]
+    pub paired_macs: [str; 4] = ["A4C361112233", "001122334455", "", ""]
     pub track_title: str = "Neon Drive"
     pub track_artist: str = "Synthwave Radio"
     pub status_toast: str = ""
@@ -367,6 +411,67 @@ pub fn DashModel.push_command(mut m: DashModel, cmd_id: i32, payload: str) {
         cmd_id
         payload: payload.clone()
     })
+}
+
+pub fn bt_phone_preferred(s: DashModel, idx: i32) -> bool {
+    if idx < 0 || idx > 3 {
+        return false
+    }
+    let i = idx.to_u64()
+    let mac = s.paired_macs[i].clone()
+    if s.bt_preferred_mac.len() > 0u64 {
+        return mac.len() > 0u64 && mac == s.bt_preferred_mac
+    }
+    s.preferred_phone_idx == idx
+}
+
+pub fn bt_sync_preferred_idx(mut s: DashModel) {
+    if s.bt_preferred_mac.len() == 0u64 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < 4u64 {
+        if s.paired_macs[i] == s.bt_preferred_mac {
+            s.preferred_phone_idx = i.to_i32()
+            return
+        }
+        i += 1u64
+    }
+}
+
+pub fn bt_dtmf_digit_valid(ch: str) -> bool {
+    if ch.len() != 1u64 {
+        return false
+    }
+    let b = ch.byte(0u64)
+    (b >= 48u8 && b <= 57u8) || b == 42u8 || b == 35u8
+}
+
+priv fn bt_seed_demo_discovery(mut s: DashModel) {
+    let demo: [BtDiscoveredDevice; 3] = [
+        BtDiscoveredDevice { name: "Pixel 8", mac: "3C5A37001122" },
+        BtDiscoveredDevice { name: "Galaxy S24", mac: "B827EB445566" },
+        BtDiscoveredDevice { name: "Sofía’s iPhone", mac: "A4C361998877" },
+    ]
+    let i: u64 = 0u64
+    while i < 3u64 && s.bt_discovered.len() < 16u64 {
+        let dev = demo[i]
+        let exists = false
+        let j: u64 = 0u64
+        while j < s.bt_discovered.len() {
+            if s.bt_discovered[j].mac == dev.mac {
+                exists = true
+            }
+            j += 1u64
+        }
+        if !exists {
+            s.bt_discovered.push(BtDiscoveredDevice {
+                name: dev.name.clone()
+                mac: dev.mac.clone()
+            })
+        }
+        i += 1u64
+    }
 }
 
 priv fn fmt_two(v: i32) -> str {
@@ -497,6 +602,10 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                             on_decline: DashMsg.DeclineOrHangupCall
                             on_mute: DashMsg.ToggleCallMute
                             on_hangup: DashMsg.DeclineOrHangupCall
+                            call_audio_on_phone: s.call_audio_on_phone
+                            dtmf_open: s.call_dtmf_open
+                            on_audio_route: .Some(DashMsg.ToggleCallAudioRoute)
+                            on_keypad_toggle: .Some(DashMsg.ToggleCallKeypad)
                         },
                     )
                 } else {
@@ -669,10 +778,20 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                 }
                 phones.push(PairedPhone {
                     name
+                    mac: s.paired_macs[i.to_u64()].clone()
                     connected: s.bt_state == 2 && s.active_paired_idx == i
-                    preferred: s.preferred_phone_idx == i
+                    preferred: bt_phone_preferred(s, i)
                 })
                 i = i + 1
+            }
+            let bt_found: Vec<BtDiscoveredDevice> = []
+            let found_i: u64 = 0u64
+            while found_i < s.bt_discovered.len() && found_i < 16u64 {
+                bt_found.push(BtDiscoveredDevice {
+                    name: s.bt_discovered[found_i].name.clone()
+                    mac: s.bt_discovered[found_i].mac.clone()
+                })
+                found_i += 1u64
             }
             let wifi_nets: Vec<WifiNetwork> = []
             let wifi_count = clamp_i32(s.wifi_scan_count, 0, 4)
@@ -715,14 +834,18 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     wifi_saved_open: s.wifi_saved_open
                     wifi_carplay_conflict: s.carplay_wireless && s.carplay_state == 2
                     auto_reconnect: s.auto_reconnect
+                    bt_enabled: s.bt_enabled
+                    bt_auto_answer: s.bt_auto_answer
                     bt_name: s.bt_name.clone()
                     bt_pin: s.bt_pin.clone()
+                    bt_scanning: s.bt_scanning
+                    bt_discovered: move bt_found
                 },
                 ConnectionsSettingsCallbacks<DashMsg> {
                     on_open_pairing: DashMsg.OpenPairing
                     on_open_wifi: DashMsg.OpenWifiSettings
                     on_toggle_auto_reconnect: DashMsg.ToggleAutoReconnect
-                    on_edit_bt_name: DashMsg.ShowBtInfoToast
+                    on_edit_bt_name: DashMsg.EditBtName
                     on_cancel_pairing: DashMsg.CancelPairing
                     on_choose_wifi: DashMsg.ScanWifi
                     on_open_saved_networks: DashMsg.ToggleSavedNetworks
@@ -737,6 +860,30 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     on_disconnect_wifi: .Some(DashMsg.DisconnectWifi)
                     on_forget_wifi: .Some(DashMsg.ForgetWifi)
                     on_add_hidden_wifi: .Some(DashMsg.AddHiddenWifi)
+                    on_toggle_bt_power: .Some(DashMsg.ToggleBtPower)
+                    on_toggle_bt_auto_answer: .Some(DashMsg.ToggleBtAutoAnswer)
+                    on_edit_bt_pin: .Some(DashMsg.EditBtPin)
+                    on_scan_bt: .Some(DashMsg.ScanBtDevices)
+                    on_pair_bt: [
+                        .Some(DashMsg.PairBtDevice { idx: 0 }),
+                        .Some(DashMsg.PairBtDevice { idx: 1 }),
+                        .Some(DashMsg.PairBtDevice { idx: 2 }),
+                        .Some(DashMsg.PairBtDevice { idx: 3 }),
+                        .Some(DashMsg.PairBtDevice { idx: 4 }),
+                        .Some(DashMsg.PairBtDevice { idx: 5 }),
+                        .Some(DashMsg.PairBtDevice { idx: 6 }),
+                        .Some(DashMsg.PairBtDevice { idx: 7 }),
+                        .Some(DashMsg.PairBtDevice { idx: 8 }),
+                        .Some(DashMsg.PairBtDevice { idx: 9 }),
+                        .Some(DashMsg.PairBtDevice { idx: 10 }),
+                        .Some(DashMsg.PairBtDevice { idx: 11 }),
+                        .Some(DashMsg.PairBtDevice { idx: 12 }),
+                        .Some(DashMsg.PairBtDevice { idx: 13 }),
+                        .Some(DashMsg.PairBtDevice { idx: 14 }),
+                        .Some(DashMsg.PairBtDevice { idx: 15 }),
+                    ]
+                    on_redial: .Some(DashMsg.RedialLastCall)
+                    on_reset_bt: .Some(DashMsg.ResetBtModule)
                 },
                 |idx| DashMsg.OpenPhoneDetails { idx },
                 |idx| DashMsg.ConnectPhone { idx },
@@ -1002,9 +1149,27 @@ priv fn draw_global_call_banner(s: DashModel, mut v: ui.View<DashMsg>) {
                 on_decline: DashMsg.DeclineOrHangupCall
                 on_mute: DashMsg.ToggleCallMute
                 on_hangup: DashMsg.DeclineOrHangupCall
+                call_audio_on_phone: s.call_audio_on_phone
+                dtmf_open: s.call_dtmf_open
+                on_audio_route: .Some(DashMsg.ToggleCallAudioRoute)
+                on_keypad_toggle: .Some(DashMsg.ToggleCallKeypad)
             },
         )
     }
+}
+
+priv fn draw_call_keypad(s: DashModel, mut v: ui.View<DashMsg>) {
+    if !s.call_dtmf_open || s.call_state != CallState.Active {
+        return
+    }
+    call_dtmf_keypad(
+        mut v,
+        "dtmf_keypad",
+        true,
+        s.call_dtmf_sent.clone(),
+        |ch| DashMsg.SendCallDtmf { ch: ch.clone() },
+        DashMsg.CloseCallKeypad,
+    )
 }
 
 priv fn draw_keyboard(s: DashModel, mut v: ui.View<DashMsg>) {
@@ -1030,6 +1195,7 @@ priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
         draw_global_call_banner(s, mut v)
     }
 
+    draw_call_keypad(s, mut v)
     draw_quick_shade(s, mut v)
 
     if s.power_dialog_open {
@@ -1135,6 +1301,64 @@ priv fn set_toast(mut s: DashModel, text: str) {
     s.toast_ttl = 3.0
 }
 
+priv fn bt_guard_serial(mut s: DashModel) -> bool {
+    if !s.host_bt_active || s.bt_serial_available {
+        return true
+    }
+    if !s.bt_service_available && !s.bt_feature_available && !s.bt_adapter_available {
+        set_toast(mut s, "Bluetooth service unavailable")
+    } else {
+        set_toast(mut s, "Requires serial BT control")
+    }
+    false
+}
+
+priv fn bt_guard_write(mut s: DashModel) -> bool {
+    if !s.host_bt_active || s.bt_serial_available || s.bt_feature_available {
+        return true
+    }
+    if s.bt_service_available {
+        set_toast(mut s, "Bluetooth settings write unavailable")
+    } else if !s.bt_adapter_available {
+        set_toast(mut s, "Bluetooth service unavailable")
+    } else {
+        set_toast(mut s, "Requires serial BT control")
+    }
+    false
+}
+
+priv fn bt_guard_scan(mut s: DashModel) -> bool {
+    if !s.host_bt_active || s.bt_serial_available || s.bt_adapter_available || s.bt_feature_available {
+        return true
+    }
+    if s.bt_service_available {
+        set_toast(mut s, "Requires serial BT control")
+    } else {
+        set_toast(mut s, "Bluetooth service unavailable")
+    }
+    false
+}
+
+priv fn bt_guard_power(mut s: DashModel) -> bool {
+    if !s.host_bt_active || s.bt_serial_available || s.bt_adapter_available || s.bt_feature_available {
+        return true
+    }
+    if s.bt_service_available {
+        set_toast(mut s, "Requires serial BT control")
+    } else {
+        set_toast(mut s, "Bluetooth service unavailable")
+    }
+    false
+}
+
+priv fn bt_guard_reset(mut s: DashModel) -> bool {
+    if !s.host_bt_active || s.bt_serial_available || s.bt_service_available || s.bt_feature_available {
+        return true
+    }
+    set_toast(mut s, "Bluetooth service unavailable")
+    false
+}
+
 pub const SETTINGS_COUNT: u64 = 27u64
 
 /// Applies persisted head-unit settings in ABI slot order with full range clamping.
@@ -1195,6 +1419,11 @@ pub fn nav_back(mut s: DashModel) -> bool {
     }
     if s.keyboard.open {
         s.dismiss_keyboard()
+        return true
+    }
+    if s.call_dtmf_open || s.call_dtmf_sent.len() > 0u64 {
+        s.call_dtmf_open = false
+        s.call_dtmf_sent = ""
         return true
     }
     if s.confirm_kind != ConfirmKind.None {
@@ -1258,6 +1487,10 @@ pub fn on_home_resume(mut s: DashModel) -> bool {
         || s.files.select_mode
         || s.keyboard.open
         || s.keyboard.value.len() > 0u64
+        || s.call_dtmf_open
+        || s.call_dtmf_sent.len() > 0u64
+    s.call_dtmf_open = false
+    s.call_dtmf_sent = ""
     s.screen = Screen.Home
     s.connections_sub = ConnectionsSubView.Overview
     s.dock_open = false
@@ -1400,6 +1633,11 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                     s.connections_sub = ConnectionsSubView.Overview
                 }
                 ConfirmKind.ResetTrip => s.pending_actions.push(ACTION_GPS_RESET_TRIP)
+                ConfirmKind.ResetBtModule => {
+                    if bt_guard_reset(mut s) {
+                        s.pending_actions.push(ACTION_BT_RESET_MODULE)
+                    }
+                }
                 ConfirmKind.None => {}
             }
         }
@@ -1409,13 +1647,19 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             if !s.host_bt_active {
                 s.call_state = CallState.Active
                 s.call_elapsed_s = 0
+                s.call_dtmf_open = false
+                s.call_dtmf_sent = ""
+                s.call_audio_on_phone = false
             }
             s.pending_actions.push(ACTION_CALL_ANSWER)
         }
         DashMsg.DeclineOrHangupCall => {
+            s.call_dtmf_open = false
+            s.call_dtmf_sent = ""
             if !s.host_bt_active {
                 s.call_state = CallState.None
                 s.call_muted = false
+                s.call_audio_on_phone = false
             }
             s.pending_actions.push(ACTION_CALL_HANGUP)
         }
@@ -1424,6 +1668,45 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 s.call_muted = !s.call_muted
             }
             s.pending_actions.push(ACTION_CALL_MUTE)
+        }
+        DashMsg.ToggleCallAudioRoute => {
+            if !s.host_bt_active || s.bt_serial_available {
+                if !s.host_bt_active {
+                    s.call_audio_on_phone = !s.call_audio_on_phone
+                    if s.call_audio_on_phone {
+                        set_toast(mut s, "Call audio on phone")
+                    } else {
+                        set_toast(mut s, "Call audio on car")
+                    }
+                }
+                s.pending_actions.push(ACTION_BT_TOGGLE_AUDIO_ROUTE)
+            } else if s.bt_service_available || s.bt_feature_available || s.bt_adapter_available {
+                // Let Android try its AudioManager/BTFeature route fallback and report honestly.
+                s.pending_actions.push(ACTION_BT_TOGGLE_AUDIO_ROUTE)
+            } else {
+                set_toast(mut s, "Bluetooth service unavailable")
+            }
+        }
+        DashMsg.ToggleCallKeypad => {
+            if s.call_state == CallState.Active {
+                s.call_dtmf_open = !s.call_dtmf_open
+                s.call_dtmf_sent = ""
+            }
+        }
+        DashMsg.CloseCallKeypad => {
+            s.call_dtmf_open = false
+            s.call_dtmf_sent = ""
+        }
+        DashMsg.SendCallDtmf { ch } => {
+            if s.call_state != CallState.Active || !bt_dtmf_digit_valid(ch) {
+                return
+            }
+            if bt_guard_serial(mut s) {
+                s.push_command(CMD_BT_SEND_DTMF, ch.clone())
+                if s.call_dtmf_sent.len() < 32u64 {
+                    s.call_dtmf_sent.push(ch)
+                }
+            }
         }
         DashMsg.MediaPrev => s.pending_actions.push(ACTION_MEDIA_PREV)
         DashMsg.MediaPlayPause => {
@@ -1452,6 +1735,23 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 s.pending_actions.push(ACTION_BT_DISCONNECT)
             } else {
                 s.pending_actions.push(ACTION_BT_RECONNECT)
+            }
+        }
+        DashMsg.ToggleBtPower => {
+            if bt_guard_power(mut s) {
+                s.bt_enabled = !s.bt_enabled
+                if s.bt_enabled {
+                    s.pending_actions.push(ACTION_BT_POWER_ON)
+                } else {
+                    s.pending_actions.push(ACTION_BT_POWER_OFF)
+                    s.bt_scanning = false
+                }
+            }
+        }
+        DashMsg.ToggleBtAutoAnswer => {
+            if bt_guard_serial(mut s) {
+                s.bt_auto_answer = !s.bt_auto_answer
+                s.pending_actions.push(ACTION_BT_AUTO_ANSWER_TOGGLE)
             }
         }
         DashMsg.DemoCycleSpeed => {
@@ -1515,7 +1815,90 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         }
         DashMsg.CancelPairing => s.connections_sub = ConnectionsSubView.Overview
         DashMsg.ShowBtInfoToast => {
-            set_toast(mut s, "BT: ${s.bt_name} · PIN ${s.bt_pin}")
+            set_toast(mut s, "Bluetooth: ${s.bt_name}")
+        }
+        DashMsg.EditBtName => {
+            s.keyboard.open_text(
+                KEY_PURPOSE_BT_NAME,
+                "Bluetooth name",
+                "Visible to phones when pairing",
+                s.bt_name.clone(),
+                "Device name",
+                false,
+                1,
+                32,
+                "Save",
+            )
+        }
+        DashMsg.EditBtPin => {
+            s.keyboard.open_pin(
+                KEY_PURPOSE_BT_PIN,
+                "Pairing PIN",
+                "4 to 8 digits",
+                "",
+                4,
+                8,
+                "Save",
+            )
+        }
+        DashMsg.ScanBtDevices => {
+            if s.bt_scanning {
+                s.bt_scanning = false
+                s.pending_actions.push(ACTION_BT_SCAN_STOP)
+            } else if bt_guard_scan(mut s) {
+                s.bt_scanning = true
+                s.pending_actions.push(ACTION_BT_SCAN_START)
+                if !s.host_bt_active {
+                    bt_seed_demo_discovery(mut s)
+                }
+            }
+        }
+        DashMsg.PairBtDevice { idx } => {
+            if idx < 0 || idx.to_u64() >= s.bt_discovered.len() {
+                return
+            }
+            let dev_name = s.bt_discovered[idx.to_u64()].name.clone()
+            let mac = s.bt_discovered[idx.to_u64()].mac.clone()
+            if mac.len() == 0u64 {
+                return
+            }
+            if bt_guard_serial(mut s) {
+                s.push_command(CMD_BT_PAIR_DEVICE, mac.clone())
+                if !s.host_bt_active {
+                    let exists = false
+                    let pi: i32 = 0
+                    let count = clamp_i32(s.paired_count, 0, 4)
+                    while pi < count {
+                        if s.paired_macs[pi.to_u64()] == mac {
+                            exists = true
+                        }
+                        pi = pi + 1
+                    }
+                    if !exists && count < 4 {
+                        let slot = count.to_u64()
+                        s.paired_phones[slot] = dev_name.clone()
+                        s.paired_macs[slot] = mac.clone()
+                        s.paired_count = count + 1
+                        if s.bt_preferred_mac.len() == 0u64 {
+                            s.bt_preferred_mac = mac.clone()
+                            s.preferred_phone_idx = count
+                        }
+                    }
+                }
+                set_toast(mut s, "Pairing with ${dev_name}…")
+            }
+        }
+        DashMsg.RedialLastCall => {
+            if bt_guard_serial(mut s) {
+                s.pending_actions.push(ACTION_BT_REDIAL)
+                if !s.host_bt_active {
+                    set_toast(mut s, "Redialing last call")
+                }
+            }
+        }
+        DashMsg.ResetBtModule => {
+            s.confirm_kind = ConfirmKind.ResetBtModule
+            s.confirm_subject_idx = 0
         }
         DashMsg.OpenWifiSettings => s.connections_sub = ConnectionsSubView.Wifi
         DashMsg.TapWifiNetwork { idx } => {
@@ -1603,7 +1986,15 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let _ = idx
             s.pending_actions.push(ACTION_BT_DISCONNECT)
         }
-        DashMsg.TogglePreferredPhone { idx } => s.preferred_phone_idx = idx
+        DashMsg.TogglePreferredPhone { idx } => {
+            let c = clamp_i32(idx, 0, 3)
+            s.preferred_phone_idx = c
+            let mac = s.paired_macs[c.to_u64()].clone()
+            if mac.len() > 0u64 {
+                s.bt_preferred_mac = mac.clone()
+                s.push_command(CMD_BT_SET_PREFERRED, mac)
+            }
+        }
         DashMsg.ToggleAutoReconnect => {
             s.auto_reconnect = !s.auto_reconnect
             s.pending_actions.push(6700 + if s.auto_reconnect { 1 } else { 0 })
@@ -1866,6 +2257,22 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                     if ssid.len() > 0u64 {
                         s.push_command(CMD_WIFI_CONNECT_HIDDEN, "${ssid}\n${pass}")
                         set_toast(mut s, "Connecting to ${ssid}…")
+                    }
+                    s.dismiss_keyboard()
+                } else if purpose == KEY_PURPOSE_BT_NAME {
+                    let new_name = s.keyboard.value.clone()
+                    if bt_guard_write(mut s) {
+                        s.bt_name = new_name.clone()
+                        s.push_command(CMD_BT_SET_NAME, new_name)
+                        set_toast(mut s, "Bluetooth name saved")
+                    }
+                    s.dismiss_keyboard()
+                } else if purpose == KEY_PURPOSE_BT_PIN {
+                    let new_pin = s.keyboard.value.clone()
+                    if bt_guard_write(mut s) {
+                        s.bt_pin = new_pin.clone()
+                        s.push_command(CMD_BT_SET_PIN, new_pin)
+                        set_toast(mut s, "Pairing PIN saved")
                     }
                     s.dismiss_keyboard()
                 } else {

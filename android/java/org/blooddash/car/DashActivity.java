@@ -248,6 +248,13 @@ public class DashActivity extends Activity {
 
     private native void nativeSetCall(int state, int elapsedSec, int muted);
 
+    private native void nativeSetCallRoute(int onPhone);
+
+    private native void nativeSetBt(
+            int enabled, int autoAnswer, int scanning,
+            int serialAvailable, int featureAvailable,
+            int adapterAvailable, int serviceAvailable);
+
     private native void nativeShowVolumeHud(int pct, int muted);
 
     private native void nativeSetPlaybackPos(int elapsedSec, int durationSec);
@@ -427,32 +434,56 @@ public class DashActivity extends Activity {
 
     private void handleCommand(int cmdId, String payload) {
         if (payload == null) return;
-        // Never log payload: Wi-Fi command payloads may contain credentials.
+        // Never log payload: Wi-Fi and Bluetooth payloads may contain credentials or PINs.
         if (cmdId == 0) return;
-        if (wifiBridge == null) return;
-        if (cmdId == WifiBridge.CMD_WIFI_CONNECT_WPA || cmdId == WifiBridge.CMD_WIFI_CONNECT_HIDDEN) {
-            int sep = payload.indexOf('\n');
-            if (sep <= 0) return;
-            String ssid = payload.substring(0, sep);
-            String password = payload.substring(sep + 1);
-            if (cmdId == WifiBridge.CMD_WIFI_CONNECT_WPA) {
-                wifiBridge.connectWpa(ssid, password);
-            } else {
-                wifiBridge.connectHidden(ssid, password);
+        if (wifiBridge != null) {
+            if (cmdId == WifiBridge.CMD_WIFI_CONNECT_WPA || cmdId == WifiBridge.CMD_WIFI_CONNECT_HIDDEN) {
+                int sep = payload.indexOf('\n');
+                if (sep > 0) {
+                    String ssid = payload.substring(0, sep);
+                    String password = payload.substring(sep + 1);
+                    if (cmdId == WifiBridge.CMD_WIFI_CONNECT_WPA) {
+                        wifiBridge.connectWpa(ssid, password);
+                    } else {
+                        wifiBridge.connectHidden(ssid, password);
+                    }
+                }
+                return;
             }
-            return;
+            if (cmdId == WifiBridge.CMD_WIFI_FORGET_SAVED) {
+                wifiBridge.forgetNetwork(payload);
+                return;
+            }
+            if (cmdId == WifiBridge.CMD_WIFI_CONNECT_SAVED) {
+                wifiBridge.connectSaved(payload);
+                return;
+            }
+            if (cmdId == WifiBridge.CMD_WIFI_DISCONNECT) {
+                wifiBridge.disconnectCurrent();
+                return;
+            }
         }
-        if (cmdId == WifiBridge.CMD_WIFI_FORGET_SAVED) {
-            wifiBridge.forgetNetwork(payload);
-            return;
-        }
-        if (cmdId == WifiBridge.CMD_WIFI_CONNECT_SAVED) {
-            wifiBridge.connectSaved(payload);
-            return;
-        }
-        if (cmdId == WifiBridge.CMD_WIFI_DISCONNECT) {
-            wifiBridge.disconnectCurrent();
-            return;
+        if (bluetoothBridge != null) {
+            if (cmdId == BluetoothBridge.CMD_BT_PAIR_DEVICE) {
+                bluetoothBridge.pairDevice(payload);
+                return;
+            }
+            if (cmdId == BluetoothBridge.CMD_BT_SET_NAME) {
+                bluetoothBridge.setDeviceName(payload);
+                return;
+            }
+            if (cmdId == BluetoothBridge.CMD_BT_SET_PIN) {
+                bluetoothBridge.setPin(payload);
+                return;
+            }
+            if (cmdId == BluetoothBridge.CMD_BT_SET_PREFERRED) {
+                bluetoothBridge.setPreferredMac(payload);
+                return;
+            }
+            if (cmdId == BluetoothBridge.CMD_BT_SEND_DTMF) {
+                bluetoothBridge.sendDtmf(payload);
+                return;
+            }
         }
     }
 
@@ -790,11 +821,30 @@ public class DashActivity extends Activity {
                 String slotName = (names != null && i < names.length && names[i] != null) ? names[i] : "";
                 nativeSetString(5 + i, slotName);
             }
+            String[] macs = bluetoothBridge.getPairedMacs();
+            for (int i = 0; i < BluetoothBridge.MAX_PAIRED; i++) {
+                String slotMac = (macs != null && i < macs.length && macs[i] != null) ? macs[i] : "";
+                nativeSetString(16 + i, slotMac);
+            }
+            nativeSetString(20, bluetoothBridge.getDiscoveredDevicesText());
+            nativeSetString(21, bluetoothBridge.getBtDeviceName());
+            nativeSetString(22, bluetoothBridge.getBtPin());
+            nativeSetString(23, bluetoothBridge.getPreferredMac());
+            boolean mock = bluetoothBridge.isMockMode();
+            nativeSetBt(
+                    bluetoothBridge.isBtEnabled() ? 1 : 0,
+                    bluetoothBridge.isAutoAnswer() ? 1 : 0,
+                    bluetoothBridge.isScanning() ? 1 : 0,
+                    (bluetoothBridge.isSerialAvailable() || mock) ? 1 : 0,
+                    (bluetoothBridge.isFeatureAvailable() || mock) ? 1 : 0,
+                    (bluetoothBridge.isAdapterAvailable() || mock) ? 1 : 0,
+                    (bluetoothBridge.isServiceAvailable() || mock) ? 1 : 0);
             nativeSetString(4, bluetoothBridge.getCallCaller());
             int cs = bluetoothBridge.getCallState();
             int ce = bluetoothBridge.getCallElapsedSec();
             int cm = bluetoothBridge.isCallMuted() ? 1 : 0;
             nativeSetCall(cs, ce, cm);
+            nativeSetCallRoute(bluetoothBridge.isCallAudioOnPhone() ? 1 : 0);
             lastCallState = cs;
             lastCallElapsed = ce;
             lastCallMuted = cm;
@@ -1057,6 +1107,22 @@ public class DashActivity extends Activity {
                 if (bluetoothBridge != null) bluetoothBridge.hangUpCall();
             } else if (code == 7003) {
                 if (bluetoothBridge != null) bluetoothBridge.toggleCallMute();
+            } else if (code == 7020) {
+                if (bluetoothBridge != null) bluetoothBridge.setPower(true);
+            } else if (code == 7021) {
+                if (bluetoothBridge != null) bluetoothBridge.setPower(false);
+            } else if (code == 7022) {
+                if (bluetoothBridge != null) bluetoothBridge.toggleAutoAnswer();
+            } else if (code == 7023) {
+                if (bluetoothBridge != null) bluetoothBridge.resetModule();
+            } else if (code == 7024) {
+                if (bluetoothBridge != null) bluetoothBridge.toggleAudioRoute();
+            } else if (code == 7025) {
+                if (bluetoothBridge != null) bluetoothBridge.redial();
+            } else if (code == 7026) {
+                if (bluetoothBridge != null) bluetoothBridge.startScan();
+            } else if (code == 7027) {
+                if (bluetoothBridge != null) bluetoothBridge.stopScan();
             } else if (code == 7100) {
                 if (wifiBridge != null) wifiBridge.setWifiEnabled(false);
             } else if (code == 7101) {

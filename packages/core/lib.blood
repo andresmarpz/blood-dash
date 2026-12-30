@@ -66,6 +66,10 @@ pub fn dash_init(width: i32, height: i32) -> u64 {
     model.avg_kmh = 0
     model.host_gps_active = true
     model.host_bt_active = true
+    model.bt_serial_available = true
+    model.bt_feature_available = true
+    model.bt_adapter_available = true
+    model.bt_service_available = true
     let payload_ptr = provide { DashHeap } {
         std.ffi.MutPtr.raw(DashHeap.malloc(std.ffi.CSize.from_u64(MAX_CMD_PAYLOAD_BYTES)))
     }
@@ -180,13 +184,87 @@ pub fn dash_set_call(handle: u64, state: i32, elapsed_s: i32, muted: i32) -> i32
         }
         let el = if elapsed_s < 0 { 0 } else { elapsed_s }
         let mu = muted != 0
+        let close_keypad = st != CallState.Active && (rt.model.call_dtmf_open || rt.model.call_dtmf_sent.len() > 0u64)
+        let reset_route = st == CallState.None && rt.model.call_audio_on_phone
         if rt.model.call_state != st
             || rt.model.call_elapsed_s != el
             || rt.model.call_muted != mu
+            || close_keypad
+            || reset_route
         {
             rt.model.call_state = st
             rt.model.call_elapsed_s = el
             rt.model.call_muted = mu
+            if close_keypad {
+                rt.model.call_dtmf_open = false
+                rt.model.call_dtmf_sent = ""
+            }
+            if reset_route {
+                rt.model.call_audio_on_phone = false
+            }
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_call_route")
+pub fn dash_set_call_route(handle: u64, on_phone: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let target = on_phone != 0
+        if rt.model.call_audio_on_phone != target {
+            rt.model.call_audio_on_phone = target
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_bt")
+pub fn dash_set_bt(
+    handle: u64,
+    enabled: i32,
+    auto_answer: i32,
+    scanning: i32,
+    serial_available: i32,
+    feature_available: i32,
+    adapter_available: i32,
+    service_available: i32,
+) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let en = enabled != 0
+        let aa = auto_answer != 0
+        let sc = scanning != 0
+        let sa = serial_available != 0
+        let fa = feature_available != 0
+        let ada = adapter_available != 0
+        let sva = service_available != 0
+        rt.model.host_bt_active = true
+        if rt.model.bt_enabled != en
+            || rt.model.bt_auto_answer != aa
+            || rt.model.bt_scanning != sc
+            || rt.model.bt_serial_available != sa
+            || rt.model.bt_feature_available != fa
+            || rt.model.bt_adapter_available != ada
+            || rt.model.bt_service_available != sva
+        {
+            rt.model.bt_enabled = en
+            rt.model.bt_auto_answer = aa
+            rt.model.bt_scanning = sc
+            rt.model.bt_serial_available = sa
+            rt.model.bt_feature_available = fa
+            rt.model.bt_adapter_available = ada
+            rt.model.bt_service_available = sva
+            if !en {
+                rt.model.call_dtmf_open = false
+                rt.model.call_dtmf_sent = ""
+            }
             rt.scene.invalidate()
         }
         1
@@ -237,12 +315,16 @@ pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
                 || rt.model.quick_shade_open
                 || rt.model.keyboard.open
                 || rt.model.keyboard.value.len() > 0u64
+                || rt.model.call_dtmf_open
+                || rt.model.call_dtmf_sent.len() > 0u64
             {
                 rt.model.volume_hud_visible = false
                 rt.model.volume_hud_remaining_ns = 0u64
                 rt.model.status_toast = ""
                 rt.model.toast_ttl = 0.0
                 rt.model.quick_shade_open = false
+                rt.model.call_dtmf_open = false
+                rt.model.call_dtmf_sent = ""
                 rt.model.dismiss_keyboard()
                 rt.scene.invalidate()
             }
@@ -657,13 +739,13 @@ pub fn dash_set_clock(handle: u64, hour: i32, minute: i32, weekday: i32, month: 
     }
 }
 
-/// String slots: 0 = bt_device, 1 = track_title, 2 = track_artist, 3 = status_toast, 4 = call_caller, 5..8 = paired_phones[0..3], 9 = wifi_ssid, 10..13 = wifi_scan_ssids[0..3], 14 = wifi_details, 15 = newline-delimited saved Wi-Fi SSIDs (max 24, 1024 bytes).
+/// String slots: 0 = bt_device, 1 = track_title, 2 = track_artist, 3 = status_toast, 4 = call_caller, 5..8 = paired_phones[0..3], 9 = wifi_ssid, 10..13 = wifi_scan_ssids[0..3], 14 = wifi_details, 15 = newline-delimited saved Wi-Fi SSIDs (max 24, 1024 bytes), 16..19 = paired MACs, 20 = discovered BT devices "name\tmac\n" (max 16, 1024 bytes), 21 = local BT name, 22 = local BT PIN, 23 = preferred phone MAC.
 @export("dash_set_string")
 pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
     if len < 0 || (len > 0 && ptr == 0u64) { return 0 }
     provide { std.Unsafe } {
         match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-            let cap: u64 = if slot == 15 { 1024u64 } else { 256u64 }
+            let cap: u64 = if slot == 15 || slot == 20 { 1024u64 } else { 256u64 }
             let n = std.num.min<u64>(len.to_u64(), cap)
             let buf: Vec<u8> = Vec.with_capacity<u8>(n)
             if n > 0u64 {
@@ -737,6 +819,35 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
                     rt.model.wifi_saved = move parsed
                     rt.scene.invalidate()
                 }
+            } else if slot >= 16 && slot <= 19 {
+                let idx = (slot - 16).to_u64()
+                if rt.model.paired_macs[idx] != s {
+                    rt.model.paired_macs[idx] = s
+                    bt_sync_preferred_idx(mut rt.model)
+                    rt.scene.invalidate()
+                }
+            } else if slot == 20 {
+                let parsed = parse_bt_discovered(s)
+                if !bt_disc_vec_eq(rt.model.bt_discovered, parsed) {
+                    rt.model.bt_discovered = move parsed
+                    rt.scene.invalidate()
+                }
+            } else if slot == 21 {
+                if s.len() > 0u64 && rt.model.bt_name != s {
+                    rt.model.bt_name = s
+                    rt.scene.invalidate()
+                }
+            } else if slot == 22 {
+                if rt.model.bt_pin != s {
+                    rt.model.bt_pin = s
+                    rt.scene.invalidate()
+                }
+            } else if slot == 23 {
+                if rt.model.bt_preferred_mac != s {
+                    rt.model.bt_preferred_mac = s
+                    bt_sync_preferred_idx(mut rt.model)
+                    rt.scene.invalidate()
+                }
             }
             1
         }) {
@@ -758,6 +869,75 @@ priv fn str_vec_eq(a: Vec<str>, b: Vec<str>) -> bool {
         i += 1u64
     }
     true
+}
+
+priv fn bt_disc_vec_eq(a: Vec<BtDiscoveredDevice>, b: Vec<BtDiscoveredDevice>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i].name != b[i].name || a[i].mac != b[i].mac {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn parse_bt_disc_line(s: str, start: u64, end: u64) -> Option<BtDiscoveredDevice> {
+    if end <= start {
+        return .None
+    }
+    let tab: u64 = 0u64
+    let found = false
+    let j = start
+    while j < end {
+        if !found && s.byte(j) == 9u8 {
+            tab = j
+            found = true
+        }
+        j += 1u64
+    }
+    if !found || tab == start || tab + 1u64 >= end {
+        return .None
+    }
+    let name = s[start..tab].clone()
+    let mac = s[tab + 1u64..end].clone()
+    if name.len() == 0u64 || mac.len() == 0u64 {
+        return .None
+    }
+    .Some(BtDiscoveredDevice {
+        name
+        mac
+    })
+}
+
+priv fn parse_bt_discovered(s: str) -> Vec<BtDiscoveredDevice> {
+    let out: Vec<BtDiscoveredDevice> = Vec.with_capacity<BtDiscoveredDevice>(16u64)
+    let total = s.len()
+    if total == 0u64 {
+        return move out
+    }
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < total && out.len() < 16u64 {
+        if s.byte(i) == 10u8 {
+            match parse_bt_disc_line(s, start, i) {
+                .Some(d) => out.push(d)
+                .None => {}
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < total && out.len() < 16u64 {
+        match parse_bt_disc_line(s, start, total) {
+            .Some(d) => out.push(d)
+            .None => {}
+        }
+    }
+    move out
 }
 
 priv fn parse_saved_ssids(s: str) -> Vec<str> {
@@ -793,7 +973,8 @@ priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
     match m.screen {
         Screen.Files => m.files.modal is .None
         Screen.Settings => (m.settings_section == graphite.SettingsSection.Display && x < 500.0)
-            || (m.settings_section == graphite.SettingsSection.Connections && m.connections_sub == ConnectionsSubView.Wifi)
+            || (m.settings_section == graphite.SettingsSection.Connections
+                && (m.connections_sub == ConnectionsSubView.Wifi || m.connections_sub == ConnectionsSubView.Overview))
         _ => false
     }
 }
@@ -2839,7 +3020,7 @@ test "files search cycles kind filter without toggling sort" {
     assert file_kind_matches_filter(.Image, .Images)
 }
 
-test "ShowBtInfoToast shows BT name and PIN without opening pairing" {
+test "ShowBtInfoToast shows BT name without PIN or opening pairing" {
     let m = DashModel.new()
     m.connections_sub = ConnectionsSubView.Overview
     m.pending_actions = []
@@ -2847,7 +3028,7 @@ test "ShowBtInfoToast shows BT name and PIN without opening pairing" {
     on(mut m, DashMsg.ShowBtInfoToast, mut cmds)
     assert m.connections_sub == ConnectionsSubView.Overview
     assert m.pending_actions.len() == 0u64
-    assert m.status_toast == "BT: Lifan 320 · PIN 1234"
+    assert m.status_toast == "Bluetooth: Lifan 320"
     assert m.toast_ttl > 0.0
 }
 
@@ -2860,7 +3041,7 @@ test "Blood-originated toasts auto-dismiss after 3 seconds" {
         1
     })
     let set_bt = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
-        rt.model.status_toast == "BT: Lifan 320 · PIN 1234" && rt.model.toast_ttl > 0.0
+        rt.model.status_toast == "Bluetooth: Lifan 320" && rt.model.toast_ttl > 0.0
     }) { .Some(v) => v, .None => false }
     assert set_bt
     let _ = dash_frame(h, 1_000_000_000u64)

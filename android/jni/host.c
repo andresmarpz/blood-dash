@@ -1400,7 +1400,7 @@ static void push_jstring_slot(JNIEnv* env, int slot, jstring value) {
         return;
     }
     jsize max_len = 256;
-    if (slot == 15) max_len = 1024;
+    if (slot == 15 || slot == 20) max_len = 1024;
     if (len > max_len) len = max_len;
     const char* chars = (*env)->GetStringUTFChars(env, value, NULL);
     if (!chars) return;
@@ -1841,6 +1841,35 @@ Java_org_blooddash_car_DashActivity_nativeSetCall(
     if (g_wasm_ready && g_handle) {
         w2c_blood__dash_dash_set_call(
             &g_inst, g_handle, (u32)state, (u32)elapsedSec, (u32)muted);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetCallRoute(
+        JNIEnv* env, jobject thiz, jint onPhone) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_call_route(&g_inst, g_handle, (u32)onPhone);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetBt(
+        JNIEnv* env, jobject thiz,
+        jint enabled, jint autoAnswer, jint scanning,
+        jint serialAvailable, jint featureAvailable,
+        jint adapterAvailable, jint serviceAvailable) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_bt(
+            &g_inst, g_handle,
+            (u32)enabled, (u32)autoAnswer, (u32)scanning,
+            (u32)serialAvailable, (u32)featureAvailable,
+            (u32)adapterAvailable, (u32)serviceAvailable);
     }
     pthread_mutex_unlock(&g_lock);
 }

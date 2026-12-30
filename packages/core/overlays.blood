@@ -19,6 +19,10 @@ pub struct CallBannerProps<Msg> {
     pub on_decline: Msg
     pub on_mute: Msg
     pub on_hangup: Msg
+    pub call_audio_on_phone: bool = false
+    pub dtmf_open: bool = false
+    pub on_audio_route: Option<Msg> = .None
+    pub on_keypad_toggle: Option<Msg> = .None
 }
 
 priv fn overlays_fmt_two(v: i32) -> str {
@@ -115,6 +119,47 @@ pub fn call_topbar_banner<Msg: std.Clone>(
                     props.on_answer.clone(),
                 )
             } else {
+                match props.on_audio_route.clone() {
+                    .Some(route_msg) => {
+                        let route_lbl = if props.call_audio_on_phone { "Phone" } else { "Car" }
+                        let route_tone = if props.call_audio_on_phone {
+                            graphite.CompactTone.Primary
+                        } else {
+                            graphite.CompactTone.Normal
+                        }
+                        graphite.compact_button(
+                            mut v,
+                            "route",
+                            route_lbl,
+                            route_tone,
+                            true,
+                            88.0,
+                            false,
+                            route_msg,
+                        )
+                    }
+                    .None => {}
+                }
+                match props.on_keypad_toggle.clone() {
+                    .Some(kp_msg) => {
+                        let kp_tone = if props.dtmf_open {
+                            graphite.CompactTone.Primary
+                        } else {
+                            graphite.CompactTone.Normal
+                        }
+                        graphite.compact_button(
+                            mut v,
+                            "keypad",
+                            "Keypad",
+                            kp_tone,
+                            true,
+                            96.0,
+                            false,
+                            kp_msg,
+                        )
+                    }
+                    .None => {}
+                }
                 let mute_lbl = if props.call_muted { "Unmute" } else { "Mute" }
                 graphite.compact_button(
                     mut v,
@@ -174,6 +219,7 @@ pub enum ConfirmKind {
     RestartBluetooth
     ForgetDevice
     ResetTrip
+    ResetBtModule
 }
 
 pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
@@ -185,6 +231,7 @@ pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
         ConfirmKind.RestartBluetooth => "Restart Bluetooth?"
         ConfirmKind.ForgetDevice => "Forget ${subject}?"
         ConfirmKind.ResetTrip => "Reset trip stats?"
+        ConfirmKind.ResetBtModule => "Reset Bluetooth module?"
     }
 }
 
@@ -197,6 +244,7 @@ pub fn confirm_body(kind: ConfirmKind) -> str {
         ConfirmKind.RestartBluetooth => "Resets the XR829 Bluetooth stack and reconnects (~2s)."
         ConfirmKind.ForgetDevice => "You will need to pair this phone again to use calls and audio."
         ConfirmKind.ResetTrip => "Distance, time, and average speed will return to zero."
+        ConfirmKind.ResetBtModule => "The Bluetooth module will restart and disconnect active phones."
     }
 }
 
@@ -209,12 +257,13 @@ pub fn confirm_button_label(kind: ConfirmKind) -> str {
         ConfirmKind.RestartBluetooth => "Restart"
         ConfirmKind.ForgetDevice => "Forget"
         ConfirmKind.ResetTrip => "Reset"
+        ConfirmKind.ResetBtModule => "Reset"
     }
 }
 
 pub fn confirm_button_tone(kind: ConfirmKind) -> graphite.CompactTone {
     match kind {
-        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip => graphite.CompactTone.Danger
+        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice | ConfirmKind.ResetTrip | ConfirmKind.ResetBtModule => graphite.CompactTone.Danger
         _ => graphite.CompactTone.Primary
     }
 }
@@ -995,4 +1044,143 @@ pub fn wake_shield_overlay<Msg: std.Clone>(
     v.on_click(on_wake.clone())
     v.text("clock", clock, clock_st)
     v.text("hint", "Tap anywhere to wake", hint_st)
+}
+// ---------- 6. In-Call DTMF Keypad ----------
+
+/// Compact floating Graphite keypad for navigating IVR menus during an active call.
+/// Renders nothing when `open` is false. Each digit key dispatches `on_digit`.
+pub fn call_dtmf_keypad<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    sent: str,
+    on_digit: |str| -> Msg,
+    on_hide: Msg,
+) {
+    if !open {
+        return
+    }
+
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0x00u8, 0x00u8, 0x00u8, 0.22))
+        overlay: true
+        blocks_input: true
+        fade_enter: true
+        fade_exit: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        border_w: 1.0
+        border: .Some(c_overlay_border())
+        radius: graphite.RADIUS_PANEL
+        pad: ui.Insets.all(16.0)
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.48
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let sent_box_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        border_w: 1.0
+        border: .Some(graphite.c_line())
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let sent_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: graphite.font_mono(18.0)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let root = v.open_col(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .End
+            justify: .End
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 24.0, bottom: 20.0 }
+            style: backdrop_st
+        },
+    )
+    defer v.end(move root)
+
+    let card = v.open_col(
+        "card",
+        ui.Box {
+            w: .Fixed { pt: 300.0 }
+            h: .Hug
+            gap: 10.0
+            style: card_st
+        },
+    )
+    defer v.end(move card)
+
+    let hdr = v.open_row(
+        "header",
+        ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 10.0, align: .Center, justify: .SpaceBetween },
+    )
+    v.text("title", "In-call keypad", title_st)
+    graphite.compact_button(
+        mut v,
+        "hide_btn",
+        "Hide",
+        graphite.CompactTone.Normal,
+        false,
+        84.0,
+        false,
+        on_hide.clone(),
+    )
+    v.end(move hdr)
+
+    let sent_box = v.open_row(
+        "sent_box",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 40.0 }
+            gap: 8.0
+            align: .Center
+            justify: .Start
+            style: sent_box_st
+        },
+    )
+    let shown = if sent.len() > 0u64 { sent } else { "—" }
+    v.text("sent", shown, sent_st)
+    v.end(move sent_box)
+
+    let rows: [[str; 3]; 4] = [
+        ["1", "2", "3"],
+        ["4", "5", "6"],
+        ["7", "8", "9"],
+        ["*", "0", "#"],
+    ]
+    let r: u64 = 0u64
+    while r < 4u64 {
+        let row = rows[r]
+        let row_g = v.open_row(
+            "row_${r}",
+            ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 8.0, align: .Center, justify: .SpaceBetween },
+        )
+        let c: u64 = 0u64
+        while c < 3u64 {
+            let digit = row[c]
+            graphite.compact_button(
+                mut v,
+                "k_${digit}",
+                digit,
+                graphite.CompactTone.Normal,
+                false,
+                80.0,
+                false,
+                on_digit(digit),
+            )
+            c += 1u64
+        }
+        v.end(move row_g)
+        r += 1u64
+    }
 }

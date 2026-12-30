@@ -252,8 +252,14 @@ pub enum ConnectionsSubView {
 
 pub struct PairedPhone {
     pub name: str
+    pub mac: str = ""
     pub connected: bool = false
     pub preferred: bool = false
+}
+
+pub struct BtDiscoveredDevice {
+    pub name: str
+    pub mac: str
 }
 
 pub struct WifiNetwork {
@@ -282,8 +288,12 @@ pub struct ConnectionsSettingsProps {
     pub wifi_saved_open: bool = false
     pub wifi_carplay_conflict: bool = false
     pub auto_reconnect: bool = true
+    pub bt_enabled: bool = true
+    pub bt_auto_answer: bool = false
     pub bt_name: str = "Lifan 320"
     pub bt_pin: str = "1234"
+    pub bt_scanning: bool = false
+    pub bt_discovered: Vec<BtDiscoveredDevice> = []
 }
 
 pub struct ConnectionsSettingsCallbacks<Msg> {
@@ -300,6 +310,21 @@ pub struct ConnectionsSettingsCallbacks<Msg> {
     pub on_disconnect_wifi: Option<Msg> = .None
     pub on_forget_wifi: Option<Msg> = .None
     pub on_add_hidden_wifi: Option<Msg> = .None
+    pub on_toggle_bt_power: Option<Msg> = .None
+    pub on_toggle_bt_auto_answer: Option<Msg> = .None
+    pub on_edit_bt_pin: Option<Msg> = .None
+    pub on_scan_bt: Option<Msg> = .None
+    pub on_pair_bt: [Option<Msg>; 16] = [.None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None, .None]
+    pub on_redial: Option<Msg> = .None
+    pub on_reset_bt: Option<Msg> = .None
+}
+
+priv fn conn_masked_pin(pin: str) -> str {
+    if pin.len() > 0u64 {
+        "••••"
+    } else {
+        "Not set"
+    }
 }
 
 priv fn draw_connections_overview<Msg: std.Clone>(
@@ -308,6 +333,10 @@ priv fn draw_connections_overview<Msg: std.Clone>(
     props: ConnectionsSettingsProps,
     cb: ConnectionsSettingsCallbacks<Msg>,
     on_open_phone: |i32| -> Msg,
+    on_connect_phone: |i32| -> Msg,
+    on_disconnect_phone: |i32| -> Msg,
+    on_toggle_preferred: |i32| -> Msg,
+    on_forget_phone: |i32| -> Msg,
 ) {
     let wifi_value = if !props.wifi_enabled {
         "Off"
@@ -317,12 +346,36 @@ priv fn draw_connections_overview<Msg: std.Clone>(
         "Disconnected"
     }
     let phone_count: i32 = props.phones.len().to_i32()
-    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill })
+    let scanned_count_raw = props.bt_discovered.len().to_i32()
+    let scanned_count = if scanned_count_raw > 16 { 16 } else if scanned_count_raw < 0 { 0 } else { scanned_count_raw }
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill })
     defer v.end(move root)
     let content = v.open_col("content", ui.Box { w: .Fill, h: .Hug, gap: 16.0 })
     defer v.end(move content)
 
     let card_st = sv_group_style(mut v)
+    let badge_on_st = v.style(ui.Style {
+        bg: .Some(graphite.c_active_soft())
+        border_w: 1.0
+        border: .Some(graphite.c_active())
+        radius: 8.0
+    })
+    let badge_off_st = v.style(ui.Style {
+        bg: .Some(graphite.c_raised())
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: 8.0
+    })
+    let badge_on_txt = v.style(ui.Style {
+        color: .Some(graphite.c_hero_badge())
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let badge_off_txt = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
 
     // Group: Bluetooth
     {
@@ -332,20 +385,131 @@ priv fn draw_connections_overview<Msg: std.Clone>(
         let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
         defer v.end(move card)
 
+        {
+            let outer = v.open_col("bt_power", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            let detail = if props.bt_enabled { "On" } else { "Off" }
+            sv_draw_copy(mut v, "Bluetooth", detail)
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            match cb.on_toggle_bt_power.clone() {
+                .Some(m) => graphite.toggle(mut v, "sw", props.bt_enabled, m)
+                .None => {}
+            }
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, true)
+        }
+
+        {
+            let outer = v.open_col("bt_auto_answer", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Auto-answer calls", "Answer incoming calls automatically")
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            match cb.on_toggle_bt_auto_answer.clone() {
+                .Some(m) => graphite.toggle(mut v, "sw", props.bt_auto_answer, m)
+                .None => {}
+            }
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, true)
+        }
+
+        graphite.preference_nav(
+            mut v,
+            "bt_name",
+            "Bluetooth name",
+            "Shown to phones when pairing",
+            props.bt_name,
+            true,
+            cb.on_edit_bt_name.clone(),
+        )
+
+        let pin_msg = match cb.on_edit_bt_pin.clone() {
+            .Some(m) => m
+            .None => cb.on_edit_bt_name.clone()
+        }
+        graphite.preference_nav(
+            mut v,
+            "bt_pin",
+            "Pairing PIN",
+            "4 to 8 digits",
+            conn_masked_pin(props.bt_pin),
+            phone_count > 0,
+            pin_msg,
+        )
+
         let i: i32 = 0
         while i < phone_count {
             let p = props.phones[i.to_u64()]
             let status = if p.connected { "Connected" } else { "Paired" }
+            let status_detail = if p.mac.len() > 0u64 {
+                "${status} · ${p.mac}"
+            } else {
+                status
+            }
             let open_msg = on_open_phone(i)
-            graphite.preference_nav(
-                mut v,
-                "phone_${i}",
-                p.name,
-                "Calls and audio",
-                status,
-                true,
-                open_msg,
+            let pref_msg = on_toggle_preferred(i)
+            let conn_msg = if p.connected { on_disconnect_phone(i) } else { on_connect_phone(i) }
+            let conn_lbl = if p.connected { "Disconnect" } else { "Connect" }
+            let forget_msg = on_forget_phone(i)
+            let pref_lbl = if p.preferred { "Pinned" } else { "Pin" }
+            let pref_tone = if p.preferred { graphite.CompactTone.Primary } else { graphite.CompactTone.Normal }
+            let outer = v.open_col("phone_${i}", ui.Box { w: .Fill, h: .Hug })
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 10.0, align: .Center, justify: .SpaceBetween })
+            v.on_click(open_msg.clone())
+            sv_draw_copy(mut v, p.name, status_detail)
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center })
+            let badge_st = if p.connected { badge_on_st } else { badge_off_st }
+            let badge_txt = if p.connected { badge_on_txt } else { badge_off_txt }
+            let badge = v.open_row(
+                "badge",
+                ui.Box {
+                    w: .Hug
+                    h: .Fixed { pt: 26.0 }
+                    pad: ui.Insets.xy(8.0, 0.0)
+                    align: .Center
+                    justify: .Center
+                    style: badge_st
+                },
             )
+            v.text("lbl", status, badge_txt)
+            v.end(move badge)
+            graphite.compact_button(
+                mut v,
+                "pref_btn",
+                pref_lbl,
+                pref_tone,
+                false,
+                0.0,
+                p.preferred,
+                pref_msg,
+            )
+            graphite.compact_button(
+                mut v,
+                "conn_btn",
+                conn_lbl,
+                graphite.CompactTone.Normal,
+                false,
+                0.0,
+                false,
+                conn_msg,
+            )
+            graphite.compact_button(
+                mut v,
+                "forget_btn",
+                "Forget",
+                graphite.CompactTone.Danger,
+                false,
+                0.0,
+                false,
+                forget_msg,
+            )
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, i + 1 < phone_count)
+            v.end(move outer)
             i = i + 1
         }
 
@@ -366,6 +530,109 @@ priv fn draw_connections_overview<Msg: std.Clone>(
         )
         v.end(move end_g)
         v.end(move r)
+    }
+
+    // Group: Nearby / discovery
+    {
+        let grp = v.open_col("nearby_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Nearby devices")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+
+        let scan_msg = match cb.on_scan_bt.clone() {
+            .Some(m) => m
+            .None => cb.on_open_pairing.clone()
+        }
+        let scan_lbl = if props.bt_scanning { "Scanning..." } else { "Scan for devices" }
+        let scan_detail = if props.bt_scanning { "Scanning..." } else { "Find nearby phones" }
+        let scan_outer = v.open_col("scan", ui.Box { w: .Fill, h: .Hug })
+        let scan_r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+        sv_draw_copy(mut v, "Nearby devices", scan_detail)
+        let scan_end = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+        graphite.compact_button(
+            mut v,
+            "scan_btn",
+            scan_lbl,
+            if props.bt_scanning { graphite.CompactTone.Primary } else { graphite.CompactTone.Normal },
+            false,
+            0.0,
+            props.bt_scanning,
+            scan_msg,
+        )
+        v.end(move scan_end)
+        v.end(move scan_r)
+        v.end(move scan_outer)
+        sv_draw_divider(mut v, scanned_count > 0)
+
+        let di: i32 = 0
+        while di < scanned_count {
+            let dev = props.bt_discovered[di.to_u64()]
+            let pair_msg = match cb.on_pair_bt[di.to_u64()].clone() {
+                .Some(m) => m
+                .None => cb.on_open_pairing.clone()
+            }
+            let dev_outer = v.open_col("dev_${di}", ui.Box { w: .Fill, h: .Hug })
+            let dev_r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 62.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            let dev_name = if dev.name.len() > 0u64 { dev.name } else { dev.mac }
+            sv_draw_copy(mut v, dev_name, dev.mac)
+            let dev_end = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            graphite.compact_button(
+                mut v,
+                "pair_btn",
+                "Pair",
+                graphite.CompactTone.Primary,
+                false,
+                0.0,
+                false,
+                pair_msg,
+            )
+            v.end(move dev_end)
+            v.end(move dev_r)
+            sv_draw_divider(mut v, di + 1 < scanned_count)
+            v.end(move dev_outer)
+            di = di + 1
+        }
+    }
+
+    // Group: Quick actions
+    {
+        let grp = v.open_col("bt_actions_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Quick actions")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+
+        let redial_msg = match cb.on_redial.clone() {
+            .Some(m) => m
+            .None => cb.on_open_pairing.clone()
+        }
+        let reset_msg = match cb.on_reset_bt.clone() {
+            .Some(m) => m
+            .None => cb.on_open_pairing.clone()
+        }
+        let actions = v.open_row("actions", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center })
+        graphite.compact_button(
+            mut v,
+            "redial_btn",
+            "Redial last call",
+            graphite.CompactTone.Normal,
+            false,
+            0.0,
+            false,
+            redial_msg,
+        )
+        graphite.compact_button(
+            mut v,
+            "reset_bt_btn",
+            "Reset BT module",
+            graphite.CompactTone.Danger,
+            false,
+            0.0,
+            false,
+            reset_msg,
+        )
+        v.end(move actions)
     }
 
     // Group: Network & preferences
@@ -395,18 +662,7 @@ priv fn draw_connections_overview<Msg: std.Clone>(
             graphite.toggle(mut v, "sw", props.auto_reconnect, cb.on_toggle_auto_reconnect.clone())
             v.end(move end_g)
             v.end(move r)
-            sv_draw_divider(mut v, true)
         }
-
-        graphite.preference_nav(
-            mut v,
-            "bt_name_pin",
-            "Bluetooth name and PIN",
-            "${props.bt_name} · PIN ${props.bt_pin}",
-            props.bt_name,
-            false,
-            cb.on_edit_bt_name.clone(),
-        )
     }
 }
 
@@ -1045,7 +1301,17 @@ pub fn draw_connections_settings<Msg: std.Clone>(
 ) {
     match props.sub_view {
         ConnectionsSubView.Overview => {
-            draw_connections_overview(mut v, key, props, cb, on_open_phone)
+            draw_connections_overview(
+                mut v,
+                key,
+                props,
+                cb,
+                on_open_phone,
+                on_connect_phone,
+                on_disconnect_phone,
+                on_toggle_preferred,
+                on_forget_phone,
+            )
         }
         ConnectionsSubView.PhoneDetails { idx } => {
             draw_phone_details(mut v, key, idx, props, on_connect_phone, on_disconnect_phone, on_toggle_preferred, on_forget_phone)

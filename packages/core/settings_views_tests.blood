@@ -276,9 +276,18 @@ test "driving settings renders both groups and dispatches toggles and choice" {
     assert s.last == SVTestMsg.ToggleMirrorCam
 }
 
+priv fn sv_activate(
+    mut scene: ui.Scene<SVTestMsg>,
+    mut s: SVTestState,
+    id: ui.Id,
+    draw_fn: (SVTestState, mut ui.View<SVTestMsg>) -> (),
+) {
+    scene.input_with(mut s, ui.Input.Activate { id }, draw_fn, sv_on)
+}
+
 test "connections overview dispatches phone nav, pair mode, wifi, reconnect, and bt name" {
     let s = SVTestState { conn_sub: ConnectionsSubView.Overview }
-    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 486.0)
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 1400.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_connections)
 
@@ -286,22 +295,25 @@ test "connections overview dispatches phone nav, pair mode, wifi, reconnect, and
     let bt_card = content.child("bt_grp").child("card")
     let net_card = content.child("net_grp").child("card")
 
-    sv_click_id(mut scene, mut s, bt_card.child("phone_0").child("row"), draw_test_connections)
+    sv_activate(mut scene, mut s, bt_card.child("phone_0").child("row"), draw_test_connections)
     assert s.last == SVTestMsg.OpenPhone { idx: 0 }
 
-    sv_click_id(mut scene, mut s, bt_card.child("phone_1").child("row"), draw_test_connections)
+    sv_activate(mut scene, mut s, bt_card.child("phone_1").child("row"), draw_test_connections)
     assert s.last == SVTestMsg.OpenPhone { idx: 1 }
 
-    sv_click_id(mut scene, mut s, bt_card.child("pair").child("row").child("end").child("pair_btn"), draw_test_connections)
+    sv_activate(mut scene, mut s, bt_card.child("pair").child("row").child("end").child("pair_btn"), draw_test_connections)
     assert s.last == SVTestMsg.OpenPairing
 
-    sv_click_id(mut scene, mut s, net_card.child("wifi").child("row"), draw_test_connections)
+    sv_activate(mut scene, mut s, net_card.child("wifi").child("row"), draw_test_connections)
     assert s.last == SVTestMsg.OpenWifi
 
-    sv_click_id(mut scene, mut s, net_card.child("auto_reconn").child("row").child("end").child("sw"), draw_test_connections)
+    sv_activate(mut scene, mut s, net_card.child("auto_reconn").child("row").child("end").child("sw"), draw_test_connections)
     assert s.last == SVTestMsg.ToggleAutoReconnect
 
-    sv_click_id(mut scene, mut s, net_card.child("bt_name_pin").child("row"), draw_test_connections)
+    sv_activate(mut scene, mut s, bt_card.child("bt_name").child("row"), draw_test_connections)
+    assert s.last == SVTestMsg.EditBtName
+
+    sv_activate(mut scene, mut s, bt_card.child("bt_pin").child("row"), draw_test_connections)
     assert s.last == SVTestMsg.EditBtName
 }
 

@@ -1,0 +1,459 @@
+/// Tests for the Blood-native Bluetooth cockpit: identity editor, PIN pad, stable preferred
+/// phone MAC, discovery + pairing, module reset confirmation, call audio route, DTMF keypad,
+/// honest transport guards, and host ABI sync.
+namespace core
+
+priv fn btt_step(mut sc: ui.Scene<DashMsg>, mut m: DashModel, mut sh: ui.FakeShell, txt: DashText) {
+    sc.invalidate()
+    let _ = sc.step_with(m, mut sh, txt, draw)
+    let now = ui.motion.Clock.now_ns(sc.clock()) + 800_000_000u64
+    sc.input_with(mut m, ui.Input.Tick { now_ns: now }, draw, |mut s, move msg, move cmds| {
+        on(mut s, move msg, mut cmds)
+        move cmds
+    })
+    let _ = sc.step_with(m, mut sh, txt, draw)
+}
+
+priv fn btt_dispatch(mut sc: ui.Scene<DashMsg>, mut m: DashModel, ev: ui.Input) {
+    sc.input_with(mut m, ev, draw, |mut s, move msg, move cmds| {
+        on(mut s, move msg, mut cmds)
+        move cmds
+    })
+}
+
+priv fn btt_type(mut m: DashModel, text: str) {
+    let cmds = ui.Cmds.new<DashMsg>()
+    let i: u64 = 0u64
+    let n = text.len()
+    while i < n {
+        on(mut m, DashMsg.KeyChar { ch: text[i..i + 1u64].clone() }, mut cmds)
+        i += 1u64
+    }
+}
+
+priv fn btt_conn_content() -> ui.Id {
+    ui.key("settings_stack").child("settings_root").child("body").child("pane").child("connections").child("content")
+}
+
+priv fn btt_bt_card() -> ui.Id {
+    btt_conn_content().child("bt_grp").child("card")
+}
+
+priv fn btt_nearby_card() -> ui.Id {
+    btt_conn_content().child("nearby_grp").child("card")
+}
+
+priv fn btt_actions_card() -> ui.Id {
+    btt_conn_content().child("bt_actions_grp").child("card")
+}
+
+priv fn btt_model() -> DashModel {
+    let m = DashModel.new()
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.Connections
+    m.connections_sub = ConnectionsSubView.Overview
+    m.bt_state = 2
+    m.paired_count = 2
+    m.active_paired_idx = 0
+    m.paired_phones = ["Andrés’ iPhone", "Pixel 8", "", ""]
+    m.paired_macs = ["A4C361112233", "001122334455", "", ""]
+    m.bt_preferred_mac = "A4C361112233"
+    m.preferred_phone_idx = 0
+    m.bt_discovered = []
+    m
+}
+
+priv fn btt_write_buffer(handle: u64, text: str) -> u64 needs { std.Unsafe } {
+    let ptr = match std.hot.try_with_box_mut<DashRuntime, u64>(handle, |rt| {
+        rt.last_cmd_payload_ptr
+    }) {
+        .Some(v) => v
+        .None => 0u64
+    }
+    if ptr == 0u64 {
+        return 0u64
+    }
+    let dst = std.ffi.MutPtr.from_raw<u8>(ptr)
+    let i: u64 = 0u64
+    let n = text.len()
+    while i < n {
+        dst.add(i).write(text.byte(i))
+        i += 1u64
+    }
+    ptr
+}
+
+test "bluetooth name row opens qwerty editor and submit emits 5202 and updates name" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 1400.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = btt_model()
+    btt_step(mut sc, mut m, mut sh, txt)
+
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_card().child("bt_name").child("row") })
+    assert m.keyboard.open
+    assert m.keyboard.title == "Bluetooth name"
+    assert m.keyboard.purpose_id == KEY_PURPOSE_BT_NAME
+    assert !m.keyboard.secret
+    assert m.keyboard.min_len == 1
+    assert m.keyboard.max_len == 32
+    assert m.keyboard.confirm_label == "Save"
+    assert m.keyboard.value == "Lifan 320"
+
+    btt_type(mut m, " Car")
+    assert m.keyboard.value == "Lifan 320 Car"
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert !m.keyboard.open
+    assert m.keyboard.value == ""
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_BT_SET_NAME
+    assert CMD_BT_SET_NAME == 5202
+    assert m.pending_commands[0u64].payload == "Lifan 320 Car"
+    assert m.bt_name == "Lifan 320 Car"
+    assert m.status_toast == "Bluetooth name saved"
+
+    // Updated name is rendered in the editor entry row.
+    btt_step(mut sc, mut m, mut sh, txt)
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_card().child("bt_name").child("row") })
+    assert m.keyboard.value == "Lifan 320 Car"
+    on(mut m, DashMsg.KeyCancel, mut cmds)
+}
+
+test "bluetooth PIN row opens secret numeric pin pad and submit emits 5203 without exposing PIN" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 1400.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = btt_model()
+    btt_step(mut sc, mut m, mut sh, txt)
+
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_card().child("bt_pin").child("row") })
+    assert m.keyboard.open
+    assert m.keyboard.mode == graphite.KeyboardMode.NumericPin
+    assert m.keyboard.secret
+    assert m.keyboard.title == "Pairing PIN"
+    assert m.keyboard.purpose_id == KEY_PURPOSE_BT_PIN
+    assert m.keyboard.min_len == 4
+    assert m.keyboard.max_len == 8
+    assert m.keyboard.confirm_label == "Save"
+    assert m.keyboard.value == ""
+
+    // Numeric pad ignores non-digits.
+    btt_type(mut m, "2a4b6c8")
+    assert m.keyboard.value == "2468"
+    assert m.keyboard.display_value() == "••••"
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert !m.keyboard.open
+    assert m.keyboard.value == ""
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_BT_SET_PIN
+    assert CMD_BT_SET_PIN == 5203
+    assert m.pending_commands[0u64].payload == "2468"
+    assert m.bt_pin == "2468"
+    assert m.status_toast == "Pairing PIN saved"
+    assert !std.text.contains(m.status_toast, "2468")
+
+    // Cancel wipes a typed PIN without emitting a command.
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_bt_card().child("bt_pin").child("row") })
+    btt_type(mut m, "9999")
+    assert m.keyboard.value == "9999"
+    on(mut m, DashMsg.KeyCancel, mut cmds)
+    assert !m.keyboard.open
+    assert m.keyboard.value == ""
+    assert m.pending_commands.len() == 1u64
+}
+
+test "preferred phone selection follows stable MAC across paired list reorder" {
+    let m = btt_model()
+    assert bt_phone_preferred(m, 0)
+    assert !bt_phone_preferred(m, 1)
+
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.TogglePreferredPhone { idx: 1 }, mut cmds)
+    assert m.bt_preferred_mac == "001122334455"
+    assert m.preferred_phone_idx == 1
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_BT_SET_PREFERRED
+    assert CMD_BT_SET_PREFERRED == 5204
+    assert m.pending_commands[0u64].payload == "001122334455"
+
+    // Reorder paired phones; preferred flag follows the same MAC, not list index.
+    m.paired_phones = ["Pixel 8", "Andrés’ iPhone", "", ""]
+    m.paired_macs = ["001122334455", "A4C361112233", "", ""]
+    bt_sync_preferred_idx(mut m)
+    assert m.preferred_phone_idx == 0
+    assert bt_phone_preferred(m, 0)
+    assert !bt_phone_preferred(m, 1)
+
+    m.paired_phones = ["Andrés’ iPhone", "Pixel 8", "", ""]
+    m.paired_macs = ["A4C361112233", "001122334455", "", ""]
+    bt_sync_preferred_idx(mut m)
+    assert m.preferred_phone_idx == 1
+    assert !bt_phone_preferred(m, 0)
+    assert bt_phone_preferred(m, 1)
+}
+
+test "discovery scan toggle lists devices and pairing emits 5201 with MAC" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 1400.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = btt_model()
+    btt_step(mut sc, mut m, mut sh, txt)
+
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_nearby_card().child("scan").child("row").child("end").child("scan_btn") })
+    assert m.bt_scanning
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_BT_SCAN_START
+    assert ACTION_BT_SCAN_START == 7026
+    assert m.bt_discovered.len() == 3u64
+    assert m.bt_discovered[0u64].mac == "3C5A37001122"
+
+    btt_step(mut sc, mut m, mut sh, txt)
+    let first_pair = btt_nearby_card().child("dev_0").child("row").child("end").child("pair_btn")
+    assert sc.rect_of(first_pair) is .Some
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: first_pair })
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_BT_PAIR_DEVICE
+    assert CMD_BT_PAIR_DEVICE == 5201
+    assert m.pending_commands[0u64].payload == "3C5A37001122"
+    assert m.status_toast == "Pairing with Pixel 8…"
+    assert m.paired_count == 3
+
+    // Tapping scan again stops discovery.
+    btt_step(mut sc, mut m, mut sh, txt)
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: btt_nearby_card().child("scan").child("row").child("end").child("scan_btn") })
+    assert !m.bt_scanning
+    assert m.pending_actions.len() == 2u64
+    assert m.pending_actions[1u64] == ACTION_BT_SCAN_STOP
+    assert ACTION_BT_SCAN_STOP == 7027
+}
+
+test "reset BT module routes through confirm dialog before emitting 7023" {
+    assert confirm_title(ConfirmKind.ResetBtModule, "") == "Reset Bluetooth module?"
+    assert confirm_button_label(ConfirmKind.ResetBtModule) == "Reset"
+    assert confirm_button_tone(ConfirmKind.ResetBtModule) == graphite.CompactTone.Danger
+
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 1400.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = btt_model()
+    btt_step(mut sc, mut m, mut sh, txt)
+
+    let reset_btn = btt_actions_card().child("actions").child("reset_bt_btn")
+    assert sc.rect_of(reset_btn) is .Some
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: reset_btn })
+    assert m.confirm_kind == ConfirmKind.ResetBtModule
+    assert m.pending_actions.len() == 0u64
+
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.ExecuteConfirm, mut cmds)
+    assert m.confirm_kind == ConfirmKind.None
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_BT_RESET_MODULE
+    assert ACTION_BT_RESET_MODULE == 7023
+}
+
+test "active call banner exposes audio route and DTMF keypad; digits emit 5205 and call end closes pad" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = btt_model()
+    m.call_state = CallState.Active
+    m.call_caller = "Sofía"
+    m.call_elapsed_s = 42
+    m.screen = Screen.Home
+    btt_step(mut sc, mut m, mut sh, txt)
+
+    let banner = ui.key("home_stack").child("root").child("topbar").child("call_banner")
+    let actions = banner.child("actions")
+    assert sc.rect_of(actions.child("route")) is .Some
+    assert sc.rect_of(actions.child("keypad")) is .Some
+    assert sc.rect_of(actions.child("mute")) is .Some
+    assert sc.rect_of(actions.child("hangup")) is .Some
+
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: actions.child("route") })
+    assert m.call_audio_on_phone
+    assert m.pending_actions[0u64] == ACTION_BT_TOGGLE_AUDIO_ROUTE
+    assert ACTION_BT_TOGGLE_AUDIO_ROUTE == 7024
+
+    btt_dispatch(mut sc, mut m, ui.Input.Activate { id: actions.child("keypad") })
+    assert m.call_dtmf_open
+
+    // Fresh scene with keypad open verifies the keypad keys and hide button.
+    let sc2 = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc2.close()
+    btt_step(mut sc2, mut m, mut sh, txt)
+    let keypad = ui.key("home_stack").child("dtmf_keypad")
+    let card = keypad.child("card")
+    assert sc2.rect_of(card) is .Some
+    assert sc2.rect_of(card.child("header").child("hide_btn")) is .Some
+    assert sc2.rect_of(card.child("sent_box").child("sent")) is .Some
+    assert sc2.rect_of(card.child("row_0").child("k_1")) is .Some
+    assert sc2.rect_of(card.child("row_3").child("k_#")) is .Some
+
+    btt_dispatch(mut sc2, mut m, ui.Input.Activate { id: card.child("row_0").child("k_1") })
+    assert m.call_dtmf_sent == "1"
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_BT_SEND_DTMF
+    assert CMD_BT_SEND_DTMF == 5205
+    assert m.pending_commands[0u64].payload == "1"
+
+    btt_dispatch(mut sc2, mut m, ui.Input.Activate { id: card.child("row_1").child("k_5") })
+    assert m.call_dtmf_sent == "15"
+    assert m.pending_commands.len() == 2u64
+    assert m.pending_commands[1u64].payload == "5"
+
+    // Reject non-DTMF characters.
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.SendCallDtmf { ch: "A" }, mut cmds)
+    assert m.pending_commands.len() == 2u64
+
+    // Hide button closes the keypad and wipes the sent display.
+    btt_dispatch(mut sc2, mut m, ui.Input.Activate { id: card.child("header").child("hide_btn") })
+    assert !m.call_dtmf_open
+    assert m.call_dtmf_sent == ""
+
+    // Back closes the keypad and wipes the sent display.
+    on(mut m, DashMsg.ToggleCallKeypad, mut cmds)
+    on(mut m, DashMsg.SendCallDtmf { ch: "#" }, mut cmds)
+    assert m.call_dtmf_sent == "#"
+    assert nav_back(mut m)
+    assert !m.call_dtmf_open
+    assert m.call_dtmf_sent == ""
+
+    // Call end closes the keypad and resets the route.
+    on(mut m, DashMsg.ToggleCallKeypad, mut cmds)
+    on(mut m, DashMsg.SendCallDtmf { ch: "#" }, mut cmds)
+    assert m.call_dtmf_sent == "#"
+    on(mut m, DashMsg.DeclineOrHangupCall, mut cmds)
+    assert m.call_state == CallState.None
+    assert !m.call_dtmf_open
+    assert m.call_dtmf_sent == ""
+    assert !m.call_audio_on_phone
+}
+test "bluetooth hardware transport guards show honest toasts and do not fake local state" {
+    // Nothing available on hardware host.
+    let m = DashModel.new()
+    m.host_bt_active = true
+    m.bt_serial_available = false
+    m.bt_feature_available = false
+    m.bt_adapter_available = false
+    m.bt_service_available = false
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    on(mut m, DashMsg.ToggleBtPower, mut cmds)
+    assert m.bt_enabled
+    assert m.pending_actions.len() == 0u64
+    assert m.status_toast == "Bluetooth service unavailable"
+
+    on(mut m, DashMsg.RedialLastCall, mut cmds)
+    assert m.pending_actions.len() == 0u64
+    assert m.status_toast == "Bluetooth service unavailable"
+
+    // Stock bc03 service present but no serial and no BTFeature write path.
+    m.bt_service_available = true
+    m.status_toast = ""
+    on(mut m, DashMsg.ToggleBtPower, mut cmds)
+    assert m.bt_enabled
+    assert m.pending_actions.len() == 0u64
+    assert m.status_toast == "Requires serial BT control"
+
+    on(mut m, DashMsg.ScanBtDevices, mut cmds)
+    assert !m.bt_scanning
+    assert m.pending_actions.len() == 0u64
+    assert m.status_toast == "Requires serial BT control"
+
+    on(mut m, DashMsg.EditBtPin, mut cmds)
+    btt_type(mut m, "1234")
+    let before_pin = m.bt_pin.clone()
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert !m.keyboard.open
+    assert m.keyboard.value == ""
+    assert m.bt_pin == before_pin
+    assert m.pending_commands.len() == 0u64
+    assert m.status_toast == "Bluetooth settings write unavailable"
+    assert !std.text.contains(m.status_toast, "1234")
+}
+
+test "dash_set_bt, string slots, and call route sync hardware state into Blood" {
+    let h = dash_init(1024, 600)
+    assert dash_set_bt(h, 0, 1, 1, 1, 0, 0, 1) == 1
+    assert dash_set_call_route(h, 1) == 1
+    let ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.host_bt_active
+            && !rt.model.bt_enabled
+            && rt.model.bt_auto_answer
+            && rt.model.bt_scanning
+            && rt.model.bt_serial_available
+            && !rt.model.bt_feature_available
+            && !rt.model.bt_adapter_available
+            && rt.model.bt_service_available
+            && rt.model.call_audio_on_phone
+    }) { .Some(v) => v, .None => false }
+    assert ok
+
+    // Setting call to None resets the route flag.
+    assert dash_set_call(h, 0, 0, 0) == 1
+    let route_reset = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.call_audio_on_phone
+    }) { .Some(v) => v, .None => false }
+    assert route_reset
+
+    // Slot 20 streams discovered devices, slots 16..19/23 sync MACs and preferred index.
+    let found_text = "Pixel 8\t3C5A37001122\nGalaxy S24\tB827EB445566"
+    let ptr_found = provide { std.Unsafe } { btt_write_buffer(h, found_text) }
+    assert dash_set_string(h, 20, ptr_found, found_text.len().to_i32()) == 1
+
+    let name_text = "Road Unit"
+    let ptr_name = provide { std.Unsafe } { btt_write_buffer(h, name_text) }
+    assert dash_set_string(h, 21, ptr_name, name_text.len().to_i32()) == 1
+
+    let pin_text = "4321"
+    let ptr_pin = provide { std.Unsafe } { btt_write_buffer(h, pin_text) }
+    assert dash_set_string(h, 22, ptr_pin, pin_text.len().to_i32()) == 1
+
+    let mac_a = "A4C361112233"
+    let ptr_a = provide { std.Unsafe } { btt_write_buffer(h, mac_a) }
+    assert dash_set_string(h, 16, ptr_a, mac_a.len().to_i32()) == 1
+    let mac_b = "001122334455"
+    let ptr_b = provide { std.Unsafe } { btt_write_buffer(h, mac_b) }
+    assert dash_set_string(h, 17, ptr_b, mac_b.len().to_i32()) == 1
+    let pref_b = "001122334455"
+    let ptr_pref = provide { std.Unsafe } { btt_write_buffer(h, pref_b) }
+    assert dash_set_string(h, 23, ptr_pref, pref_b.len().to_i32()) == 1
+
+    let synced = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.bt_discovered.len() == 2u64
+            && rt.model.bt_discovered[0u64].name == "Pixel 8"
+            && rt.model.bt_discovered[0u64].mac == "3C5A37001122"
+            && rt.model.bt_discovered[1u64].name == "Galaxy S24"
+            && rt.model.bt_name == "Road Unit"
+            && rt.model.bt_pin == "4321"
+            && rt.model.paired_macs[0u64] == "A4C361112233"
+            && rt.model.paired_macs[1u64] == "001122334455"
+            && rt.model.bt_preferred_mac == "001122334455"
+            && rt.model.preferred_phone_idx == 1
+    }) { .Some(v) => v, .None => false }
+    assert synced
+}
+
+test "reverse camera closes the in-call DTMF keypad and clears sent digits" {
+    let h = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.call_state = CallState.Active
+        rt.model.call_dtmf_open = true
+        rt.model.call_dtmf_sent = "12"
+        1
+    })
+    assert dash_set_reverse_active(h, 1) == 1
+    let closed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.call_dtmf_open && rt.model.call_dtmf_sent.len() == 0u64
+    }) { .Some(v) => v, .None => false }
+    assert closed
+}
