@@ -1,0 +1,691 @@
+/// Tests for Return to Dash pill setting, Notification Center streaming,
+/// MediaSession arbitration, and prioritized actionable Toast/Event Queue.
+namespace core
+
+priv fn shell_test_write_at(handle: u64, offset: u64, text: str) -> u64 needs { std.Unsafe } {
+    let base = match std.hot.try_with_box_mut<DashRuntime, u64>(handle, |rt| {
+        rt.last_cmd_payload_ptr
+    }) {
+        .Some(v) => v
+        .None => 0u64
+    }
+    if base == 0u64 {
+        return 0u64
+    }
+    let ptr = base + offset
+    let dst = std.ffi.MutPtr.from_raw<u8>(ptr)
+    let i: u64 = 0u64
+    let n = text.len()
+    while i < n {
+        dst.add(i).write(text.byte(i))
+        i += 1u64
+    }
+    ptr
+}
+
+priv fn shell_test_step(mut sc: ui.Scene<DashMsg>, m: DashModel, mut sh: ui.FakeShell, txt: DashText) {
+    sc.invalidate()
+    let _ = sc.step_with(m, mut sh, txt, draw)
+}
+
+priv fn shell_test_dispatch(mut sc: ui.Scene<DashMsg>, mut m: DashModel, ev: ui.Input) {
+    sc.input_with(mut m, ev, draw, |mut s, move msg, move cmds| {
+        on(mut s, move msg, mut cmds)
+        move cmds
+    })
+}
+
+priv fn shell_test_click(mut sc: ui.Scene<DashMsg>, mut m: DashModel, id: ui.Id) {
+    shell_test_dispatch(mut sc, mut m, ui.Input.Activate { id })
+}
+
+priv fn shell_test_rect(sc: ui.Scene<DashMsg>, id: ui.Id) -> ui.Rect {
+    match sc.rect_of(id) {
+        .Some(r) => r
+        .None => ui.Rect.zero()
+    }
+}
+
+priv fn shell_test_clear_actions(h: u64) {
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.pending_actions = []
+        1
+    })
+}
+
+priv fn shell_test_action_count(h: u64) -> u64 {
+    match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| rt.model.pending_actions.len()) {
+        .Some(v) => v
+        .None => 0u64
+    }
+}
+
+priv fn shell_test_action_at(h: u64, idx: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(h, |rt| rt.model.pending_actions[idx]) {
+        .Some(v) => v
+        .None => -1
+    }
+}
+
+test "toast queue prioritizes, preempts, caps, auto-advances, and clears cleanly" {
+    let m = DashModel.new()
+    clear_toasts(mut m)
+    assert !toast_active(m)
+    assert !toast_has_work(m)
+
+    // Legacy set_toast wrapper becomes an Info toast with 3s TTL.
+    set_toast(mut m, "Saved")
+    assert toast_active(m)
+    assert m.status_toast == "Saved"
+    assert m.toast_ttl > 2.9 && m.toast_ttl <= 3.0
+    assert m.active_toast.kind == ToastKind.Info
+    assert m.active_toast.title == "Saved"
+
+    // Same-priority Info queues behind the active toast.
+    push_event_toast(mut m, ToastKind.Info, "Queued info", "", "", ToastAction.None, 2.0)
+    assert m.active_toast.title == "Saved"
+    assert m.toast_queue.len() == 1u64
+    assert m.toast_queue[0u64].title == "Queued info"
+
+    // Error preempts lower-priority Info active toast and keeps queued events.
+    push_event_toast(mut m, ToastKind.Error, "Wi-Fi failed", "Check password", "Retry", ToastAction.RetryWifi, 8.0)
+    assert m.active_toast.kind == ToastKind.Error
+    assert m.active_toast.title == "Wi-Fi failed"
+    assert m.active_toast.detail == "Check password"
+    assert m.active_toast.action_label == "Retry"
+    assert m.active_toast.action == ToastAction.RetryWifi
+    assert m.status_toast == "Wi-Fi failed"
+    assert m.toast_queue.len() == 1u64
+
+    // Hardware preempts Error (highest priority).
+    push_event_toast(mut m, ToastKind.Hardware, "USB over-current", "", "", ToastAction.None, 5.0)
+    assert m.active_toast.kind == ToastKind.Hardware
+    assert m.active_toast.title == "USB over-current"
+    assert m.toast_queue.len() == 1u64
+
+    // Auto-advance when active TTL expires.
+    let changed = toast_step(mut m, 5.5)
+    assert changed
+    assert m.active_toast.title == "Queued info"
+    assert m.toast_queue.len() == 0u64
+    let cleared = toast_step(mut m, 2.5)
+    assert cleared
+    assert !toast_active(m)
+    assert m.status_toast == ""
+    assert m.toast_ttl == 0.0
+
+    // Queue caps at 6 pending events, dropping the oldest queued item.
+    clear_toasts(mut m)
+    push_event_toast(mut m, ToastKind.Info, "Active", "", "", ToastAction.None, 4.0)
+    let i: i32 = 0
+    while i < 9 {
+        let label = "Queued ${i}"
+        push_event_toast(mut m, ToastKind.Info, label, "", "", ToastAction.None, 2.0)
+        i += 1
+    }
+    assert m.toast_queue.len() == TOAST_MAX_QUEUE
+    assert m.active_toast.title == "Active"
+}
+
+test "actionable toasts dispatch OpenFilesUsb, RestartCarPlay, RetryWifi and advance queue" {
+    let m = DashModel.new()
+    clear_toasts(mut m)
+    m.screen = Screen.Home
+    m.pending_actions = []
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    push_event_toast(
+        mut m,
+        ToastKind.Info,
+        "USB drive connected",
+        "Tap Browse to open files",
+        "Browse",
+        ToastAction.OpenFilesUsb,
+        6.0,
+    )
+    push_event_toast(mut m, ToastKind.Info, "Next queued", "", "", ToastAction.None, 2.0)
+    on(mut m, DashMsg.ToastAction { action: ToastAction.OpenFilesUsb }, mut cmds)
+    assert m.screen == Screen.Files
+    assert m.files.root == StorageRoot.UsbDrive
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_FILES_OPEN_ROOT_BASE + 1
+    assert m.active_toast.title == "Next queued"
+    assert m.toast_queue.len() == 0u64
+
+    // Dismiss toast advances queue and closes active toast on empty queue.
+    on(mut m, DashMsg.DismissToast, mut cmds)
+    assert !toast_active(m)
+    assert m.status_toast == ""
+    assert m.toast_ttl == 0.0
+
+    // CarPlay stalled action dispatches restart.
+    clear_toasts(mut m)
+    m.pending_actions = []
+    push_event_toast(
+        mut m,
+        ToastKind.Warning,
+        "CarPlay stalled",
+        "Projection stopped responding",
+        "Restart",
+        ToastAction.RestartCarPlay,
+        8.0,
+    )
+    on(mut m, DashMsg.ToastAction { action: ToastAction.RestartCarPlay }, mut cmds)
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_RESTART_CARPLAY
+    assert !toast_active(m)
+
+    // Wi-Fi failure action opens Connections -> Wi-Fi and scans again.
+    clear_toasts(mut m)
+    m.pending_actions = []
+    push_event_toast(
+        mut m,
+        ToastKind.Error,
+        "Wrong Wi-Fi password",
+        "Tap Retry to reconnect",
+        "Retry",
+        ToastAction.RetryWifi,
+        8.0,
+    )
+    on(mut m, DashMsg.ToastAction { action: ToastAction.RetryWifi }, mut cmds)
+    assert m.screen == Screen.Settings
+    assert m.settings_section == graphite.SettingsSection.Connections
+    assert m.connections_sub == ConnectionsSubView.Wifi
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_WIFI_SCAN
+    assert !toast_active(m)
+
+    // OpenNotifAccess and GrantLocation also dispatch their host actions.
+    clear_toasts(mut m)
+    m.pending_actions = []
+    on(mut m, DashMsg.ToastAction { action: ToastAction.OpenNotifAccess }, mut cmds)
+    assert m.pending_actions[0u64] == ACTION_OPEN_NOTIF_ACCESS
+    on(mut m, DashMsg.ToastAction { action: ToastAction.GrantLocation }, mut cmds)
+    assert m.pending_actions[1u64] == ACTION_REQUEST_LOCATION_PERM
+}
+
+test "host events push actionable toasts for CarPlay stalled, Wi-Fi failure, and USB mount/eject" {
+    // CarPlay stall transition: connected -> stalled.
+    let h1 = dash_init(1024, 600)
+    assert dash_set_state(h1, 0, 3, 0, 0, -1) == 1
+    let stalled = match std.hot.try_with_box_mut<DashRuntime, bool>(h1, |rt| {
+        let m = rt.model
+        toast_active(m)
+            && m.active_toast.kind == ToastKind.Warning
+            && m.active_toast.title == "CarPlay stalled"
+            && m.active_toast.action_label == "Restart"
+            && m.active_toast.action == ToastAction.RestartCarPlay
+    }) { .Some(v) => v, .None => false }
+    assert stalled
+
+    // Wi-Fi wrong password arrives through the thin string slot 3 host bridge.
+    let h2 = dash_init(1024, 600)
+    let wsp = "Wrong Wi-Fi password"
+    let wsp_ptr = provide { std.Unsafe } { shell_test_write_at(h2, 0u64, wsp) }
+    assert dash_set_string(h2, 3, wsp_ptr, wsp.len().to_i32()) == 1
+    let wifi_fail = match std.hot.try_with_box_mut<DashRuntime, bool>(h2, |rt| {
+        let m = rt.model
+        toast_active(m)
+            && m.active_toast.kind == ToastKind.Error
+            && m.active_toast.action_label == "Retry"
+            && m.active_toast.action == ToastAction.RetryWifi
+    }) { .Some(v) => v, .None => false }
+    assert wifi_fail
+
+    // USB mounted -> actionable Browse toast; removed -> info toast.
+    let h3 = dash_init(1024, 600)
+    assert dash_set_usb_state(h3, 1) == 1
+    let usb_in = match std.hot.try_with_box_mut<DashRuntime, bool>(h3, |rt| {
+        let m = rt.model
+        m.usb_drive_present
+            && toast_active(m)
+            && m.active_toast.title == "USB drive connected"
+            && m.active_toast.action_label == "Browse"
+            && m.active_toast.action == ToastAction.OpenFilesUsb
+    }) { .Some(v) => v, .None => false }
+    assert usb_in
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h3, |mut rt| {
+        dismiss_toast(mut rt.model)
+        1
+    })
+    assert dash_set_usb_state(h3, 0) == 1
+    let usb_out = match std.hot.try_with_box_mut<DashRuntime, bool>(h3, |rt| {
+        let m = rt.model
+        !m.usb_drive_present
+            && toast_active(m)
+            && m.active_toast.title == "USB drive removed"
+            && m.active_toast.action == ToastAction.None
+    }) { .Some(v) => v, .None => false }
+    assert usb_out
+}
+
+test "dash_frame ticks toast TTL, auto-advances queue, and reverse camera clears all toasts" {
+    let h = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        clear_toasts(mut rt.model)
+        push_event_toast(mut rt.model, ToastKind.Info, "First toast", "", "", ToastAction.None, 2.0)
+        push_event_toast(mut rt.model, ToastKind.Info, "Second toast", "", "", ToastAction.None, 2.5)
+        rt.scene.invalidate()
+        1
+    })
+    let f1 = dash_frame(h, 2_400_000_000u64)
+    assert (f1 & 2) != 0
+    let advanced = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        toast_active(m)
+            && m.active_toast.title == "Second toast"
+            && m.status_toast == "Second toast"
+            && m.toast_queue.len() == 0u64
+            && m.toast_ttl > 0.0
+    }) { .Some(v) => v, .None => false }
+    assert advanced
+
+    // Active toast has bit 1 set while ticking.
+    let f2 = dash_frame(h, 1_000_000_000u64)
+    assert (f2 & 2) != 0
+
+    // Reverse camera clears active + queued toasts immediately.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        push_event_toast(mut rt.model, ToastKind.Info, "Queued during drive", "", "", ToastAction.None, 4.0)
+        1
+    })
+    assert dash_set_reverse_active(h, 1) == 1
+    let cleared = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        m.reverse_active
+            && !toast_active(m)
+            && m.toast_queue.len() == 0u64
+            && m.status_toast == ""
+            && m.toast_ttl == 0.0
+    }) { .Some(v) => v, .None => false }
+    assert cleared
+    let _ = dash_set_reverse_active(h, 0)
+
+    // Let fade_exit settle and confirm auto-dismiss stops tick requests.
+    let step: i32 = 0
+    while step < 30i32 {
+        let _ = dash_frame(h, 16_666_667u64)
+        step += 1i32
+    }
+    let settled = dash_frame(h, 16_666_667u64)
+    assert (settled & 2) == 0
+}
+
+test "Notification Center streams up to 12 entries, dismisses by key, clears all clearable" {
+    let h = dash_init(1024, 600)
+    // Desktop/preview defaults seed 2 sample notifications.
+    let seeded = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        !m.host_notifs_active && m.notif_access_granted && m.notifs.len() == 2u64
+    }) { .Some(v) => v, .None => false }
+    assert seeded
+
+    assert dash_notifs_begin(h, 1) == 1
+    let started = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        m.host_notifs_active && m.notif_access_granted && m.notifs.len() == 0u64
+    }) { .Some(v) => v, .None => false }
+    assert started
+
+    // Invalid pointer/length arguments are rejected.
+    assert dash_notifs_push(h, 0u64, 4, 0u64, 0, 0u64, 0, 0u64, 0, 0u64, 0, 1) == 0
+    assert dash_notifs_push(h, 0u64, -1, 0u64, 0, 0u64, 0, 0u64, 0, 0u64, 0, 1) == 0
+
+    // Stream 12 notifications with unique keys/apps/titles/text; 13th is rejected by the 12 cap.
+    let i: i32 = 0
+    while i < 12 {
+        let key = "notif-key-${i}"
+        let app = "SmartTube"
+        let title = "Video upload ${i}"
+        let body = "New cockpit episode part ${i}"
+        let tlabel = "2m"
+        let p_key = provide { std.Unsafe } { shell_test_write_at(h, 0u64, key) }
+        let p_app = provide { std.Unsafe } { shell_test_write_at(h, 96u64, app) }
+        let p_title = provide { std.Unsafe } { shell_test_write_at(h, 160u64, title) }
+        let p_body = provide { std.Unsafe } { shell_test_write_at(h, 300u64, body) }
+        let p_time = provide { std.Unsafe } { shell_test_write_at(h, 480u64, tlabel) }
+        let clearable = if i == 0 { 0 } else { 1 }
+        let ok = dash_notifs_push(
+            h,
+            p_key,
+            key.len().to_i32(),
+            p_app,
+            app.len().to_i32(),
+            p_title,
+            title.len().to_i32(),
+            p_body,
+            body.len().to_i32(),
+            p_time,
+            tlabel.len().to_i32(),
+            clearable,
+        )
+        assert ok == 1
+        i += 1
+    }
+    let extra_key = "overflow-key"
+    let p_x = provide { std.Unsafe } { shell_test_write_at(h, 0u64, extra_key) }
+    assert dash_notifs_push(h, p_x, extra_key.len().to_i32(), 0u64, 0, 0u64, 0, 0u64, 0, 0u64, 0, 1) == 0
+    assert dash_notifs_commit(h) == 1
+
+    let streamed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        m.notifs.len() == 12u64
+            && m.notifs[0u64].key == "notif-key-0"
+            && m.notifs[0u64].app_name == "SmartTube"
+            && m.notifs[0u64].title == "Video upload 0"
+            && m.notifs[0u64].text == "New cockpit episode part 0"
+            && m.notifs[0u64].time_label == "2m"
+            && !m.notifs[0u64].clearable
+            && m.notifs[1u64].clearable
+    }) { .Some(v) => v, .None => false }
+    assert streamed
+
+    // Dismiss single emits CMD_NOTIF_DISMISS with the exact key payload.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        let cmds = ui.Cmds.new<DashMsg>()
+        on(mut rt.model, DashMsg.DismissNotif { key: "notif-key-3" }, mut cmds)
+        rt.model.pending_commands = []
+        on(mut rt.model, DashMsg.DismissNotif { key: "notif-key-4" }, mut cmds)
+        rt.scene.invalidate()
+        1
+    })
+    let dismissed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        m.notifs.len() == 10u64
+            && m.notifs[3u64].key == "notif-key-5"
+            && m.pending_commands.len() == 1u64
+            && m.pending_commands[0u64].cmd_id == CMD_NOTIF_DISMISS
+            && CMD_NOTIF_DISMISS == 5601
+            && m.pending_commands[0u64].payload == "notif-key-4"
+    }) { .Some(v) => v, .None => false }
+    assert dismissed
+
+    // Clear all removes clearable entries, preserves non-clearable, emits ACTION_NOTIF_CLEAR_ALL.
+    let cleared = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |mut rt| {
+        let cmds = ui.Cmds.new<DashMsg>()
+        rt.model.pending_actions = []
+        on(mut rt.model, DashMsg.ClearNotifs, mut cmds)
+        let m = rt.model
+        m.notifs.len() == 1u64
+            && m.notifs[0u64].key == "notif-key-0"
+            && m.pending_actions.len() == 1u64
+            && m.pending_actions[0u64] == ACTION_NOTIF_CLEAR_ALL
+            && ACTION_NOTIF_CLEAR_ALL == 7412
+    }) { .Some(v) => v, .None => false }
+    assert cleared
+
+    // Access-denied stream clears host list and flips access flag (UI shows enable button).
+    assert dash_notifs_begin(h, 0) == 1
+    assert dash_notifs_commit(h) == 1
+    let denied = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let m = rt.model
+        m.host_notifs_active && !m.notif_access_granted && m.notifs.len() == 0u64
+    }) { .Some(v) => v, .None => false }
+    assert denied
+}
+
+test "Notification Center UI renders in Quick Shade, badge on topbar, and dispatches actions" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.quick_shade_open = true
+    shell_test_step(mut sc, m, mut sh, txt)
+
+    let badge_id = ui.key("home_stack").child("root").child("topbar").child("tools").child("notif_badge")
+    assert shell_test_rect(sc, badge_id).w > 0.0
+
+    let card_id = ui.key("home_stack").child("quick_shade").child("band").child("card")
+    let card_r = shell_test_rect(sc, card_id)
+    assert card_r.w == 960.0
+    assert card_r.y + card_r.h <= 600.0
+
+    let notifs_id = card_id.child("notifications")
+    assert shell_test_rect(sc, notifs_id).h > 0.0
+    let notif0 = notifs_id.child("notif_0")
+    let notif1 = notifs_id.child("notif_1")
+    assert shell_test_rect(sc, notif0).w > 0.0
+    assert shell_test_rect(sc, notif1).w > 0.0
+    let clear_id = notifs_id.child("notif_hdr").child("clear_all")
+    assert shell_test_rect(sc, clear_id).w > 0.0
+    let dismiss0 = notif0.child("dismiss")
+    assert shell_test_rect(sc, dismiss0).w > 0.0
+
+    // Tap dismiss on first sample notification -> removes it and queues CMD_NOTIF_DISMISS with key.
+    let first_key = m.notifs[0u64].key.clone()
+    shell_test_click(mut sc, mut m, dismiss0)
+    assert m.notifs.len() == 1u64
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_NOTIF_DISMISS
+    assert m.pending_commands[0u64].payload == first_key
+
+    // Re-render and tap Clear all -> clears remaining sample and emits ACTION_NOTIF_CLEAR_ALL.
+    shell_test_step(mut sc, m, mut sh, txt)
+    shell_test_click(mut sc, mut m, notifs_id.child("notif_hdr").child("clear_all"))
+    assert m.notifs.len() == 0u64
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_NOTIF_CLEAR_ALL
+
+    // Access not granted shows the 1-line enable button which emits ACTION_OPEN_NOTIF_ACCESS.
+    let sc2 = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc2.close()
+    let m2 = DashModel.new()
+    m2.quick_shade_open = true
+    m2.notif_access_granted = false
+    shell_test_step(mut sc2, m2, mut sh, txt)
+    let access_id = ui.key("home_stack").child("quick_shade").child("band").child("card").child("notifications").child("notif_access")
+    assert shell_test_rect(sc2, access_id).h >= 40.0
+    shell_test_click(mut sc2, mut m2, access_id)
+    assert !m2.quick_shade_open
+    assert m2.pending_actions.len() == 1u64
+    assert m2.pending_actions[0u64] == ACTION_OPEN_NOTIF_ACCESS
+}
+
+test "MediaSession arbitration routes HomePlayer controls and swipes to local media" {
+    // BT actively playing wins over a local paused session.
+    let m = DashModel.new()
+    m.bt_state = 2
+    m.is_playing = true
+    m.local_media_active = true
+    m.local_media_playing = false
+    m.local_media_title = "Local Video"
+    m.local_media_app = "SmartTube"
+    assert !model_local_media_wins(m)
+    let cmds = ui.Cmds.new<DashMsg>()
+    m.pending_actions = []
+    on(mut m, DashMsg.MediaNext, mut cmds)
+    assert m.pending_actions[0u64] == ACTION_MEDIA_NEXT
+    on(mut m, DashMsg.MediaPlayPause, mut cmds)
+    assert m.pending_actions[1u64] == ACTION_MEDIA_PLAY_PAUSE
+    assert !m.is_playing
+
+    // BT idle/paused and local playing -> local wins and controls route to local actions.
+    let m2 = DashModel.new()
+    m2.bt_state = 2
+    m2.is_playing = false
+    m2.local_media_active = true
+    m2.local_media_playing = true
+    m2.local_media_title = "Local Video"
+    m2.local_media_artist = "SmartTube"
+    m2.local_media_app = "SmartTube"
+    assert model_local_media_wins(m2)
+    m2.pending_actions = []
+    on(mut m2, DashMsg.MediaPlayPause, mut cmds)
+    assert m2.pending_actions[0u64] == ACTION_LOCAL_MEDIA_PLAY_PAUSE
+    assert !m2.local_media_playing
+    assert !m2.is_playing
+    on(mut m2, DashMsg.MediaNext, mut cmds)
+    assert m2.pending_actions[1u64] == ACTION_LOCAL_MEDIA_NEXT
+    on(mut m2, DashMsg.MediaPrev, mut cmds)
+    assert m2.pending_actions[2u64] == ACTION_LOCAL_MEDIA_PREV
+
+    // BT disconnected with local paused session still shows local and routes local controls.
+    let m3 = DashModel.new()
+    m3.bt_state = 0
+    m3.local_media_active = true
+    m3.local_media_playing = false
+    assert model_local_media_wins(m3)
+
+    // FFI local media state + string slots 29..31 + HomePlayer swipe dispatch local actions.
+    let h = dash_init(1024, 600)
+    assert dash_set_state(h, 0, 0, 0, 0, -1) == 1
+    assert dash_set_local_media(h, 1, 1, 15, 180) == 1
+    let title = "How to tune your head unit"
+    let artist = "SmartTube"
+    let app = "SmartTube"
+    let p_title = provide { std.Unsafe } { shell_test_write_at(h, 0u64, title) }
+    assert dash_set_string(h, 29, p_title, title.len().to_i32()) == 1
+    let p_artist = provide { std.Unsafe } { shell_test_write_at(h, 128u64, artist) }
+    assert dash_set_string(h, 30, p_artist, artist.len().to_i32()) == 1
+    let p_app = provide { std.Unsafe } { shell_test_write_at(h, 256u64, app) }
+    assert dash_set_string(h, 31, p_app, app.len().to_i32()) == 1
+
+    let state_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let mm = rt.model
+        mm.local_media_active
+            && mm.local_media_playing
+            && mm.local_media_elapsed_s == 15
+            && mm.local_media_duration_s == 180
+            && mm.local_media_title == title
+            && mm.local_media_artist == artist
+            && mm.local_media_app == app
+    }) { .Some(v) => v, .None => false }
+    assert state_ok
+
+    let _ = dash_frame(h, 16_000_000u64)
+    let player_id = ui.key("home_stack").child("root").child("main").child("player")
+    let pr = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        match rt.scene.rect_of(player_id) {
+            .Some(r) => r
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    assert pr.w > 500.0 && pr.h > 200.0
+    let cx = pr.x + pr.w * 0.5
+    let cy = pr.y + pr.h * 0.5
+
+    // Swipe left on HomePlayer with BT off -> local MediaNext.
+    shell_test_clear_actions(h)
+    let _ = dash_touch(h, 0, cx, cy)
+    let _ = dash_touch(h, 1, cx - 30.0, cy)
+    let _ = dash_touch(h, 1, cx - 80.0, cy + 4.0)
+    let _ = dash_touch(h, 2, cx - 80.0, cy + 4.0)
+    assert shell_test_action_count(h) == 1u64
+    assert shell_test_action_at(h, 0u64) == ACTION_LOCAL_MEDIA_NEXT
+
+    // Swipe right -> local MediaPrev.
+    shell_test_clear_actions(h)
+    let _ = dash_touch(h, 0, cx, cy)
+    let _ = dash_touch(h, 1, cx + 40.0, cy)
+    let _ = dash_touch(h, 1, cx + 90.0, cy - 5.0)
+    let _ = dash_touch(h, 2, cx + 90.0, cy - 5.0)
+    assert shell_test_action_count(h) == 1u64
+    assert shell_test_action_at(h, 0u64) == ACTION_LOCAL_MEDIA_PREV
+
+    // Tap title toggles local play/pause.
+    shell_test_clear_actions(h)
+    let tx = pr.x + pr.w * 0.5
+    let ty = pr.y + 22.0 + 24.0 + 32.0
+    let _ = dash_touch(h, 0, tx, ty)
+    let _ = dash_touch(h, 2, tx, ty)
+    assert shell_test_action_count(h) == 1u64
+    assert shell_test_action_at(h, 0u64) == ACTION_LOCAL_MEDIA_PLAY_PAUSE
+    let toggled = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| !rt.model.local_media_playing) {
+        .Some(v) => v
+        .None => false
+    }
+    assert toggled
+}
+
+test "return_pill_enabled persists 1-for-1 in slot 41 and Display toggle/status wire actions" {
+    assert SETTINGS_COUNT == 41u64
+    let m = DashModel.new()
+    assert !m.return_pill_enabled
+    assert model_return_pill_status(m) == "Off"
+
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.ToggleReturnPill, mut cmds)
+    assert m.return_pill_enabled
+    assert m.pending_actions[0u64] == ACTION_RETURN_PILL_BASE + 1
+    assert ACTION_RETURN_PILL_BASE == 6980
+    assert model_return_pill_status(m) == "Permission needed"
+    on(mut m, DashMsg.ToggleReturnPill, mut cmds)
+    assert !m.return_pill_enabled
+    assert m.pending_actions[1u64] == ACTION_RETURN_PILL_BASE
+    assert model_return_pill_status(m) == "Off"
+
+    // FFI permission state updates status to Active.
+    let h = dash_init(1024, 600)
+    assert dash_set_return_pill_state(h, 1) == 1
+    let active_status = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.return_pill_permission
+    }) { .Some(v) => v, .None => false }
+    assert active_status
+
+    // All 41 slots accepted through dash_set_settings; slot 40/41 controls return_pill_enabled.
+    let vals: [i32; 41] = [
+        0, 1, 6, -3, 3, -2, 3,
+        42, 54, 66, 30,
+        86, 28, 1, 0, 52, 48,
+        1, 0, 1, 1, 1,
+        1, 0, 1, 0, 0,
+        1, 1, 1, 0, 1, 0,
+        0, 0, 1,
+        0, 1,
+        0, 1,
+        1,
+    ]
+    provide { std.Unsafe } {
+        let ptr = match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| rt.last_cmd_payload_ptr) {
+            .Some(v) => v
+            .None => 0u64
+        }
+        assert ptr != 0u64
+        let dst = std.ffi.MutPtr.from_raw<i32>(ptr)
+        let i = 0u64
+        while i < 41u64 {
+            dst.add(i).write(vals[i])
+            i += 1u64
+        }
+    }
+    let ptr_all = match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| rt.last_cmd_payload_ptr) {
+        .Some(v) => v
+        .None => 0u64
+    }
+    assert dash_set_settings(h, ptr_all, 41) == 1
+    let enabled_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.return_pill_enabled) {
+        .Some(v) => v
+        .None => false
+    }
+    assert enabled_ok
+
+    // Display UI renders the return pill toggle and clicking it emits persistence action.
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 1200.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m2 = DashModel.new()
+    m2.screen = Screen.Settings
+    m2.settings_section = graphite.SettingsSection.Display
+    m2.return_pill_enabled = false
+    m2.return_pill_permission = true
+    shell_test_step(mut sc, m2, mut sh, txt)
+    let sw_id = ui.key("settings_stack")
+        .child("settings_root")
+        .child("body")
+        .child("pane")
+        .child("display")
+        .child("return_pill")
+        .child("card")
+        .child("row_wrap")
+        .child("row")
+        .child("end")
+        .child("sw")
+    assert shell_test_rect(sc, sw_id).w > 0.0
+    shell_test_click(mut sc, mut m2, sw_id)
+    assert m2.return_pill_enabled
+    assert m2.pending_actions.len() == 1u64
+    assert m2.pending_actions[0u64] == ACTION_RETURN_PILL_BASE + 1
+    assert model_return_pill_status(m2) == "Active"
+}

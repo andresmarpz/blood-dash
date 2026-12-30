@@ -1756,10 +1756,13 @@ pub struct DisplaySettingsProps {
     pub solar_subtitle: str = "Manual"
     pub dock_slots: [i32; 5] = [0, 1, 2, 3, 4]
     pub shade_slots: [i32; 4] = [0, 1, 2, 3]
+    pub return_pill_enabled: bool = false
+    pub return_pill_status: str = "Off"
 }
 
 pub struct DisplaySettingsCallbacks<Msg> {
     pub on_toggle_dim_headlights: Msg
+    pub on_toggle_return_pill: Option<Msg> = .None
     pub on_volume_hud_pos: [Option<Msg>; 3] = [.None, .None, .None]
     pub on_auto_night: [Option<Msg>; 3] = [.None, .None, .None]
     pub on_night_tint: [Option<Msg>; 3] = [.None, .None, .None]
@@ -1890,6 +1893,26 @@ pub fn draw_display_settings<Msg: std.Clone>(
                 false,
                 msg,
             )
+            v.end(move end_g)
+            v.end(move r)
+        }
+        .None => {}
+    }
+
+    // Group: Floating Return to Dash pill
+    match cb.on_toggle_return_pill.clone() {
+        .Some(msg) => {
+            let grp = v.open_col("return_pill", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+            defer v.end(move grp)
+            sv_group_header(mut v, "Floating Return Pill")
+            let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+            defer v.end(move card)
+            let outer = v.open_col("row_wrap", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Floating 'Return to Dash' pill", props.return_pill_status.clone())
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            graphite.toggle(mut v, "sw", props.return_pill_enabled, msg)
             v.end(move end_g)
             v.end(move r)
         }

@@ -374,7 +374,7 @@ test "Night Panel quick-shade entry, pill play/pause, outside tap swallow, and m
 
 test "persisted settings round-trip slots 1-for-1 and ABI updates live model" {
     let m = DashModel.new()
-    let vals: [i32; 40] = [
+    let vals: [i32; 41] = [
         0, 1, 6, -3, 3, -2, 3,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -384,6 +384,7 @@ test "persisted settings round-trip slots 1-for-1 and ABI updates live model" {
         2, 2, 0,
         3, 0,
         60, 1,
+        0,
     ]
     apply_persisted_settings(mut m, vals)
     assert m.auto_night_mode == 2
@@ -393,7 +394,7 @@ test "persisted settings round-trip slots 1-for-1 and ABI updates live model" {
     assert m.unit_imperial
 
     let h = dash_init(1024, 600)
-    let vals2: [i32; 40] = [
+    let vals2: [i32; 41] = [
         0, 1, 6, -3, 3, -2, 3,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -403,6 +404,7 @@ test "persisted settings round-trip slots 1-for-1 and ABI updates live model" {
         1, 2, 1,
         1, 0,
         100, 0,
+        0,
     ]
     provide { std.Unsafe } {
         let ptr = match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| rt.last_cmd_payload_ptr) {

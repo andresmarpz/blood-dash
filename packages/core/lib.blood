@@ -147,6 +147,7 @@ pub fn dash_set_state(
         let pl = is_playing != 0
         let pc = if paired_count < 0 { 0 } else if paired_count > 4 { 4 } else { paired_count }
         let ap = if active_paired_idx < -1 { -1 } else if active_paired_idx > 3 { 3 } else { active_paired_idx }
+        let prev_cp = rt.model.carplay_state
         if rt.model.bt_state != bt
             || rt.model.carplay_state != cp
             || rt.model.is_playing != pl
@@ -158,6 +159,17 @@ pub fn dash_set_state(
             rt.model.is_playing = pl
             rt.model.paired_count = pc
             rt.model.active_paired_idx = ap
+            if cp == 3 && prev_cp != 3 {
+                push_event_toast(
+                    mut rt.model,
+                    ToastKind.Warning,
+                    "CarPlay stalled",
+                    "Projection stopped responding",
+                    "Restart",
+                    ToastAction.RestartCarPlay,
+                    8.0,
+                )
+            }
             rt.scene.invalidate()
         }
         1
@@ -376,6 +388,8 @@ pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
                 || rt.model.volume_hud_remaining_ns != 0u64
                 || rt.model.status_toast.len() > 0u64
                 || rt.model.toast_ttl != 0.0
+                || toast_active(rt.model)
+                || rt.model.toast_queue.len() > 0u64
                 || rt.model.quick_shade_open
                 || rt.model.keyboard.open
                 || rt.model.keyboard.value.len() > 0u64
@@ -392,8 +406,7 @@ pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
                 rt.model.apps.details_package = ""
                 rt.model.volume_hud_visible = false
                 rt.model.volume_hud_remaining_ns = 0u64
-                rt.model.status_toast = ""
-                rt.model.toast_ttl = 0.0
+                clear_toasts(mut rt.model)
                 rt.model.quick_shade_open = false
                 rt.model.trips_modal_open = false
                 rt.model.call_dtmf_open = false
@@ -793,6 +806,162 @@ pub fn dash_apps_commit(handle: u64) -> i32 {
     }
 }
 
+@export("dash_notifs_begin")
+pub fn dash_notifs_begin(handle: u64, access_granted: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        rt.model.host_notifs_active = true
+        rt.model.notif_access_granted = access_granted != 0
+        rt.model.notifs = []
+        rt.scene.invalidate()
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_notifs_push")
+pub fn dash_notifs_push(
+    handle: u64,
+    key_ptr: u64,
+    key_len: i32,
+    app_ptr: u64,
+    app_len: i32,
+    title_ptr: u64,
+    title_len: i32,
+    text_ptr: u64,
+    text_len: i32,
+    time_ptr: u64,
+    time_len: i32,
+    clearable: i32,
+) -> i32 {
+    if key_len < 0 || (key_len > 0 && key_ptr == 0u64) { return 0 }
+    if app_len < 0 || (app_len > 0 && app_ptr == 0u64) { return 0 }
+    if title_len < 0 || (title_len > 0 && title_ptr == 0u64) { return 0 }
+    if text_len < 0 || (text_len > 0 && text_ptr == 0u64) { return 0 }
+    if time_len < 0 || (time_len > 0 && time_ptr == 0u64) { return 0 }
+    provide { std.Unsafe } {
+        match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+            if rt.model.notifs.len() >= 12u64 {
+                return 0
+            }
+            let key = read_utf8_ptr(key_ptr, key_len, 512u64)
+            if key.len() == 0u64 {
+                return 0
+            }
+            let app = read_utf8_ptr(app_ptr, app_len, 64u64)
+            let title = read_utf8_ptr(title_ptr, title_len, 160u64)
+            let text = read_utf8_ptr(text_ptr, text_len, 256u64)
+            let time_label = read_utf8_ptr(time_ptr, time_len, 24u64)
+            rt.model.notifs.push(NotifItem {
+                key
+                app_name: app
+                title
+                text
+                time_label
+                clearable: clearable != 0
+            })
+            1
+        }) {
+            .Some(v) => v
+            .None => 0
+        }
+    }
+}
+
+@export("dash_notifs_commit")
+pub fn dash_notifs_commit(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        rt.scene.invalidate()
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_return_pill_state")
+pub fn dash_set_return_pill_state(handle: u64, granted: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let target = granted != 0
+        if rt.model.return_pill_permission != target {
+            rt.model.return_pill_permission = target
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_local_media")
+pub fn dash_set_local_media(
+    handle: u64,
+    active: i32,
+    playing: i32,
+    elapsed_s: i32,
+    duration_s: i32,
+) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let a = active != 0
+        let p = playing != 0
+        let el = if elapsed_s < 0 { 0 } else { elapsed_s }
+        let du = if duration_s < 0 { 0 } else { duration_s }
+        if rt.model.local_media_active != a
+            || rt.model.local_media_playing != p
+            || rt.model.local_media_elapsed_s != el
+            || rt.model.local_media_duration_s != du
+        {
+            rt.model.local_media_active = a
+            rt.model.local_media_playing = p
+            rt.model.local_media_elapsed_s = el
+            rt.model.local_media_duration_s = du
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_usb_state")
+pub fn dash_set_usb_state(handle: u64, mounted: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let m = mounted != 0
+        if rt.model.usb_drive_present != m {
+            rt.model.usb_drive_present = m
+            if m {
+                push_event_toast(
+                    mut rt.model,
+                    ToastKind.Info,
+                    "USB drive connected",
+                    "Tap Browse to open files",
+                    "Browse",
+                    ToastAction.OpenFilesUsb,
+                    6.0,
+                )
+            } else {
+                push_event_toast(
+                    mut rt.model,
+                    ToastKind.Info,
+                    "USB drive removed",
+                    "",
+                    "",
+                    ToastAction.None,
+                    4.0,
+                )
+            }
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
 @export("dash_set_settings")
 pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
     if count <= 0 || vals_ptr == 0u64 {
@@ -800,7 +969,7 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
     }
     provide { std.Unsafe } {
         match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-            let vals: [i32; 40] = [
+            let vals: [i32; 41] = [
                 rt.model.eq_preset_idx,
                 if rt.model.loudness { 1 } else { 0 },
                 rt.model.eq_bass,
@@ -841,6 +1010,7 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
                 if rt.model.bt_auto_resume { 1 } else { 0 },
                 rt.model.speed_alert_kmh,
                 if rt.model.motion_lock_enabled { 1 } else { 0 },
+                if rt.model.return_pill_enabled { 1 } else { 0 },
             ]
             let n = std.num.min<u64>(count.to_u64(), SETTINGS_COUNT)
             let src: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw<i32>(vals_ptr)
@@ -1039,7 +1209,7 @@ pub fn dash_set_datetime(
     }
 }
 
-/// String slots: 0 = bt_device, 1 = track_title, 2 = track_artist, 3 = status_toast, 4 = call_caller, 5..8 = paired_phones[0..3], 9 = wifi_ssid, 10..13 = wifi_scan_ssids[0..3], 14 = wifi_details, 15 = newline-delimited saved Wi-Fi SSIDs (max 24, 1024 bytes), 16..19 = paired MACs, 20 = discovered BT devices "name\tmac\n" (max 16, 1024 bytes), 21 = local BT name, 22 = local BT PIN, 23 = preferred phone MAC, 24 = timezone ID, 25 = clock sync label, 26 = trip history "id\tdate\tdist_tenths\tmins\tavg\tmax\n" (max 15, 2048 bytes), 27 = parked "lat_e5\tlon_e5\tepoch_sec\ttime_label", 28 = dock/shade shortcut slots "0,1,2,3,4|0,1,2,3".
+/// String slots: 0 = bt_device, 1 = track_title, 2 = track_artist, 3 = status_toast, 4 = call_caller, 5..8 = paired_phones[0..3], 9 = wifi_ssid, 10..13 = wifi_scan_ssids[0..3], 14 = wifi_details, 15 = newline-delimited saved Wi-Fi SSIDs (max 24, 1024 bytes), 16..19 = paired MACs, 20 = discovered BT devices "name\tmac\n" (max 16, 1024 bytes), 21 = local BT name, 22 = local BT PIN, 23 = preferred phone MAC, 24 = timezone ID, 25 = clock sync label, 26 = trip history "id\tdate\tdist_tenths\tmins\tavg\tmax\n" (max 15, 2048 bytes), 27 = parked "lat_e5\tlon_e5\tepoch_sec\ttime_label", 28 = dock/shade shortcut slots "0,1,2,3,4|0,1,2,3", 29 = local media title, 30 = local media artist, 31 = local media app.
 @export("dash_set_string")
 pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
     if len < 0 || (len > 0 && ptr == 0u64) { return 0 }
@@ -1077,12 +1247,26 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
                     rt.scene.invalidate()
                 }
             } else if slot == 3 {
-                if rt.model.status_toast != s {
-                    rt.model.status_toast = s
-                    rt.model.toast_ttl = 0.0
+                if s.len() == 0u64 {
+                    // Java clears its transient host toast after its timeout; Blood timed toasts self-expire.
+                } else if rt.model.status_toast != s {
+                    if std.text.contains(s, "Wrong Wi-Fi password")
+                        || std.text.contains(s, "Invalid password")
+                        || std.text.contains(s, "Unable to connect")
+                    {
+                        push_event_toast(
+                            mut rt.model,
+                            ToastKind.Error,
+                            s.clone(),
+                            "Tap Retry to reconnect",
+                            "Retry",
+                            ToastAction.RetryWifi,
+                            8.0,
+                        )
+                    } else {
+                        set_toast(mut rt.model, s.clone())
+                    }
                     rt.scene.invalidate()
-                } else if rt.model.toast_ttl != 0.0 {
-                    rt.model.toast_ttl = 0.0
                 }
             } else if slot == 4 {
                 if rt.model.call_caller != s {
@@ -1172,6 +1356,21 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
             } else if slot == 28 {
                 apply_shortcuts_serialized(mut rt.model, s)
                 rt.scene.invalidate()
+            } else if slot == 29 {
+                if rt.model.local_media_title != s {
+                    rt.model.local_media_title = s
+                    rt.scene.invalidate()
+                }
+            } else if slot == 30 {
+                if rt.model.local_media_artist != s {
+                    rt.model.local_media_artist = s
+                    rt.scene.invalidate()
+                }
+            } else if slot == 31 {
+                if rt.model.local_media_app != s {
+                    rt.model.local_media_app = s
+                    rt.scene.invalidate()
+                }
             }
             1
         }) {
@@ -1357,7 +1556,7 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
             rt.player_swipe_start_x = x
             rt.player_swipe_start_y = y
             if rt.model.screen == Screen.Home
-                && rt.model.bt_state != 0
+                && (rt.model.bt_state != 0 || model_local_media_wins(rt.model))
                 && !rt.model.screen_off
                 && !rt.model.quick_shade_open
                 && !rt.model.dock_open
@@ -1380,7 +1579,7 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
             if rt.shade_drag_consumed {
                 return rt.model.pending_actions.len().to_i32()
             }
-            if rt.player_swipe_active && rt.model.bt_state != 0 {
+            if rt.player_swipe_active && (rt.model.bt_state != 0 || model_local_media_wins(rt.model)) {
                 let dx = x - rt.player_swipe_start_x
                 let dy = y - rt.player_swipe_start_y
                 let adx = std.f32.abs(dx)
@@ -1458,7 +1657,7 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
                 let adx = std.f32.abs(dx)
                 let ady = std.f32.abs(dy)
                 rt.player_swipe_active = false
-                if rt.model.bt_state != 0 && dx <= -56.0 && adx > ady * 1.5 {
+                if (rt.model.bt_state != 0 || model_local_media_wins(rt.model)) && dx <= -56.0 && adx > ady * 1.5 {
                     rt.shade_drag_active = false
                     rt.scroll_touch_active = false
                     rt.scene.input_with(mut rt.model, ui.Input.Up { x: -1000.0, y: -1000.0 }, draw, |mut m, move msg, move cmds| {
@@ -1469,7 +1668,7 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
                     on(mut rt.model, DashMsg.MediaNext, mut cmds)
                     rt.scene.invalidate()
                     return rt.model.pending_actions.len().to_i32()
-                } else if rt.model.bt_state != 0 && dx >= 56.0 && adx > ady * 1.5 {
+                } else if (rt.model.bt_state != 0 || model_local_media_wins(rt.model)) && dx >= 56.0 && adx > ady * 1.5 {
                     rt.shade_drag_active = false
                     rt.scroll_touch_active = false
                     rt.scene.input_with(mut rt.model, ui.Input.Up { x: -1000.0, y: -1000.0 }, draw, |mut m, move msg, move cmds| {
@@ -1628,14 +1827,9 @@ pub fn dash_frame(handle: u64, dt_ns: u64) -> i32 {
                 rt.scene.invalidate()
             }
         }
-        if rt.model.toast_ttl > 0.0 && dt_ns > 0u64 {
+        if dt_ns > 0u64 && toast_has_work(rt.model) {
             let dt_s: f32 = dt_ns.to_f32() / 1000000000.0
-            rt.model.toast_ttl = rt.model.toast_ttl - dt_s
-            if rt.model.toast_ttl <= 0.0 {
-                rt.model.toast_ttl = 0.0
-                if rt.model.status_toast.len() > 0u64 {
-                    rt.model.status_toast = ""
-                }
+            if toast_step(mut rt.model, dt_s) {
                 rt.scene.invalidate()
             }
         }
@@ -1660,7 +1854,7 @@ pub fn dash_frame(handle: u64, dt_ns: u64) -> i32 {
             _ => true
         }
         if painted { flags |= 1i32 }
-        if rt.scene.wants_frame_now() || rt.model.volume_hud_visible || rt.model.toast_ttl > 0.0 { flags |= 2i32 }
+        if rt.scene.wants_frame_now() || rt.model.volume_hud_visible || toast_has_work(rt.model) { flags |= 2i32 }
         if rt.scene.next_deadline_ns() is .Some { flags |= 4i32 }
         flags
     }) {
@@ -2035,9 +2229,9 @@ test "dock handle supports tap, swipe up to open, and outside tap to dismiss" {
     assert !m.dock_open
 }
 
-test "apply_persisted_settings populates and clamps all 40 slots" {
+test "apply_persisted_settings populates and clamps all 41 slots" {
     let m = DashModel.new()
-    let vals: [i32; 40] = [
+    let vals: [i32; 41] = [
         4, 0, -9, 2, 11, -5, 6,
         35, 60, 75, 20,
         90, 15, 0, 2, 70, 65,
@@ -2047,6 +2241,7 @@ test "apply_persisted_settings populates and clamps all 40 slots" {
         1, 2, 0,
         2, 1,
         80, 1,
+        1,
     ]
     apply_persisted_settings(mut m, vals)
     assert m.eq_preset_idx == 4
@@ -2089,10 +2284,11 @@ test "apply_persisted_settings populates and clamps all 40 slots" {
     assert m.bt_auto_resume
     assert m.speed_alert_kmh == 80
     assert m.motion_lock_enabled
+    assert m.return_pill_enabled
     assert m.brightness == 15
 
     // Out-of-range clamping and night_dim=0 picking day_brightness
-    let clamped: [i32; 40] = [
+    let clamped: [i32; 41] = [
         99, 7, -40, 40, -13, -20, 20,
         -5, 140, 200, -1,
         150, -10, 5, 9, -20, 120,
@@ -2102,6 +2298,7 @@ test "apply_persisted_settings populates and clamps all 40 slots" {
         99, -5, 7,
         9, 1,
         200, 0,
+        2,
     ]
     apply_persisted_settings(mut m, clamped)
     assert m.eq_preset_idx == 8
@@ -2141,9 +2338,10 @@ test "apply_persisted_settings populates and clamps all 40 slots" {
     assert m.bt_auto_resume
     assert m.speed_alert_kmh == 120
     assert !m.motion_lock_enabled
+    assert m.return_pill_enabled
     assert m.brightness == 100
 
-    let clamped_lo: [i32; 40] = [
+    let clamped_lo: [i32; 41] = [
         0, 1, 0, 0, 0, 0, 0,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
@@ -2153,6 +2351,7 @@ test "apply_persisted_settings populates and clamps all 40 slots" {
         -1, 4, 0,
         -4, 0,
         10, 1,
+        0,
     ]
     apply_persisted_settings(mut m, clamped_lo)
     assert m.volume_hud_pos == 0
@@ -2169,6 +2368,7 @@ test "apply_persisted_settings populates and clamps all 40 slots" {
     assert !m.bt_auto_resume
     assert m.speed_alert_kmh == 0
     assert m.motion_lock_enabled
+    assert !m.return_pill_enabled
 }
 
 test "dash_set_settings ABI rejects null pointer and non-positive count" {

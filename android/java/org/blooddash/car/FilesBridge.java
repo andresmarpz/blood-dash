@@ -60,12 +60,15 @@ public class FilesBridge {
         void commit();
         boolean isHostSelected(int hostIdx);
         void onStatusMessage(String message);
+        void onUsbStateChanged(boolean mounted);
     }
 
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Sink sink;
     private boolean registered = false;
+
+    private boolean lastUsbMounted = false;
 
     private int currentRootId = ROOT_INTERNAL;
     private int currentPage = 0;
@@ -77,6 +80,15 @@ public class FilesBridge {
     private final BroadcastReceiver mediaReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context ctx, Intent intent) {
+            String action = intent == null ? "" : intent.getAction();
+            if (Intent.ACTION_MEDIA_MOUNTED.equals(action)) {
+                scheduleUsbMountedCheck(0);
+            } else if (Intent.ACTION_MEDIA_EJECT.equals(action)
+                    || Intent.ACTION_MEDIA_UNMOUNTED.equals(action)
+                    || Intent.ACTION_MEDIA_REMOVED.equals(action)
+                    || Intent.ACTION_MEDIA_BAD_REMOVAL.equals(action)) {
+                notifyUsbState(false);
+            }
             if (currentRootDir != null || currentRootId == ROOT_USB) {
                 refresh();
             }
@@ -93,9 +105,13 @@ public class FilesBridge {
 
     public void start() {
         if (registered) return;
+        lastUsbMounted = resolveUsbRoot() != null;
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_MEDIA_MOUNTED);
         filter.addAction(Intent.ACTION_MEDIA_UNMOUNTED);
+        filter.addAction(Intent.ACTION_MEDIA_EJECT);
+        filter.addAction(Intent.ACTION_MEDIA_REMOVED);
+        filter.addAction(Intent.ACTION_MEDIA_BAD_REMOVAL);
         filter.addDataScheme("file");
         try {
             context.registerReceiver(mediaReceiver, filter);
@@ -111,7 +127,28 @@ public class FilesBridge {
             context.unregisterReceiver(mediaReceiver);
         } catch (IllegalArgumentException ignored) {
         }
+        mainHandler.removeCallbacksAndMessages(null);
         registered = false;
+    }
+
+    private void scheduleUsbMountedCheck(final int attempt) {
+        if (resolveUsbRoot() != null) {
+            notifyUsbState(true);
+            return;
+        }
+        if (attempt >= 3) return;
+        mainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                scheduleUsbMountedCheck(attempt + 1);
+            }
+        }, 500L);
+    }
+
+    private void notifyUsbState(boolean mounted) {
+        if (lastUsbMounted == mounted) return;
+        lastUsbMounted = mounted;
+        if (sink != null) sink.onUsbStateChanged(mounted);
     }
 
     public void openRoot(int rootId) {

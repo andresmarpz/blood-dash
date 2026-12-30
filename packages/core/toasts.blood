@@ -1,0 +1,183 @@
+/// Prioritized actionable Toast / Event Queue (max 6 pending events).
+/// Higher-priority events preempt lower-priority info toasts; expired active
+/// toasts advance automatically to the next queued item.
+namespace core
+
+pub const TOAST_MAX_QUEUE: u64 = 6u64;
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ToastKind {
+    Info
+    Warning
+    Error
+    Hardware
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ToastAction {
+    None
+    RetryWifi
+    RestartCarPlay
+    EjectUsb
+    OpenFilesUsb
+    OpenNotifAccess
+    GrantLocation
+}
+
+pub struct ToastItem {
+    pub kind: ToastKind = ToastKind.Info
+    pub title: str = ""
+    pub detail: str = ""
+    pub action_label: str = ""
+    pub action: ToastAction = ToastAction.None
+    pub ttl_s: f32 = 0.0
+}
+
+pub fn toast_kind_priority(kind: ToastKind) -> i32 {
+    match kind {
+        ToastKind.Info => 1
+        ToastKind.Warning => 2
+        ToastKind.Error => 3
+        ToastKind.Hardware => 4
+    }
+}
+
+pub fn toast_active(s: DashModel) -> bool {
+    s.active_toast.ttl_s > 0.0 && s.active_toast.title.len() > 0u64
+}
+
+pub fn toast_has_work(s: DashModel) -> bool {
+    toast_active(s) || s.toast_ttl > 0.0 || s.toast_queue.len() > 0u64
+}
+
+pub fn push_event_toast(
+    mut s: DashModel,
+    kind: ToastKind,
+    title: str,
+    detail: str,
+    action_label: str,
+    action: ToastAction,
+    duration_s: f32,
+) {
+    let ttl = if std.f32.is_finite(duration_s) && duration_s > 0.0 { duration_s } else { 4.0 }
+    let title_s = if title.len() > 0u64 {
+        title.clone()
+    } else if detail.len() > 0u64 {
+        detail.clone()
+    } else {
+        ""
+    }
+    if title_s.len() == 0u64 {
+        return
+    }
+    let item = ToastItem {
+        kind
+        title: title_s
+        detail: detail.clone()
+        action_label: action_label.clone()
+        action
+        ttl_s: ttl
+    }
+    if !toast_active(s) && s.toast_ttl <= 0.0 {
+        s.active_toast = move item
+        s.status_toast = s.active_toast.title.clone()
+        s.toast_ttl = s.active_toast.ttl_s
+        return
+    }
+    let new_p = toast_kind_priority(kind)
+    let cur_p = if toast_active(s) {
+        toast_kind_priority(s.active_toast.kind)
+    } else {
+        0
+    }
+    if new_p > cur_p {
+        s.active_toast = move item
+        s.status_toast = s.active_toast.title.clone()
+        s.toast_ttl = s.active_toast.ttl_s
+        return
+    }
+    if s.toast_queue.len() >= TOAST_MAX_QUEUE {
+        let _ = s.toast_queue.try_remove(0u64)
+    }
+    s.toast_queue.push(item)
+}
+
+/// Convenience Info wrapper preserving legacy single-toast callers.
+pub fn set_toast(mut s: DashModel, text: str) {
+    if text.len() == 0u64 {
+        return
+    }
+    if !toast_active(s) || s.active_toast.kind == ToastKind.Info {
+        s.active_toast = ToastItem {
+            kind: ToastKind.Info
+            title: text.clone()
+            detail: ""
+            action_label: ""
+            action: ToastAction.None
+            ttl_s: 3.0
+        }
+        s.status_toast = text.clone()
+        s.toast_ttl = 3.0
+    } else {
+        push_event_toast(mut s, ToastKind.Info, text, "", "", ToastAction.None, 3.0)
+    }
+}
+
+priv fn toast_promote(mut s: DashModel) {
+    if s.toast_queue.len() > 0u64 {
+        let next = match s.toast_queue.try_remove(0u64) {
+            .Some(item) => item
+            .None => ToastItem {}
+        }
+        s.active_toast = move next
+        s.status_toast = s.active_toast.title.clone()
+        s.toast_ttl = s.active_toast.ttl_s
+    } else {
+        s.active_toast = ToastItem {}
+        s.status_toast = ""
+        s.toast_ttl = 0.0
+    }
+}
+
+pub fn dismiss_toast(mut s: DashModel) {
+    toast_promote(mut s)
+}
+
+pub fn clear_toasts(mut s: DashModel) {
+    s.active_toast = ToastItem {}
+    s.toast_queue = []
+    s.status_toast = ""
+    s.toast_ttl = 0.0
+}
+
+/// Advances the active toast TTL and promotes queued events. Returns true when display state changed.
+pub fn toast_step(mut s: DashModel, dt_s: f32) -> bool {
+    if !(dt_s > 0.0) {
+        return false
+    }
+    if toast_active(s) {
+        s.active_toast.ttl_s = s.active_toast.ttl_s - dt_s
+        if s.active_toast.ttl_s <= 0.0 {
+            toast_promote(mut s)
+        } else {
+            s.toast_ttl = s.active_toast.ttl_s
+        }
+        return true
+    }
+    if s.toast_ttl > 0.0 {
+        s.toast_ttl = s.toast_ttl - dt_s
+        if s.toast_ttl <= 0.0 {
+            s.toast_ttl = 0.0
+            s.status_toast = ""
+            if s.toast_queue.len() > 0u64 {
+                toast_promote(mut s)
+            }
+        }
+        return true
+    }
+    if s.toast_queue.len() > 0u64 {
+        toast_promote(mut s)
+        return true
+    }
+    false
+}

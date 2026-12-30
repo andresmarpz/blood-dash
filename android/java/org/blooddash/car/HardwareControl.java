@@ -143,6 +143,7 @@ public class HardwareControl {
     private static final String PREF_SPEED_ALERT_KMH = "speed_alert_kmh";
     private static final String PREF_MOTION_LOCK = "motion_lock_enabled";
     private static final String PREF_SHORTCUTS = "cockpit_shortcuts";
+    private static final String PREF_RETURN_PILL = "return_pill_enabled";
     private static final int[] SPEED_ALERT_CHOICES_KMH = {0, 60, 80, 100, 120};
     public static final String DEFAULT_SHORTCUTS = "0,1,2,3,4|0,1,2,3";
     private static final String PREF_ACC_OFF_EPOCH_MS = "acc_off_epoch_ms";
@@ -1552,6 +1553,14 @@ public class HardwareControl {
         return prefs.getBoolean(PREF_MOTION_LOCK, true);
     }
 
+    public void setReturnPillEnabled(boolean enabled) {
+        prefs.edit().putBoolean(PREF_RETURN_PILL, enabled).apply();
+    }
+
+    public boolean isReturnPillEnabled() {
+        return prefs.getBoolean(PREF_RETURN_PILL, false);
+    }
+
     /** Compact serialized Dock/Quick Shade shortcut slots synced to Blood string slot 28. */
     public String getShortcutsSerialized() {
         String raw = prefs.getString(PREF_SHORTCUTS, DEFAULT_SHORTCUTS);
@@ -1871,7 +1880,7 @@ public class HardwareControl {
         return fmt.format(new Date(nowMs));
     }
 
-    /** Returns all 40 persisted settings in Blood `apply_persisted_settings` slot order. */
+    /** Returns all 41 persisted settings in Blood `apply_persisted_settings` slot order. */
     public int[] snapshotSettings() {
         return new int[]{
                 getEqPreset(),
@@ -1913,7 +1922,8 @@ public class HardwareControl {
                 getScvLevel(),
                 isBtAutoResumeEnabled() ? 1 : 0,
                 getSpeedAlertKmh(),
-                isMotionLockEnabled() ? 1 : 0
+                isMotionLockEnabled() ? 1 : 0,
+                isReturnPillEnabled() ? 1 : 0
         };
     }
 

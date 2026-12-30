@@ -19,6 +19,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.opengl.GLSurfaceView;
 import android.os.Build;
 import android.os.Bundle;
@@ -34,6 +35,7 @@ import android.view.View;
 import android.view.WindowManager;
 
 import java.util.Calendar;
+import java.util.List;
 import java.util.TimeZone;
 
 import javax.microedition.khronos.egl.EGLConfig;
@@ -139,7 +141,15 @@ public class DashActivity extends Activity {
     private WifiBridge wifiBridge;
     private FilesBridge filesBridge;
     private AppManagerBridge appManagerBridge;
+    private MediaSessionBridge mediaSessionBridge;
     private int pendingFilesRootId = -1;
+    private boolean lastMediaActive = false;
+    private boolean lastMediaPlaying = false;
+    private int lastMediaElapsed = -1;
+    private int lastMediaDuration = -1;
+    private String lastMediaTitle = null;
+    private String lastMediaArtist = null;
+    private String lastMediaApp = null;
 
     private int btState = 0;
     private int carplayState = 0;
@@ -251,6 +261,15 @@ public class DashActivity extends Activity {
                     needsRender = true;
                 }
             }
+            if (surfaceReady && mediaSessionBridge != null) {
+                mediaSessionBridge.refresh();
+                if (pushMediaSessionState()) {
+                    needsRender = true;
+                }
+                if (mediaSessionBridge.isActive() && mediaSessionBridge.isPlaying()) {
+                    active = true;
+                }
+            }
             if (needsRender && glView != null && surfaceReady) {
                 glView.requestRender();
             }
@@ -348,6 +367,19 @@ public class DashActivity extends Activity {
             int isSystem, int isProtected, int favorite);
 
     private native void nativeAppsCommit();
+
+    private native void nativeNotifsBegin(int accessGranted);
+
+    private native void nativeNotifsPush(
+            String key, String appName, String title, String text, String timeLabel, int clearable);
+
+    private native void nativeNotifsCommit();
+
+    private native void nativeSetReturnPillState(boolean granted);
+
+    private native void nativeSetLocalMedia(boolean active, boolean playing, int elapsedSec, int durationSec);
+
+    private native void nativeSetUsbState(boolean mounted);
 
     private native void nativeSetDefaultHome(boolean isDefault);
 
@@ -457,6 +489,10 @@ public class DashActivity extends Activity {
                             nativeSetHeadlights(hardwareControl.isHeadlightOn());
                         }
                         if (appManagerBridge != null) appManagerBridge.onResume();
+                        if (mediaSessionBridge != null) mediaSessionBridge.refresh();
+                        pushNotifications();
+                        pushMediaSessionState();
+                        syncReturnPillOverlay();
                         drainActions();
                     }
                 });
@@ -579,6 +615,12 @@ public class DashActivity extends Activity {
                 nativeSetString(28, hardwareControl.getShortcutsSerialized());
                 return;
             }
+        }
+        if (cmdId == NotificationBridge.CMD_NOTIF_DISMISS) {
+            NotificationBridge.dismissByKey(payload);
+            pushNotifications();
+            if (glView != null) glView.requestRender();
+            return;
         }
         if (wifiBridge != null) {
             if (cmdId == WifiBridge.CMD_WIFI_CONNECT_WPA || cmdId == WifiBridge.CMD_WIFI_CONNECT_HIDDEN) {
@@ -802,6 +844,7 @@ public class DashActivity extends Activity {
                     mainHandler.removeCallbacks(clearToastRunnable);
                     statusToast = "";
                 }
+                syncReturnPillOverlay();
                 if (glView != null) {
                     glView.requestRender();
                 }
@@ -937,6 +980,14 @@ public class DashActivity extends Activity {
             public void onStatusMessage(String message) {
                 showStatusToast(message);
             }
+
+            @Override
+            public void onUsbStateChanged(boolean mounted) {
+                if (surfaceReady) {
+                    nativeSetUsbState(mounted);
+                    if (glView != null) glView.requestRender();
+                }
+            }
         });
         filesBridge.start();
 
@@ -979,6 +1030,109 @@ public class DashActivity extends Activity {
             }
         });
         appManagerBridge.start();
+
+        NotificationBridge.setChangeListener(new Runnable() {
+            @Override
+            public void run() {
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed || !surfaceReady) return;
+                        pushNotifications();
+                        if (glView != null) glView.requestRender();
+                    }
+                });
+            }
+        });
+        mediaSessionBridge = new MediaSessionBridge(this);
+        mediaSessionBridge.setListener(new MediaSessionBridge.Listener() {
+            @Override
+            public void onMediaSessionChanged() {
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed || !surfaceReady) return;
+                        if (pushMediaSessionState() && glView != null) {
+                            glView.requestRender();
+                        }
+                    }
+                });
+            }
+        });
+        mediaSessionBridge.start();
+    }
+
+    private boolean pushMediaSessionState() {
+        if (!surfaceReady || mediaSessionBridge == null) return false;
+        boolean active = mediaSessionBridge.isActive();
+        boolean playing = mediaSessionBridge.isPlaying();
+        int elapsed = mediaSessionBridge.getElapsedSec();
+        int duration = mediaSessionBridge.getDurationSec();
+        String title = mediaSessionBridge.getTitle();
+        String artist = mediaSessionBridge.getArtist();
+        String app = mediaSessionBridge.getAppName();
+        boolean changed = false;
+        if (active != lastMediaActive
+                || playing != lastMediaPlaying
+                || elapsed != lastMediaElapsed
+                || duration != lastMediaDuration) {
+            nativeSetLocalMedia(active, playing, elapsed, duration);
+            lastMediaActive = active;
+            lastMediaPlaying = playing;
+            lastMediaElapsed = elapsed;
+            lastMediaDuration = duration;
+            changed = true;
+        }
+        if (lastMediaTitle == null || !lastMediaTitle.equals(title)) {
+            lastMediaTitle = title;
+            nativeSetString(29, title);
+            changed = true;
+        }
+        if (lastMediaArtist == null || !lastMediaArtist.equals(artist)) {
+            lastMediaArtist = artist;
+            nativeSetString(30, artist);
+            changed = true;
+        }
+        if (lastMediaApp == null || !lastMediaApp.equals(app)) {
+            lastMediaApp = app;
+            nativeSetString(31, app);
+            changed = true;
+        }
+        return changed;
+    }
+
+    private void pushNotifications() {
+        if (!surfaceReady) return;
+        boolean access = NotificationBridge.isAccessEnabled(this);
+        nativeNotifsBegin(access ? 1 : 0);
+        List<NotificationBridge.Entry> entries = NotificationBridge.snapshot();
+        for (NotificationBridge.Entry entry : entries) {
+            nativeNotifsPush(
+                    entry.key,
+                    entry.appName,
+                    entry.title,
+                    entry.text,
+                    entry.timeLabel,
+                    entry.clearable ? 1 : 0);
+        }
+        nativeNotifsCommit();
+    }
+
+    private void syncReturnPillOverlay() {
+        boolean permitted = OverlayService.hasOverlayPermission(this);
+        if (surfaceReady) {
+            nativeSetReturnPillState(permitted);
+        }
+        boolean enabled = hardwareControl != null && hardwareControl.isReturnPillEnabled();
+        boolean shouldShow = enabled && permitted && !activityResumed && !reverseCameraActive;
+        if (shouldShow) {
+            OverlayService.show(this);
+        } else {
+            OverlayService.hide(this);
+        }
+        if (surfaceReady && activityResumed && glView != null) {
+            glView.requestRender();
+        }
     }
 
     private void pushGpsState() {
@@ -1111,6 +1265,7 @@ public class DashActivity extends Activity {
             hardwareControl.setScreenOff(false);
         }
         nativeOnHomeResume();
+        OverlayService.hide(this);
         if (appManagerBridge != null) appManagerBridge.onResume();
         drainActions();
         if (glView != null) {
@@ -1303,6 +1458,14 @@ public class DashActivity extends Activity {
         if (appManagerBridge != null) {
             appManagerBridge.onResume();
         }
+        if (mediaSessionBridge != null) {
+            mediaSessionBridge.refresh();
+        }
+        if (surfaceReady) {
+            pushNotifications();
+            pushMediaSessionState();
+        }
+        syncReturnPillOverlay();
         if (!startupLocationRequested && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                 && !hasFineLocationPermission()) {
             startupLocationRequested = true;
@@ -1315,6 +1478,7 @@ public class DashActivity extends Activity {
         activityResumed = false;
         mainHandler.removeCallbacks(clockTicker);
         glView.onPause();
+        syncReturnPillOverlay();
         super.onPause();
     }
 
@@ -1327,6 +1491,7 @@ public class DashActivity extends Activity {
         mainHandler.removeCallbacks(btResumeRunnable);
         mainHandler.removeCallbacks(clockTicker);
         mainHandler.removeCallbacks(clearToastRunnable);
+        NotificationBridge.setChangeListener(null);
         try {
             unregisterReceiver(timeChangeReceiver);
         } catch (Exception ignored) {
@@ -1338,6 +1503,8 @@ public class DashActivity extends Activity {
         if (wifiBridge != null) wifiBridge.stop();
         if (filesBridge != null) filesBridge.stop();
         if (appManagerBridge != null) appManagerBridge.stop();
+        if (mediaSessionBridge != null) mediaSessionBridge.stop();
+        OverlayService.hide(this);
         super.onDestroy();
     }
 
@@ -1373,6 +1540,18 @@ public class DashActivity extends Activity {
                 mediaPlayPause();
             } else if (code == 6) {
                 mediaNext();
+            } else if (code == 7) {
+                if (mediaSessionBridge == null || !mediaSessionBridge.prev()) {
+                    mediaPrevious();
+                }
+            } else if (code == 8) {
+                if (mediaSessionBridge == null || !mediaSessionBridge.playPause()) {
+                    mediaPlayPause();
+                }
+            } else if (code == 9) {
+                if (mediaSessionBridge == null || !mediaSessionBridge.next()) {
+                    mediaNext();
+                }
             } else if (code == 50) {
                 if (hardwareControl != null) hardwareControl.toggleMute();
             } else if (code >= 10 && code <= 12) {
@@ -1486,6 +1665,26 @@ public class DashActivity extends Activity {
                 if (hardwareControl != null) hardwareControl.setSpeedAlertIndex(code - 6950);
             } else if (code == 6970 || code == 6971) {
                 if (hardwareControl != null) hardwareControl.setMotionLockEnabled(code == 6971);
+            } else if (code == 6980 || code == 6981) {
+                boolean enabled = code == 6981;
+                if (hardwareControl != null) hardwareControl.setReturnPillEnabled(enabled);
+                if (!enabled) {
+                    syncReturnPillOverlay();
+                } else {
+                    boolean permitted = OverlayService.hasOverlayPermission(this);
+                    if (!permitted) {
+                        showStatusToast("Overlay permission required");
+                        try {
+                            Intent overlayIntent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+                            overlayIntent.setData(Uri.parse("package:" + getPackageName()));
+                            overlayIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(overlayIntent);
+                        } catch (Exception e) {
+                            Log.w(TAG, "Unable to open overlay settings: " + e.getMessage());
+                        }
+                    }
+                    syncReturnPillOverlay();
+                }
             } else if (code == 7001) {
                 if (bluetoothBridge != null) bluetoothBridge.answerCall();
             } else if (code == 7002) {
@@ -1554,6 +1753,12 @@ public class DashActivity extends Activity {
                 launchFirstAvailable(TERMINAL_PACKAGES, null, "Terminal");
             } else if (code == AppManagerBridge.ACTION_REPAIR_DEFAULT_HOME) {
                 if (appManagerBridge != null) appManagerBridge.repairDefaultHome();
+            } else if (code == 7411) {
+                NotificationBridge.openAccessSettings(this);
+            } else if (code == 7412) {
+                NotificationBridge.clearAllClearable();
+                pushNotifications();
+                if (glView != null) glView.requestRender();
             } else if (code == 7501) {
                 if (gpsMonitor != null) gpsMonitor.resetTrip();
                 if (hardwareControl != null) hardwareControl.clearSavedActiveTrip();

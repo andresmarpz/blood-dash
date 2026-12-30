@@ -887,6 +887,8 @@ pub struct QuickShadeProps {
     pub muted: bool
     pub solar_summary: str = ""
     pub shade_slots: [i32; 4] = [0, 1, 2, 3]
+    pub notifs: Vec<NotifItem> = []
+    pub notif_access_granted: bool = true
 }
 
 pub struct QuickShadeCallbacks<Msg> {
@@ -901,6 +903,9 @@ pub struct QuickShadeCallbacks<Msg> {
     pub on_toggle_mute: Option<Msg> = .None
     pub on_open_trips: Option<Msg> = .None
     pub on_restart_carplay: Option<Msg> = .None
+    pub on_clear_notifs: Option<Msg> = .None
+    pub on_open_notif_access: Option<Msg> = .None
+    pub on_dismiss_notif: [Option<Msg>; 2] = [.None, .None]
 }
 
 priv fn c_shade_tile_active() -> ui.Color { ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0) }
@@ -1215,7 +1220,165 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     )
     v.end(move sliders)
 
-    // 4. Bottom grab handle row
+    // 4. Compact Notifications section (live Android stream / preview samples)
+    let notif_count = props.notifs.len()
+    let notif_hdr_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let notif_count_st = v.style(ui.Style {
+        color: .Some(graphite.c_active())
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let notif_row_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: 14.0
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let notif_title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let notif_meta_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let notif_body_st = v.style(ui.Style {
+        clip_children: true
+    })
+    let notif_dismiss_st = v.style(ui.Style {
+        bg: .Some(graphite.c_raised())
+        pressed_bg: .Some(graphite.c_raised_pressed())
+        radius: 10.0
+    })
+    let notif_dismiss_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let access_st = v.style(ui.Style {
+        bg: .Some(graphite.c_active_tint())
+        pressed_bg: .Some(graphite.c_active_tint_pressed())
+        border_w: 1.0
+        border: .Some(graphite.c_active_soft())
+        radius: 12.0
+    })
+    let access_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let notif_sec = v.open_col("notifications", ui.Box { w: .Fill, h: .Hug, gap: 8.0 })
+    let hdr_row = v.open_row("notif_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .SpaceBetween })
+    let hdr_left = v.open_row("notif_hdr_left", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center })
+    v.text("notif_title", "Notifications", notif_hdr_st)
+    if notif_count > 0u64 {
+        v.text("count", notif_badge_label(notif_count), notif_count_st)
+    }
+    v.end(move hdr_left)
+    if notif_count > 0u64 {
+        match cb.on_clear_notifs.clone() {
+            .Some(clear_msg) => {
+                graphite.compact_button(
+                    mut v,
+                    "clear_all",
+                    "Clear all",
+                    graphite.CompactTone.Normal,
+                    false,
+                    0.0,
+                    false,
+                    clear_msg,
+                )
+            }
+            .None => {}
+        }
+    }
+    v.end(move hdr_row)
+
+    if !props.notif_access_granted {
+        let access_row = v.open_row(
+            "notif_access",
+            ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 46.0 }
+                align: .Center
+                justify: .Center
+                style: access_st
+            },
+        )
+        match cb.on_open_notif_access.clone() {
+            .Some(access_msg) => v.on_click(access_msg)
+            .None => {}
+        }
+        v.text("lbl", "Enable notification & media access", access_txt_st)
+        v.end(move access_row)
+    } else if notif_count == 0u64 {
+        let empty_row = v.open_row("notif_empty", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center })
+        v.text("lbl", "No notifications", notif_meta_st)
+        v.end(move empty_row)
+    } else {
+        let show_n = if notif_count > 2u64 { 2u64 } else { notif_count }
+        let ni = 0u64
+        while ni < show_n {
+            let item = props.notifs[ni]
+            let row = v.open_row(
+                "notif_${ni}",
+                ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 46.0 }
+                    gap: 10.0
+                    align: .Center
+                    style: notif_row_st
+                },
+            )
+            let body = v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: notif_body_st })
+            v.text("title", item.title.clone(), notif_title_st)
+            let meta_line = if item.text.len() > 0u64 {
+                "${item.app_name} · ${item.time_label} · ${item.text}"
+            } else {
+                "${item.app_name} · ${item.time_label}"
+            }
+            v.text("meta", meta_line, notif_meta_st)
+            v.end(move body)
+            match cb.on_dismiss_notif[ni].clone() {
+                .Some(dismiss_msg) => {
+                    let dismiss_btn = v.open_row(
+                        "dismiss",
+                        ui.Box {
+                            w: .Fixed { pt: 30.0 }
+                            h: .Fixed { pt: 30.0 }
+                            align: .Center
+                            justify: .Center
+                            style: notif_dismiss_st
+                        },
+                    )
+                    v.on_click(dismiss_msg)
+                    v.text("x", "×", notif_dismiss_txt_st)
+                    v.end(move dismiss_btn)
+                }
+                .None => {}
+            }
+            v.end(move row)
+            ni += 1u64
+        }
+        if notif_count > 2u64 {
+            let extra = notif_count - 2u64
+            let more = "+${extra} more"
+            let more_row = v.open_row("notif_more", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center })
+            v.text("lbl", more, notif_meta_st)
+            v.end(move more_row)
+        }
+    }
+    v.end(move notif_sec)
+
+    // 5. Bottom grab handle row
     shade_grab_handle(mut v, "grab_row", cb.on_close.clone())
 
     v.end(move card)

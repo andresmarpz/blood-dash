@@ -228,6 +228,8 @@ static WasmBuf g_wb_str = {0, 0};
 static WasmBuf g_wb_str2 = {0, 0};
 static WasmBuf g_wb_str3 = {0, 0};
 static WasmBuf g_wb_str4 = {0, 0};
+static WasmBuf g_wb_str5 = {0, 0};
+static WasmBuf g_wb_str6 = {0, 0};
 static WasmBuf g_wb_adv = {0, 0};
 static WasmBuf g_wb_settings = {0, 0};
 
@@ -2230,6 +2232,92 @@ Java_org_blooddash_car_DashActivity_nativeAppsCommit(JNIEnv* env, jobject thiz) 
     pthread_mutex_lock(&g_lock);
     if (g_wasm_ready && g_handle) {
         w2c_blood__dash_dash_apps_commit(&g_inst, g_handle);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeNotifsBegin(
+        JNIEnv* env, jobject thiz, jint accessGranted) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_notifs_begin(&g_inst, g_handle, (u32)accessGranted);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeNotifsPush(
+        JNIEnv* env, jobject thiz,
+        jstring key, jstring app, jstring title, jstring text, jstring timeLabel,
+        jint clearable) {
+    (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || !g_handle) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    jsize key_len = 0, app_len = 0, title_len = 0, text_len = 0, time_len = 0;
+    u32 key_ptr = copy_jstring_to_wb(env, &g_wb_str, key, 512, &key_len);
+    u32 app_ptr = copy_jstring_to_wb(env, &g_wb_str2, app, 64, &app_len);
+    u32 title_ptr = copy_jstring_to_wb(env, &g_wb_str3, title, 160, &title_len);
+    u32 text_ptr = copy_jstring_to_wb(env, &g_wb_str4, text, 256, &text_len);
+    u32 time_ptr = copy_jstring_to_wb(env, &g_wb_str5, timeLabel, 24, &time_len);
+    w2c_blood__dash_dash_notifs_push(
+        &g_inst, g_handle,
+        (u64)key_ptr, (u32)key_len,
+        (u64)app_ptr, (u32)app_len,
+        (u64)title_ptr, (u32)title_len,
+        (u64)text_ptr, (u32)text_len,
+        (u64)time_ptr, (u32)time_len,
+        (u32)clearable);
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeNotifsCommit(JNIEnv* env, jobject thiz) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_notifs_commit(&g_inst, g_handle);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetReturnPillState(
+        JNIEnv* env, jobject thiz, jboolean granted) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_return_pill_state(&g_inst, g_handle, granted ? 1u : 0u);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetLocalMedia(
+        JNIEnv* env, jobject thiz,
+        jboolean active, jboolean playing, jint elapsedSec, jint durationSec) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_local_media(
+            &g_inst, g_handle,
+            active ? 1u : 0u, playing ? 1u : 0u,
+            (u32)elapsedSec, (u32)durationSec);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetUsbState(
+        JNIEnv* env, jobject thiz, jboolean mounted) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_usb_state(&g_inst, g_handle, mounted ? 1u : 0u);
     }
     pthread_mutex_unlock(&g_lock);
 }

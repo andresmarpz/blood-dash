@@ -10,6 +10,9 @@ pub const ACTION_ANDROID_SETTINGS: i32 = 3
 pub const ACTION_MEDIA_PREV: i32 = 4
 pub const ACTION_MEDIA_PLAY_PAUSE: i32 = 5
 pub const ACTION_MEDIA_NEXT: i32 = 6
+pub const ACTION_LOCAL_MEDIA_PREV: i32 = 7
+pub const ACTION_LOCAL_MEDIA_PLAY_PAUSE: i32 = 8
+pub const ACTION_LOCAL_MEDIA_NEXT: i32 = 9
 pub const ACTION_BT_PAIR: i32 = 10
 pub const ACTION_BT_RECONNECT: i32 = 11
 pub const ACTION_BT_DISCONNECT: i32 = 12
@@ -79,6 +82,8 @@ pub const ACTION_FILES_DELETE: i32 = 7310
 pub const ACTION_FILES_EJECT_USB: i32 = 7311
 pub const ACTION_FILES_SET_PAGE_BASE: i32 = 7320
 pub const ACTION_REPAIR_DEFAULT_HOME: i32 = 7410
+pub const ACTION_OPEN_NOTIF_ACCESS: i32 = 7411
+pub const ACTION_NOTIF_CLEAR_ALL: i32 = 7412
 
 // UTF-8 host command queue IDs consumed by DashActivity/AppManagerBridge/FilesBridge.
 pub const CMD_APP_LAUNCH: i32 = 5501
@@ -118,6 +123,8 @@ pub const ACTION_SPEED_ALERT_BEEP: i32 = 7503
 pub const ACTION_SPEED_ALERT_BASE: i32 = 6950
 pub const ACTION_MOTION_LOCK_BASE: i32 = 6970
 pub const CMD_SET_SHORTCUTS: i32 = 5400
+pub const CMD_NOTIF_DISMISS: i32 = 5601
+pub const ACTION_RETURN_PILL_BASE: i32 = 6980
 pub const ACTION_VOLUME_HUD_POS_BASE: i32 = 5960
 pub const VOLUME_HUD_DURATION_NS: u64 = 2_400_000_000u64
 
@@ -247,6 +254,7 @@ pub enum DashMsg {
     SetSaturation { pct: i32 }
     SetVolumeHudPos { pos: i32 }
     SetVolumeFromHud { pct: i32 }
+    ToggleReturnPill
     SetAutoNightMode { mode: i32 }
     SetNightTintMode { mode: i32 }
     ToggleNightTintAuto
@@ -312,6 +320,13 @@ pub enum DashMsg {
     FilesConfirmDelete
     FilesCancelModal
 
+    // Notifications & toast event queue
+    DismissNotif { key: str }
+    ClearNotifs
+    OpenNotifAccess
+    ToastAction { action: ToastAction }
+    DismissToast
+
     // On-screen keyboard
     KeyChar { ch: str }
     KeyBackspace
@@ -326,6 +341,15 @@ pub enum DashMsg {
 pub struct HostCommand {
     pub cmd_id: i32
     pub payload: str
+}
+
+pub struct NotifItem {
+    pub key: str = ""
+    pub app_name: str = ""
+    pub title: str = ""
+    pub text: str = ""
+    pub time_label: str = ""
+    pub clearable: bool = true
 }
 
 pub const MAX_PENDING_COMMANDS: u64 = 32u64
@@ -511,6 +535,27 @@ pub struct DashModel {
     pub track_artist: str = "Synthwave Radio"
     pub status_toast: str = ""
     pub toast_ttl: f32 = 0.0
+    pub active_toast: ToastItem = ToastItem {}
+    pub toast_queue: Vec<ToastItem> = []
+
+    // Local Android MediaSession (SmartTube / Spotify / YouTube) arbitration
+    pub local_media_active: bool = false
+    pub local_media_playing: bool = false
+    pub local_media_elapsed_s: i32 = 0
+    pub local_media_duration_s: i32 = 0
+    pub local_media_title: str = ""
+    pub local_media_artist: str = ""
+    pub local_media_app: str = ""
+
+    // Notification Center (streamed from Android NotificationBridge)
+    pub host_notifs_active: bool = false
+    pub notif_access_granted: bool = true
+    pub notifs: Vec<NotifItem> = []
+
+    // Global shell state
+    pub return_pill_enabled: bool = false
+    pub return_pill_permission: bool = false
+    pub usb_drive_present: bool = false
 
     pub pending_actions: Vec<i32> = []
     pub pending_commands: Vec<HostCommand> = []
@@ -525,6 +570,23 @@ pub fn DashModel.new() -> DashModel {
     m.wifi_saved.push("Lifan-Garage")
     m.trips = demo_trips()
     m.parked = demo_parked()
+    // Desktop/preview mock notifications until Android host streams real ones.
+    m.notifs.push(NotifItem {
+        key: "demo:phone-sms"
+        app_name: "Messages"
+        title: "Sofia"
+        text: "On my way — see you in 5 min"
+        time_label: "2m"
+        clearable: true
+    })
+    m.notifs.push(NotifItem {
+        key: "demo:smarttube"
+        app_name: "SmartTube"
+        title: "New upload"
+        text: "Cockpit tour · 12:40"
+        time_label: "8m"
+        clearable: true
+    })
     m
 }
 
@@ -1221,6 +1283,67 @@ pub fn clone_trip_at(s: DashModel, i: u64) -> TripRecord {
     }
 }
 
+pub fn model_return_pill_status(s: DashModel) -> str {
+    if !s.return_pill_enabled {
+        "Off"
+    } else if s.return_pill_permission {
+        "Active"
+    } else {
+        "Permission needed"
+    }
+}
+
+pub fn model_local_media_wins(s: DashModel) -> bool {
+    s.local_media_active && (s.local_media_playing || s.bt_state != 2 || !s.is_playing)
+}
+
+pub fn clone_notif(n: NotifItem) -> NotifItem {
+    NotifItem {
+        key: n.key.clone()
+        app_name: n.app_name.clone()
+        title: n.title.clone()
+        text: n.text.clone()
+        time_label: n.time_label.clone()
+        clearable: n.clearable
+    }
+}
+
+pub fn clone_notifs_for_model(s: DashModel) -> Vec<NotifItem> {
+    let out: Vec<NotifItem> = Vec.with_capacity<NotifItem>(s.notifs.len())
+    let i = 0u64
+    while i < s.notifs.len() {
+        out.push(clone_notif(s.notifs[i]))
+        i += 1u64
+    }
+    move out
+}
+
+pub fn notif_badge_label(count: u64) -> str {
+    if count == 0u64 {
+        ""
+    } else if count > 9u64 {
+        "9+"
+    } else if count == 1u64 {
+        "1"
+    } else if count == 2u64 {
+        "2"
+    } else if count == 3u64 {
+        "3"
+    } else if count == 4u64 {
+        "4"
+    } else if count == 5u64 {
+        "5"
+    } else if count == 6u64 {
+        "6"
+    } else if count == 7u64 {
+        "7"
+    } else if count == 8u64 {
+        "8"
+    } else {
+        "9"
+    }
+}
+
 pub fn clone_trips_for_model(s: DashModel) -> Vec<TripRecord> {
     let out: Vec<TripRecord> = Vec.with_capacity<TripRecord>(TRIP_HISTORY_LIMIT)
     let i = 0u64
@@ -1689,6 +1812,40 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                     }
                 }
                 v.row("tools", ui.Box { w: .Hug, h: .Hug, gap: graphite.SPACE_TOOLBAR, align: .Center }) { mut v =>
+                    if s.notifs.len() > 0u64 {
+                        let badge_st = v.style(ui.Style {
+                            bg: .Some(graphite.c_active())
+                            corners: ui.CornerShape.Capsule
+                        })
+                        let badge_txt_st = v.style(ui.Style {
+                            color: .Some(graphite.c_ink())
+                            font: graphite.font_mono(13.0)
+                            text_trim: ui.TextTrim.Cap
+                        })
+                        let badge = v.open_row(
+                            "notif_badge",
+                            ui.Box {
+                                w: .Fixed { pt: 44.0 }
+                                h: .Fixed { pt: 44.0 }
+                                align: .Center
+                                justify: .Center
+                            },
+                        )
+                        v.on_click(DashMsg.OpenQuickShade)
+                        v.row(
+                            "dot",
+                            ui.Box {
+                                w: .Fixed { pt: 24.0 }
+                                h: .Fixed { pt: 24.0 }
+                                align: .Center
+                                justify: .Center
+                                style: badge_st
+                            },
+                        ) { mut v =>
+                            v.text("count", notif_badge_label(s.notifs.len()), badge_txt_st)
+                        }
+                        v.end(move badge)
+                    }
                     graphite.tool(mut v, "wifi", graphite.ToolAction.WiFi, s.wifi_enabled && s.wifi_connected, DashMsg.ToggleWifi)
                     graphite.tool(mut v, "bt", graphite.ToolAction.Bluetooth, s.bt_state == 2, DashMsg.OpenBluetoothSettings)
                     graphite.tool(mut v, "dim", graphite.ToolAction.Sleep, s.night_dim, DashMsg.ToggleNightDim)
@@ -1711,23 +1868,45 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
             )
 
             // Main 2-column row: HomePlayer + SpeedTrip
+            let use_local_media = model_local_media_wins(s)
+            let player_state = if use_local_media {
+                if s.local_media_playing {
+                    graphite.PlaybackState.Playing
+                } else if s.local_media_title.len() > 0u64 {
+                    graphite.PlaybackState.Paused
+                } else {
+                    graphite.PlaybackState.Idle
+                }
+            } else {
+                playback_state_of(s.bt_state, s.is_playing, s.track_title.len())
+            }
+            let player_source = if use_local_media {
+                if s.local_media_app.len() > 0u64 { s.local_media_app.clone() } else { "Media".clone() }
+            } else {
+                s.bt_device.clone()
+            }
+            let player_title = if use_local_media { s.local_media_title.clone() } else { s.track_title.clone() }
+            let player_artist = if use_local_media { s.local_media_artist.clone() } else { s.track_artist.clone() }
+            let player_elapsed = if use_local_media { s.local_media_elapsed_s } else { s.track_elapsed_s }
+            let player_duration = if use_local_media { s.local_media_duration_s } else { s.track_duration_s }
+            let player_source_tap: Option<DashMsg> = if use_local_media { .None } else { .Some(DashMsg.OpenBluetoothSettings) }
             v.row("main", ui.Box { w: .Fill, h: .Fill, gap: graphite.SPACE_GAP }) { mut v =>
                 graphite.home_player(
                     mut v,
                     "player",
                     graphite.HomePlayerProps<DashMsg> {
-                        state: playback_state_of(s.bt_state, s.is_playing, s.track_title.len())
-                        source: s.bt_device.clone()
-                        title: s.track_title.clone()
-                        artist: s.track_artist.clone()
-                        elapsed_s: s.track_elapsed_s
-                        duration_s: s.track_duration_s
+                        state: player_state
+                        source: player_source
+                        title: player_title
+                        artist: player_artist
+                        elapsed_s: player_elapsed
+                        duration_s: player_duration
                         muted: s.muted
                         on_prev: DashMsg.MediaPrev
                         on_play_pause: DashMsg.MediaPlayPause
                         on_next: DashMsg.MediaNext
                         on_mute: DashMsg.ToggleMute
-                        on_source_tap: .Some(DashMsg.OpenBluetoothSettings)
+                        on_source_tap: player_source_tap
                     },
                 )
                 graphite.speed_trip(
@@ -2063,9 +2242,12 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     solar_subtitle: model_solar_subtitle(s)
                     dock_slots: s.dock_slots
                     shade_slots: s.shade_slots
+                    return_pill_enabled: s.return_pill_enabled
+                    return_pill_status: model_return_pill_status(s)
                 },
                 DisplaySettingsCallbacks<DashMsg> {
                     on_toggle_dim_headlights: DashMsg.ToggleDimHeadlights
+                    on_toggle_return_pill: .Some(DashMsg.ToggleReturnPill)
                     on_volume_hud_pos: [
                         .Some(DashMsg.SetVolumeHudPos { pos: 0 }),
                         .Some(DashMsg.SetVolumeHudPos { pos: 1 }),
@@ -2239,6 +2421,17 @@ priv fn draw_settings(s: DashModel, mut v: ui.View<DashMsg>) {
 }
 
 priv fn draw_quick_shade(s: DashModel, mut v: ui.View<DashMsg>) {
+    let notif_list = clone_notifs_for_model(s)
+    let dismiss0: Option<DashMsg> = if s.notifs.len() > 0u64 {
+        .Some(DashMsg.DismissNotif { key: s.notifs[0u64].key.clone() })
+    } else {
+        .None
+    }
+    let dismiss1: Option<DashMsg> = if s.notifs.len() > 1u64 {
+        .Some(DashMsg.DismissNotif { key: s.notifs[1u64].key.clone() })
+    } else {
+        .None
+    }
     quick_shade_overlay(
         mut v,
         "quick_shade",
@@ -2257,6 +2450,8 @@ priv fn draw_quick_shade(s: DashModel, mut v: ui.View<DashMsg>) {
             muted: s.muted
             solar_summary: model_solar_shade_summary(s)
             shade_slots: s.shade_slots
+            notifs: notif_list
+            notif_access_granted: s.notif_access_granted
         },
         QuickShadeCallbacks<DashMsg> {
             on_close: DashMsg.CloseQuickShade
@@ -2270,6 +2465,9 @@ priv fn draw_quick_shade(s: DashModel, mut v: ui.View<DashMsg>) {
             on_toggle_mute: .Some(DashMsg.ToggleMute)
             on_open_trips: .Some(DashMsg.OpenTrips)
             on_restart_carplay: .Some(DashMsg.RestartCarPlayQuick)
+            on_clear_notifs: .Some(DashMsg.ClearNotifs)
+            on_open_notif_access: .Some(DashMsg.OpenNotifAccess)
+            on_dismiss_notif: [dismiss0, dismiss1]
         },
         |pct| DashMsg.SetShadeBrightness { pct },
         |pct| DashMsg.SetShadeVolume { pct },
@@ -2289,29 +2487,80 @@ priv fn draw_volume_hud(s: DashModel, mut v: ui.View<DashMsg>) {
     )
 }
 
+priv fn toast_accent_color(kind: ToastKind) -> ui.Color {
+    match kind {
+        ToastKind.Info => graphite.c_active()
+        ToastKind.Warning => ui.Color.srgb(0xF2u8, 0xB8u8, 0x5Cu8, 1.0)
+        ToastKind.Error => graphite.c_danger()
+        ToastKind.Hardware => graphite.c_ok()
+    }
+}
+
 priv fn draw_status_toast(s: DashModel, mut v: ui.View<DashMsg>) {
     if s.status_toast.len() == 0u64 {
         return
     }
+    if s.reverse_active || s.screen_off || s.night_panel_open {
+        return
+    }
+    if s.power_dialog_open
+        || s.confirm_kind != ConfirmKind.None
+        || s.eq_presets_open
+        || s.timezone_picker_open
+        || s.trips_modal_open
+        || s.keyboard.open
+        || s.call_dtmf_open
+        || s.apps.details_open
+        || (s.screen == Screen.Files && !(s.files.modal is .None))
+    {
+        return
+    }
+    let has_active = toast_active(s)
+    let kind = if has_active { s.active_toast.kind } else { ToastKind.Info }
+    let title_txt = if has_active { s.active_toast.title.clone() } else { s.status_toast.clone() }
+    let detail_txt = if has_active { s.active_toast.detail.clone() } else { "" }
+    let action_label = if has_active { s.active_toast.action_label.clone() } else { "" }
+    let action = if has_active { s.active_toast.action } else { ToastAction.None }
+    let accent = toast_accent_color(kind)
+
     let wrap_st = v.style(ui.Style {
         overlay: true
         blocks_input: false
     })
     let pill_st = v.style(ui.Style {
-        bg: .Some(graphite.c_raised())
+        bg: .Some(graphite.c_panel())
         border_w: 1.0
         border: .Some(graphite.c_line())
-        corners: ui.CornerShape.Capsule
-        pad: ui.Insets.xy(20.0, 12.0)
-        shadow_blur: 14.0
+        radius: 18.0
+        pad: ui.Insets { left: 16.0, top: 12.0, right: 12.0, bottom: 12.0 }
+        shadow_blur: 16.0
         shadow_dy: 4.0
-        shadow_alpha: 0.35
+        shadow_alpha: 0.40
         fade_enter: true
         fade_exit: true
     })
-    let txt_st = v.style(ui.Style {
+    let dot_st = v.style(ui.Style {
+        bg: .Some(accent)
+        corners: ui.CornerShape.Circle
+    })
+    let title_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
-        font: graphite.font_meta()
+        font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let detail_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let close_st = v.style(ui.Style {
+        bg: .Some(graphite.c_raised())
+        pressed_bg: .Some(graphite.c_raised_pressed())
+        radius: 12.0
+    })
+    let close_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
         text_trim: ui.TextTrim.Cap
     })
     v.col(
@@ -2325,18 +2574,51 @@ priv fn draw_status_toast(s: DashModel, mut v: ui.View<DashMsg>) {
             style: wrap_st
         },
     ) { mut v =>
-        v.row(
+        let pill = v.open_row(
             "pill",
             ui.Box {
                 w: .Hug
                 h: .Hug
+                gap: 12.0
                 align: .Center
                 justify: .Center
                 style: pill_st
             },
-        ) { mut v =>
-            v.text("msg", s.status_toast.clone(), txt_st)
+        )
+        v.on_click(DashMsg.DismissToast)
+        v.rect("accent", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: dot_st })
+        let copy = v.open_col("copy", ui.Box { w: .Hug, h: .Hug, gap: 2.0 })
+        v.text("msg", title_txt, title_st)
+        if detail_txt.len() > 0u64 {
+            v.text("detail", detail_txt, detail_st)
         }
+        v.end(move copy)
+        if action_label.len() > 0u64 && action != ToastAction.None {
+            graphite.compact_button(
+                mut v,
+                "action",
+                action_label,
+                graphite.CompactTone.Primary,
+                false,
+                0.0,
+                false,
+                DashMsg.ToastAction { action },
+            )
+        }
+        let close_btn = v.open_row(
+            "close",
+            ui.Box {
+                w: .Fixed { pt: 32.0 }
+                h: .Fixed { pt: 32.0 }
+                align: .Center
+                justify: .Center
+                style: close_st
+            },
+        )
+        v.on_click(DashMsg.DismissToast)
+        v.text("x", "×", close_txt_st)
+        v.end(move close_btn)
+        v.end(move pill)
     }
 }
 
@@ -2601,11 +2883,6 @@ priv fn clamp_pct(v: i32) -> i32 {
     clamp_i32(v, 0, 100)
 }
 
-priv fn set_toast(mut s: DashModel, text: str) {
-    s.status_toast = text.clone()
-    s.toast_ttl = 3.0
-}
-
 priv fn sync_search_from_keyboard(mut s: DashModel) {
     if !s.keyboard.open {
         return
@@ -2682,10 +2959,10 @@ priv fn bt_guard_reset(mut s: DashModel) -> bool {
     false
 }
 
-pub const SETTINGS_COUNT: u64 = 40u64
+pub const SETTINGS_COUNT: u64 = 41u64
 
 /// Applies persisted head-unit settings in ABI slot order with full range clamping.
-pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 40]) {
+pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 41]) {
     m.eq_preset_idx = clamp_i32(vals[0u64], 0, 8)
     m.loudness = vals[1u64] != 0
     m.eq_bass = graphite.clamp_db(vals[2u64])
@@ -2731,6 +3008,7 @@ pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 40]) {
     m.bt_auto_resume = vals[37u64] != 0
     m.speed_alert_kmh = normalize_speed_alert_kmh(vals[38u64])
     m.motion_lock_enabled = vals[39u64] != 0
+    m.return_pill_enabled = vals[40u64] != 0
     m.speed_alert_active = false
     if !m.motion_lock_enabled {
         m.passenger_override = false
@@ -3133,12 +3411,29 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                 }
             }
         }
-        DashMsg.MediaPrev => s.pending_actions.push(ACTION_MEDIA_PREV)
-        DashMsg.MediaPlayPause => {
-            s.is_playing = !s.is_playing
-            s.pending_actions.push(ACTION_MEDIA_PLAY_PAUSE)
+        DashMsg.MediaPrev => {
+            if model_local_media_wins(s) {
+                s.pending_actions.push(ACTION_LOCAL_MEDIA_PREV)
+            } else {
+                s.pending_actions.push(ACTION_MEDIA_PREV)
+            }
         }
-        DashMsg.MediaNext => s.pending_actions.push(ACTION_MEDIA_NEXT)
+        DashMsg.MediaPlayPause => {
+            if model_local_media_wins(s) {
+                s.local_media_playing = !s.local_media_playing
+                s.pending_actions.push(ACTION_LOCAL_MEDIA_PLAY_PAUSE)
+            } else {
+                s.is_playing = !s.is_playing
+                s.pending_actions.push(ACTION_MEDIA_PLAY_PAUSE)
+            }
+        }
+        DashMsg.MediaNext => {
+            if model_local_media_wins(s) {
+                s.pending_actions.push(ACTION_LOCAL_MEDIA_NEXT)
+            } else {
+                s.pending_actions.push(ACTION_MEDIA_NEXT)
+            }
+        }
         DashMsg.ToggleMute => {
             let was_muted = s.muted
             s.muted = !s.muted
@@ -3609,6 +3904,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.volume_hud_remaining_ns = VOLUME_HUD_DURATION_NS
             s.pending_actions.push(4000 + p)
         }
+        DashMsg.ToggleReturnPill => {
+            s.return_pill_enabled = !s.return_pill_enabled
+            s.pending_actions.push(ACTION_RETURN_PILL_BASE + if s.return_pill_enabled { 1 } else { 0 })
+        }
         DashMsg.SetAutoNightMode { mode } => {
             let m = clamp_i32(mode, 0, 2)
             s.auto_night_mode = m
@@ -4062,6 +4361,69 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             }
         }
         DashMsg.FilesCancelModal => s.files.close_modal()
+
+        // Notifications & actionable toast queue
+        DashMsg.DismissNotif { key } => {
+            let kept: Vec<NotifItem> = Vec.with_capacity<NotifItem>(s.notifs.len())
+            let di = 0u64
+            while di < s.notifs.len() {
+                if s.notifs[di].key != key {
+                    kept.push(clone_notif(s.notifs[di]))
+                }
+                di += 1u64
+            }
+            s.notifs = move kept
+            s.push_command(CMD_NOTIF_DISMISS, key.clone())
+        }
+        DashMsg.ClearNotifs => {
+            let kept: Vec<NotifItem> = Vec.with_capacity<NotifItem>(s.notifs.len())
+            let ci = 0u64
+            while ci < s.notifs.len() {
+                if !s.notifs[ci].clearable {
+                    kept.push(clone_notif(s.notifs[ci]))
+                }
+                ci += 1u64
+            }
+            s.notifs = move kept
+            s.pending_actions.push(ACTION_NOTIF_CLEAR_ALL)
+        }
+        DashMsg.OpenNotifAccess => {
+            s.quick_shade_open = false
+            s.pending_actions.push(ACTION_OPEN_NOTIF_ACCESS)
+        }
+        DashMsg.ToastAction { action } => {
+            match action {
+                ToastAction.None => {}
+                ToastAction.RetryWifi => {
+                    s.quick_shade_open = false
+                    s.screen = Screen.Settings
+                    s.settings_section = graphite.SettingsSection.Connections
+                    s.connections_sub = ConnectionsSubView.Wifi
+                    s.pending_actions.push(ACTION_WIFI_SCAN)
+                }
+                ToastAction.RestartCarPlay => {
+                    s.pending_actions.push(ACTION_RESTART_CARPLAY)
+                }
+                ToastAction.EjectUsb => {
+                    s.pending_actions.push(ACTION_FILES_EJECT_USB)
+                }
+                ToastAction.OpenFilesUsb => {
+                    s.quick_shade_open = false
+                    s.dock_open = false
+                    s.screen = Screen.Files
+                    s.files.root = StorageRoot.UsbDrive
+                    s.pending_actions.push(ACTION_FILES_OPEN_ROOT_BASE + 1)
+                }
+                ToastAction.OpenNotifAccess => {
+                    s.pending_actions.push(ACTION_OPEN_NOTIF_ACCESS)
+                }
+                ToastAction.GrantLocation => {
+                    s.pending_actions.push(ACTION_REQUEST_LOCATION_PERM)
+                }
+            }
+            dismiss_toast(mut s)
+        }
+        DashMsg.DismissToast => dismiss_toast(mut s)
 
         // On-screen keyboard
         DashMsg.KeyChar { ch } => {
