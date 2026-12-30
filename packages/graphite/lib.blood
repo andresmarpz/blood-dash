@@ -1,0 +1,148 @@
+/// Foundational Graphite surface & control primitives over `pkg/ui`.
+namespace graphite
+
+/// Style for a standard Graphite card/panel (`#202020`, `22px` radius).
+pub fn panel_style(pad: ui.Insets) -> ui.Style {
+    ui.Style {
+        bg: .Some(c_panel())
+        border_w: 1.0
+        border: .Some(c_line_subtle())
+        radius: RADIUS_PANEL
+        pad
+    }
+}
+
+/// Renders a crisp monochrome icon from the shared symbol set.
+/// Bluetooth is drawn as a crisp vector rune via `v.canvas` because macOS SF Symbols has no
+/// built-in Bluetooth glyph, ensuring visual parity across macOS Metal and Android GLES2.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, name: str, size: f32, color: ui.Color) {
+    if name == ICON_BLUETOOTH {
+        v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+            let s = size / 24.0
+            let st = ui.canvas.StrokeStyle {
+                width: std.num.max<f32>(1.6, 2.0 * s)
+                ink: color
+                caps: ui.CAP_ROUND
+            }
+            let cx = 12.0 * s
+            c.line(ui.canvas.Pt.new(cx, 3.5 * s), ui.canvas.Pt.new(cx, 20.5 * s), st)
+            c.line(ui.canvas.Pt.new(cx, 3.5 * s), ui.canvas.Pt.new(17.5 * s, 8.2 * s), st)
+            c.line(ui.canvas.Pt.new(17.5 * s, 8.2 * s), ui.canvas.Pt.new(6.5 * s, 16.0 * s), st)
+            c.line(ui.canvas.Pt.new(cx, 20.5 * s), ui.canvas.Pt.new(17.5 * s, 15.8 * s), st)
+            c.line(ui.canvas.Pt.new(17.5 * s, 15.8 * s), ui.canvas.Pt.new(6.5 * s, 8.0 * s), st)
+        }
+        return
+    }
+    v.icon(
+        key,
+        name,
+        ui.Size.new(size, size),
+        ui.IconSpec {
+            kind: ui.IconKind.Symbol
+            pt_size: size
+            tint: ui.IconTint.Color { color }
+        },
+    )
+}
+
+/// Top toolbar 56x56 square icon button (`active` uses blue tint, default uses `#202020`).
+pub fn tool_button<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon_name: str,
+    active: bool,
+    msg: Msg,
+) {
+    let bg = if active { c_active_tint() } else { c_panel() }
+    let pressed = if active { c_active_tint_pressed() } else { c_raised() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        pressed_bg: .Some(pressed)
+        border_w: 1.0
+        border: .Some(c_line_subtle())
+        radius: RADIUS_CONTROL
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed { pt: SPACE_BUTTON }
+            h: .Fixed { pt: SPACE_BUTTON }
+            align: .Center
+            justify: .Center
+            style: st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        icon(mut v, "ic", icon_name, 22.0, c_ink())
+    }
+}
+
+/// Primary high-contrast white pill/rounded CTA button (e.g. "Open CarPlay ->").
+pub fn primary_cta<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    trailing_icon: Option<str>,
+    msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_ink())
+        pressed_bg: .Some(c_white_pressed())
+        radius: RADIUS_CONTROL
+        pad: ui.Insets.xy(24.0, 0.0)
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(c_ink_on_light())
+        font: font_body_strong()
+        text_trim: ui.TextTrim.Cap
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Hug
+            h: .Fixed { pt: SPACE_TOUCH }
+            gap: 10.0
+            align: .Center
+            justify: .Center
+            style: st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        v.text("lbl", label, txt_st)
+        if trailing_icon is .Some(ic_name) {
+            icon(mut v, "ic", ic_name, 20.0, c_ink_on_light())
+        }
+    }
+}
+
+/// Rounded transport/control button (`#303030` or high-contrast `#F7F7F7` when `primary`).
+pub fn transport_button<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon_name: str,
+    w: ui.Sizing,
+    primary: bool,
+    msg: Msg,
+) {
+    let bg = if primary { c_ink() } else { c_raised() }
+    let pressed = if primary { c_white_pressed() } else { c_raised_pressed() }
+    let fg = if primary { c_ink_on_light() } else { c_ink() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        pressed_bg: .Some(pressed)
+        radius: RADIUS_CONTROL
+    })
+    v.row(
+        key,
+        ui.Box {
+            w
+            h: .Fixed { pt: 68.0 }
+            align: .Center
+            justify: .Center
+            style: st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        icon(mut v, "ic", icon_name, 24.0, fg)
+    }
+}

@@ -1,0 +1,588 @@
+/// `blood-dash` application model, messages, and Phase 1 Graphite Home screen.
+/// Shared between Android (via `wasm32 -> wasm2c -> GLES2`) and the macOS desktop preview.
+namespace core
+
+pub const ACTION_NONE: i32 = 0
+pub const ACTION_CARPLAY: i32 = 1
+pub const ACTION_VIDEO: i32 = 2
+pub const ACTION_ANDROID_SETTINGS: i32 = 3
+pub const ACTION_MEDIA_PREV: i32 = 4
+pub const ACTION_MEDIA_PLAY_PAUSE: i32 = 5
+pub const ACTION_MEDIA_NEXT: i32 = 6
+pub const ACTION_BT_PAIR: i32 = 10
+pub const ACTION_BT_RECONNECT: i32 = 11
+pub const ACTION_BT_DISCONNECT: i32 = 12
+pub const ACTION_RESTART_CARPLAY: i32 = 40
+pub const ACTION_RESTART_BT: i32 = 41
+pub const ACTION_REBOOT: i32 = 42
+pub const ACTION_TOGGLE_MUTE: i32 = 50
+
+@derive(Copy, Eq)
+pub enum Screen {
+    Home
+    Settings
+}
+
+@derive(Copy, Eq)
+pub enum DashMsg {
+    OpenCarPlay
+    OpenVideo
+    OpenApps
+    OpenSettings
+    ToggleNightDim
+    OpenPower
+    MediaPrev
+    MediaPlayPause
+    MediaNext
+    ToggleMute
+    ToggleWifi
+    ToggleBt
+    BackHome
+    DemoCycleSpeed
+}
+
+pub struct DashModel {
+    pub screen: Screen = Screen.Home
+    pub hour: i32 = 22
+    pub minute: i32 = 45
+    pub weekday: i32 = 2     // 0=Sun..6=Sat (2=Tue)
+    pub month: i32 = 12      // 1..12
+    pub day: i32 = 29        // 1..31
+
+    pub wifi_connected: bool = true
+    pub bt_state: i32 = 2         // 0=off/disc, 1=connecting, 2=connected, 3=pairing
+    pub carplay_state: i32 = 2    // 0=idle, 1=connecting, 2=connected, 3=stalled
+    pub is_playing: bool = true
+    pub muted: bool = false
+    pub night_dim: bool = false
+    pub volume: i32 = 68
+    pub brightness: i32 = 75
+
+    pub track_elapsed_s: i32 = 92
+    pub track_duration_s: i32 = 224
+
+    pub speed_kmh: f32 = 48.0
+    pub trip_km: f32 = 18.4
+    pub trip_min: i32 = 32
+    pub avg_kmh: i32 = 34
+
+    pub bt_device: str = "Andrés’ iPhone"
+    pub track_title: str = "Neon Drive"
+    pub track_artist: str = "Synthwave Radio"
+    pub status_toast: str = ""
+
+    pub pending_actions: Vec<i32> = []
+}
+
+pub fn DashModel.new() -> DashModel {
+    DashModel {}
+}
+
+priv fn fmt_two(v: i32) -> str {
+    let n = if v < 0 { 0 } else if v > 99 { 99 } else { v }
+    let d0 = n / 10
+    let d1 = n % 10
+    "${d0}${d1}"
+}
+
+priv fn fmt_clock(hour: i32, minute: i32) -> str {
+    let h = ((hour % 24) + 24) % 24
+    let m = ((minute % 60) + 60) % 60
+    "${fmt_two(h)}:${fmt_two(m)}"
+}
+
+priv fn fmt_mmss(sec: i32) -> str {
+    let s = if sec < 0 { 0 } else { sec }
+    let m = s / 60
+    let r = s % 60
+    "${m}:${fmt_two(r)}"
+}
+
+priv fn fmt_tenths(v: f32) -> str {
+    let scaled = std.f32.round(if v < 0.0 { 0.0 } else { v } * 10.0).to_i32()
+    let whole = scaled / 10
+    let frac = scaled % 10
+    "${whole}.${frac}"
+}
+
+priv fn weekday_short(d: i32) -> str {
+    match d {
+        0 => "Sun"
+        1 => "Mon"
+        2 => "Tue"
+        3 => "Wed"
+        4 => "Thu"
+        5 => "Fri"
+        6 => "Sat"
+        _ => "Tue"
+    }
+}
+
+priv fn month_short(m: i32) -> str {
+    match m {
+        1 => "Jan"
+        2 => "Feb"
+        3 => "Mar"
+        4 => "Apr"
+        5 => "May"
+        6 => "Jun"
+        7 => "Jul"
+        8 => "Aug"
+        9 => "Sep"
+        10 => "Oct"
+        11 => "Nov"
+        12 => "Dec"
+        _ => "Dec"
+    }
+}
+
+priv fn fmt_date(weekday: i32, month: i32, day: i32) -> str {
+    let wd = weekday_short(weekday)
+    let mo = month_short(month)
+    let d = if day < 1 { 1 } else if day > 31 { 31 } else { day }
+    "${wd}, ${mo} ${d}"
+}
+
+priv fn draw_carplay_hero(s: DashModel, mut v: ui.View<DashMsg>) {
+    let hero_st = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: graphite.c_hero_left()
+            to: graphite.c_hero_right()
+            vertical: false
+            rim_alpha: 0.08
+        })
+        border_w: 1.0
+        border: .Some(ui.Color.srgb(0x49u8, 0x8Bu8, 0xE8u8, 0.22))
+        radius: graphite.RADIUS_PANEL
+        clip_children: true
+    })
+    let badge_st = v.style(ui.Style {
+        bg: .Some(graphite.c_hero_badge())
+        corners: ui.CornerShape.Circle
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: graphite.font_heading()
+        text_trim: ui.TextTrim.Cap
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(graphite.c_silver())
+        font: graphite.font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let sub_text = if s.carplay_state == 3 {
+        "Connection stalled · Tap to recover"
+    } else if s.carplay_state == 1 {
+        "Connecting to ${s.bt_device}…"
+    } else {
+        "${s.bt_device} · USB"
+    }
+    let cta_label = if s.carplay_state == 3 { "Restart CarPlay" } else { "Open CarPlay" }
+
+    v.stack("hero", ui.Box { w: .Fill, h: .Fixed { pt: 164.0 }, style: hero_st }) { mut v =>
+        // Decorative vector road curves rendered with quadratic Béziers in `v.canvas`.
+        v.canvas("road_bg", ui.Size.new(976.0, 164.0)) { mut c, _ =>
+            let i: i32 = 0
+            while i < 7i32 {
+                let fi = i.to_f32()
+                let is_center = i == 3
+                let ink = if is_center {
+                    graphite.c_hero_dash()
+                } else if i == 2 || i == 4 {
+                    graphite.c_hero_line()
+                } else {
+                    graphite.c_hero_line_dim()
+                }
+                let st = ui.canvas.StrokeStyle {
+                    width: if is_center { 2.2 } else { 1.4 }
+                    ink
+                    caps: ui.CAP_ROUND
+                    dash_period: if is_center { 18.0 } else { 0.0 }
+                    dash_duty: if is_center { 0.55 } else { 1.0 }
+                }
+                let x0 = 220.0 + fi * 18.0
+                let cx = 560.0 + fi * 12.0
+                let cy = 84.0 + (fi - 3.0) * 9.0
+                let x2 = 790.0 + fi * 16.0
+                c.quad_bezier(
+                    ui.canvas.Pt.new(x0, 174.0),
+                    ui.canvas.Pt.new(cx, cy),
+                    ui.canvas.Pt.new(x2, -10.0),
+                    st,
+                )
+                i += 1
+            }
+        }
+
+        v.row(
+            "hero_fg",
+            ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Center
+                justify: .SpaceBetween
+                pad: ui.Insets.xy(28.0, 0.0)
+            },
+        ) { mut v =>
+            v.row("hero_left", ui.Box { w: .Hug, h: .Hug, gap: 20.0, align: .Center }) { mut v =>
+                v.row(
+                    "cp_badge",
+                    ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center, style: badge_st },
+                ) { mut v =>
+                    graphite.icon(mut v, "cp_ic", graphite.ICON_NAV_ARROW, 28.0, graphite.c_ink_on_light())
+                }
+                v.col("cp_copy", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.text("cp_title", "CarPlay", title_st)
+                    v.text("cp_sub", sub_text, sub_st)
+                }
+            }
+            graphite.primary_cta(
+                mut v,
+                "cp_cta",
+                cta_label,
+                .Some(graphite.ICON_ARROW_RIGHT),
+                DashMsg.OpenCarPlay,
+            )
+        }
+    }
+}
+
+priv fn draw_now_playing(s: DashModel, mut v: ui.View<DashMsg>) {
+    let card_st = v.style(graphite.panel_style(ui.Insets.all(24.0)))
+    let source_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: graphite.font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: graphite.font_heading()
+        text_trim: ui.TextTrim.Cap
+    })
+    let artist_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: graphite.font_body()
+        text_trim: ui.TextTrim.Cap
+    })
+    let time_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: graphite.font_mono(15.0)
+        text_trim: ui.TextTrim.Cap
+    })
+    let track_bg_st = v.style(ui.Style {
+        bg: .Some(graphite.c_progress_track())
+        corners: ui.CornerShape.Capsule
+        clip_children: true
+    })
+    let track_fill_st = v.style(ui.Style {
+        bg: .Some(graphite.c_progress_fill())
+        corners: ui.CornerShape.Capsule
+    })
+    let div_st = v.style(ui.Style {
+        bg: .Some(graphite.c_line_subtle())
+    })
+
+    let frac = if s.track_duration_s > 0 {
+        ui.clamp01(s.track_elapsed_s.to_f32() / s.track_duration_s.to_f32())
+    } else {
+        0.0
+    }
+    let fill_w = std.f32.round(frac * 524.0)
+
+    v.col(
+        "player",
+        ui.Box {
+            w: .Fixed { pt: 572.0 }
+            h: .Fill
+            justify: .SpaceBetween
+            style: card_st
+        },
+    ) { mut v =>
+        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.row("src_row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                graphite.icon(mut v, "bt_ic", graphite.ICON_BLUETOOTH, 15.0, graphite.c_quiet())
+                v.text("src_lbl", s.bt_device, source_st)
+            }
+            v.text("track", s.track_title, title_st)
+            v.text("artist", s.track_artist, artist_st)
+        }
+
+        v.col("prog", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.row("bar_bg", ui.Box { w: .Fill, h: .Fixed { pt: 7.0 }, style: track_bg_st }) { mut v =>
+                v.rect("bar_fg", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: track_fill_st })
+            }
+            v.row("times", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                v.text("t_el", fmt_mmss(s.track_elapsed_s), time_st)
+                v.text("t_du", fmt_mmss(s.track_duration_s), time_st)
+            }
+        }
+
+        v.row("controls", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center }) { mut v =>
+            graphite.transport_button(mut v, "prev", graphite.ICON_PREV, .Fixed { pt: 100.0 }, false, DashMsg.MediaPrev)
+            graphite.transport_button(
+                mut v,
+                "play",
+                if s.is_playing { graphite.ICON_PAUSE } else { graphite.ICON_PLAY },
+                .Fill,
+                true,
+                DashMsg.MediaPlayPause,
+            )
+            graphite.transport_button(mut v, "next", graphite.ICON_NEXT, .Fixed { pt: 100.0 }, false, DashMsg.MediaNext)
+            v.rect("sep", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 40.0 }, style: div_st })
+            graphite.transport_button(
+                mut v,
+                "mute",
+                if s.muted { graphite.ICON_MUTE } else { graphite.ICON_VOLUME },
+                .Fixed { pt: 100.0 },
+                false,
+                DashMsg.ToggleMute,
+            )
+        }
+    }
+}
+
+priv fn draw_speed_card(s: DashModel, mut v: ui.View<DashMsg>) {
+    let speed_anim = v.spring("speed_kmh", s.speed_kmh, motion.SETTLE)
+    let card_st = v.style(graphite.panel_style(ui.Insets { left: 24.0, top: 18.0, right: 24.0, bottom: 20.0 }))
+    let speed_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font {
+            scale: 52.0 / 13.0
+            size_pt: 52.0
+            face: ui.FACE_SEMIBOLD
+            explicit_face: true
+            tabular_digits: true
+            letter_spacing: -0.03 * 52.0
+        }
+        text_trim: ui.TextTrim.Cap
+    })
+    let unit_st = v.style(ui.Style {
+        color: .Some(graphite.c_active())
+        font: graphite.font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+    let stat_lbl_st = v.style(ui.Style {
+        color: .Some(graphite.c_muted())
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let stat_val_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: graphite.font_body_strong()
+        text_trim: ui.TextTrim.Cap
+    })
+    let stat_unit_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let div_st = v.style(ui.Style {
+        bg: .Some(graphite.c_line_subtle())
+    })
+
+    let speed_int = std.f32.round(if speed_anim < 0.0 { 0.0 } else { speed_anim }).to_i32()
+    let frac = ui.clamp01(speed_anim / 200.0)
+
+    v.col(
+        "speed_card",
+        ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, style: card_st },
+    ) { mut v =>
+        v.on_click(DashMsg.DemoCycleSpeed)
+
+        // Radial segmented gauge + centered speed readout.
+        v.stack("gauge_wrap", ui.Box { w: .Fill, h: .Fixed { pt: 190.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.canvas("speed_dial", ui.Size.new(340.0, 190.0)) { mut c, _ =>
+                let cx = 170.0f32
+                let cy = 114.0f32
+                let r_in = 74.0f32
+                let r_out = 90.0f32
+                let a0 = 2.62f32          // ~150 deg (lower-left)
+                let sweep = 4.18879f32    // 240 deg clockwise to lower-right
+                let ticks: i32 = 40
+                let lit_ticks: i32 = std.f32.round(frac * 40.0f32).to_i32()
+
+                let i: i32 = 0
+                while i <= ticks {
+                    let t = i.to_f32() / 40.0f32
+                    let ang = a0 + t * sweep
+                    let ca = std.f32.cos(ang)
+                    let sa = std.f32.sin(ang)
+                    let major = (i % 4) == 0
+                    let r0 = if major { r_in - 4.0 } else { r_in }
+                    let lit = i <= lit_ticks && lit_ticks > 0
+                    let ink = if lit {
+                        graphite.c_active()
+                    } else if major {
+                        ui.Color.srgb(0x52u8, 0x52u8, 0x52u8, 1.0)
+                    } else {
+                        ui.Color.srgb(0x36u8, 0x36u8, 0x36u8, 1.0)
+                    }
+                    let st = ui.canvas.StrokeStyle {
+                        width: if major { 3.2 } else { 2.2 }
+                        ink
+                        caps: ui.CAP_ROUND
+                    }
+                    c.line(
+                        ui.canvas.Pt.new(cx + ca * r0, cy + sa * r0),
+                        ui.canvas.Pt.new(cx + ca * r_out, cy + sa * r_out),
+                        st,
+                    )
+                    i += 1
+                }
+
+                // Bright needle indicator at active speed angle.
+                let needle_ang = a0 + frac * sweep
+                let nca = std.f32.cos(needle_ang)
+                let nsa = std.f32.sin(needle_ang)
+                let needle_st = ui.canvas.StrokeStyle {
+                    width: 4.0
+                    ink: graphite.c_ink()
+                    caps: ui.CAP_ROUND
+                }
+                c.line(
+                    ui.canvas.Pt.new(cx + nca * (r_in - 10.0), cy + nsa * (r_in - 10.0)),
+                    ui.canvas.Pt.new(cx + nca * (r_out + 4.0), cy + nsa * (r_out + 4.0)),
+                    needle_st,
+                )
+            }
+
+            v.col(
+                "speed_center",
+                ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets { left: 0.0, top: 34.0, right: 0.0, bottom: 0.0 } },
+            ) { mut v =>
+                v.text("speed_num", "${speed_int}", speed_st)
+                v.text("speed_unit", "km/h", unit_st)
+            }
+        }
+
+        v.rect("trip_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
+
+        v.row("trip_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+            v.col("st_dist", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("l", "Distance", stat_lbl_st)
+                v.row("v", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Baseline }) { mut v =>
+                    v.text("n", fmt_tenths(s.trip_km), stat_val_st)
+                    v.text("u", "km", stat_unit_st)
+                }
+            }
+            v.col("st_time", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("l", "Time", stat_lbl_st)
+                v.row("v", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Baseline }) { mut v =>
+                    v.text("n", "${s.trip_min}", stat_val_st)
+                    v.text("u", "min", stat_unit_st)
+                }
+            }
+            v.col("st_avg", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("l", "Avg. speed", stat_lbl_st)
+                v.row("v", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Baseline }) { mut v =>
+                    v.text("n", "${s.avg_kmh}", stat_val_st)
+                    v.text("u", "km/h", stat_unit_st)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
+    let root_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        pad: ui.Insets { left: graphite.SPACE_EDGE, top: 18.0, right: graphite.SPACE_EDGE, bottom: 14.0 }
+    })
+    let clock_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: graphite.font_display()
+        text_trim: ui.TextTrim.Cap
+    })
+    let date_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: graphite.font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+    let handle_st = v.style(ui.Style {
+        bg: .Some(graphite.c_line())
+        corners: ui.CornerShape.Capsule
+    })
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: graphite.SPACE_GAP, style: root_st }) { mut v =>
+        // Top status & action bar
+        v.row(
+            "topbar",
+            ui.Box { w: .Fill, h: .Fixed { pt: graphite.SPACE_BUTTON }, align: .Center, justify: .SpaceBetween },
+        ) { mut v =>
+            v.row("clock_grp", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Baseline }) { mut v =>
+                v.text("clock", fmt_clock(s.hour, s.minute), clock_st)
+                v.text("date", fmt_date(s.weekday, s.month, s.day), date_st)
+            }
+            v.row("tools", ui.Box { w: .Hug, h: .Hug, gap: graphite.SPACE_TOOLBAR, align: .Center }) { mut v =>
+                graphite.tool_button(mut v, "wifi", graphite.ICON_WIFI, s.wifi_connected, DashMsg.ToggleWifi)
+                graphite.tool_button(mut v, "bt", graphite.ICON_BLUETOOTH, s.bt_state == 2, DashMsg.ToggleBt)
+                graphite.tool_button(mut v, "dim", graphite.ICON_MOON, s.night_dim, DashMsg.ToggleNightDim)
+                graphite.tool_button(mut v, "apps", graphite.ICON_APPS, false, DashMsg.OpenApps)
+                graphite.tool_button(mut v, "settings", graphite.ICON_SETTINGS, s.screen == Screen.Settings, DashMsg.OpenSettings)
+                graphite.tool_button(mut v, "power", graphite.ICON_POWER, false, DashMsg.OpenPower)
+            }
+        }
+
+        // CarPlay hero banner
+        draw_carplay_hero(s, mut v)
+
+        // Bottom 2-column main content: Now Playing + Speedometer/Trip
+        v.row("main", ui.Box { w: .Fill, h: .Fill, gap: graphite.SPACE_GAP }) { mut v =>
+            draw_now_playing(s, mut v)
+            draw_speed_card(s, mut v)
+        }
+
+        // Subtle dock grab handle
+        v.row("dock_handle_row", ui.Box { w: .Fill, h: .Fixed { pt: 6.0 }, justify: .Center, align: .Center }) { mut v =>
+            v.rect("dock_handle", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 4.0 }, style: handle_st })
+        }
+    }
+}
+
+pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
+    match move msg {
+        DashMsg.OpenCarPlay => {
+            if s.carplay_state == 3 {
+                s.pending_actions.push(ACTION_RESTART_CARPLAY)
+            } else {
+                s.pending_actions.push(ACTION_CARPLAY)
+            }
+        }
+        DashMsg.OpenVideo => s.pending_actions.push(ACTION_VIDEO)
+        DashMsg.OpenApps => s.pending_actions.push(ACTION_VIDEO)
+        DashMsg.OpenSettings => s.pending_actions.push(ACTION_ANDROID_SETTINGS)
+        DashMsg.ToggleNightDim => s.night_dim = !s.night_dim
+        DashMsg.OpenPower => s.pending_actions.push(ACTION_REBOOT)
+        DashMsg.MediaPrev => s.pending_actions.push(ACTION_MEDIA_PREV)
+        DashMsg.MediaPlayPause => {
+            s.is_playing = !s.is_playing
+            s.pending_actions.push(ACTION_MEDIA_PLAY_PAUSE)
+        }
+        DashMsg.MediaNext => s.pending_actions.push(ACTION_MEDIA_NEXT)
+        DashMsg.ToggleMute => {
+            s.muted = !s.muted
+            s.pending_actions.push(ACTION_TOGGLE_MUTE)
+        }
+        DashMsg.ToggleWifi => s.wifi_connected = !s.wifi_connected
+        DashMsg.ToggleBt => {
+            if s.bt_state == 2 {
+                s.pending_actions.push(ACTION_BT_DISCONNECT)
+            } else {
+                s.pending_actions.push(ACTION_BT_RECONNECT)
+            }
+        }
+        DashMsg.BackHome => s.screen = Screen.Home
+        DashMsg.DemoCycleSpeed => {
+            s.speed_kmh = if s.speed_kmh < 40.0 {
+                48.0
+            } else if s.speed_kmh < 90.0 {
+                112.0
+            } else if s.speed_kmh < 150.0 {
+                164.0
+            } else {
+                0.0
+            }
+        }
+    }
+}

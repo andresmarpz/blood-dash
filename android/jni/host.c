@@ -3,6 +3,8 @@
 #include <android/log.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,46 +15,149 @@
 #define TAG "BloodDash"
 
 /*
- * Renderer conventions shared with the Blood core:
- * - Coordinates are surface pixels with the origin at the top-left.
- * - CMD_ROUND_RECT x,y,w,h are a bounding box; AA edge uses a 1px SDF.
- * - CMD_TEXT x anchors by flags & 3 (0 left, 1 center, 2 right). With
- *   flags bit 4 clear, y is the top of an ascent box and the baseline sits
- *   at ascentRatio * size_px below y. With bit 4 set, y is the vertical
- *   center of the cap height.
- * - CMD_ROUND_RECT is filled with a 1px SDF edge. CMD_BORDER_RECT is a
- *   same SDF ring of border_px width. CMD_CIRCLE is a centered circle.
- * - CMD_ICON x,y is the top-left corner of a size_px square.
- * - dash_touch kind: 0 down, 1 move, 2 up/cancel.
+ * Mali-400 MP2 OpenGL ES 2.0 renderer consuming Blood `pkg/ui` FrameBuffers.
+ *
+ * All GPU instance structs match `pkg/ui/mac/ui_types.h` bit-for-bit (asserted
+ * at compile time). Colors in QuadInst/StrokeInst/TriInst are linear-premultiplied
+ * binary16 RGBA and unpacked + converted to straight sRGB on CPU so Mali-400
+ * fragment shaders stay minimal.
  */
 
-#define FONT_FONT_PX 48.0f
+#define FONT_SLOTS 3
+#define FONT_RASTER_PX 48.0f
 #define FONT_CELL 64.0f
 #define FONT_COLS 16
 #define FONT_BASELINE 50.0f
 #define FONT_PAD_X 4.0f
+#define GLYPH_COUNT 128
 
 #define ICON_CELL 64.0f
-#define ICON_COLS 4
+#define ICON_COLS 8
+#define ICON_COUNT 16
+
+/* Flags & constants matching pkg/ui/gpu/abi.blood and pkg/ui/ui_clips.h */
+#define QUAD_RECT 0u
+#define QUAD_GLOW 4u
+#define QUAD_GRADIENT 5u
+
+#define FLAG_OVERLAY 4u
+#define FLAG_CLIP_INDEX 32u
+#define FLAG_DRAW_BAND_SHIFT 8u
+#define FLAG_DRAW_BAND_MASK 0xFF00u
+
+#define STROKE_LINE 0u
+#define STROKE_BEZIER 1u
+#define STROKE_ARC 2u
+#define STROKE_OVERLAY 4u
+#define NO_CLIP 0xFFFFFFFFu
+
+#define RUN_TRIM_CAP 0x04u
+#define RUN_BANDED 0x08u
+#define RUN_CLIP_INDEX 0x40u
+#define RUN_OVERLAY 0x80u
+
+#define ICON_CLIP_INDEX 0x40u
+#define ICON_OVERLAY 0x80u
+#define ICON_BAND_LO_MASK 0x3Cu
+#define ICON_BAND_LO_SHIFT 2u
+#define ICON_BAND_HI_MASK 0xF0u
+
+/* ---------- Exact pkg/ui GPU ABI structs ---------- */
+typedef struct {
+    float rect[4];
+    float clip[4];
+    uint32_t kind;
+    uint32_t flags;
+    uint16_t radii[4];
+    uint16_t border[4];
+    uint16_t fill[4];
+    uint16_t second_ink[4];
+    uint16_t shadow[4];
+} QuadInst;
+_Static_assert(sizeof(QuadInst) == 80, "QuadInst size");
+_Static_assert(offsetof(QuadInst, fill) == 56, "QuadInst.fill offset");
+
+typedef struct {
+    float ctrl[4];
+    float end_w[4];
+    uint16_t arc[4];
+    uint16_t ink[4];
+    uint32_t meta[4];
+} StrokeInst;
+_Static_assert(sizeof(StrokeInst) == 64, "StrokeInst size");
+
+typedef struct {
+    float a[2];
+    float b[2];
+    float c[2];
+    uint16_t ink_a[4];
+    uint16_t ink_b[4];
+    uint16_t ink_c[4];
+    uint32_t meta[4];
+} TriInst;
+_Static_assert(sizeof(TriInst) == 64, "TriInst size");
+
+typedef struct {
+    float rect[4];
+    float clip[4];
+    uint32_t byte_off;
+    uint32_t byte_len;
+    uint16_t size_milli;
+    uint8_t face;
+    uint8_t align;
+    uint8_t rgba[4];
+    float shift[2];
+    float loose;
+    float fade_y;
+} TextRun;
+_Static_assert(sizeof(TextRun) == 64, "TextRun size");
+
+typedef struct {
+    float rect[4];
+    float clip[4];
+    uint32_t byte_off;
+    uint32_t byte_len;
+    uint16_t size_milli;
+    uint8_t kind;
+    uint8_t weight;
+    uint8_t rgba[4];
+} IconRun;
+_Static_assert(sizeof(IconRun) == 48, "IconRun size");
+
+typedef struct {
+    float rect[4];
+    float radii[4];
+} ClipRect;
+_Static_assert(sizeof(ClipRect) == 32, "ClipRect size");
 
 typedef struct {
     float x, y, u, v;
 } TexVertex;
 
 typedef struct {
-    GLuint prog;
-    GLint u_view;
-    GLint u_color;
-} SolidShader;
+    float x, y, r, g, b, a;
+} ColorVertex;
 
 typedef struct {
     GLuint prog;
     GLint u_view;
-    GLint u_color;
     GLint u_rect;
-    GLint u_radius;
-    GLint u_border;
-} RoundRectShader;
+    GLint u_radii;
+    GLint u_color;
+    GLint u_color2;
+    GLint u_params;   /* x=kind, y=border_w, z=grad_vert_or_sigma, w=rim_alpha */
+    GLint u_clip_rect;
+    GLint u_clip_radii;
+    GLint u_has_rclip;
+} QuadShader;
+
+typedef struct {
+    GLuint prog;
+    GLint u_view;
+    GLint u_clip_rect;
+    GLint u_clip_radii;
+    GLint u_has_rclip;
+} ColorShader;
 
 typedef struct {
     GLuint prog;
@@ -61,92 +166,215 @@ typedef struct {
     GLint u_tex;
 } TexShader;
 
+typedef struct {
+    uint8_t* pixels;
+    int w;
+    int h;
+    float advances[GLYPH_COUNT]; /* normalized per 1.0 pt */
+    float ascent;
+    float descent;
+    float leading;
+    float cap_height;
+    int ready;
+    GLuint tex;
+} FontSlot;
+
+typedef struct {
+    u32 ptr;
+    u32 cap_bytes;
+} WasmBuf;
+
 static w2c_blood__dash g_inst;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_wasm_ready = 0;
-static u32 g_cmd_off = 0;
-static u32 g_str_off = 0;
-static int g_width = 0;
-static int g_height = 0;
+static u64 g_handle = 0;
+static int g_width = 1024;
+static int g_height = 600;
 
-/* String table layout shared with the Blood core (bytes from g_str_off). */
-#define STR_BT_DEVICE_OFF 0u
-#define STR_BT_DEVICE_CAP 64u
-#define STR_TRACK_TITLE_OFF 64u
-#define STR_TRACK_TITLE_CAP 128u
-#define STR_TRACK_ARTIST_OFF 192u
-#define STR_TRACK_ARTIST_CAP 128u
-#define STR_STATUS_TOAST_OFF 320u
-#define STR_STATUS_TOAST_CAP 64u
-#define STR_PAIRED_OFF 384u
-#define STR_PAIRED_CAP 64u
-#define STR_PAIRED_MAX 4u
-
-static uint8_t* g_font_pixels = NULL;
-static int g_font_w = 0;
-static int g_font_h = 0;
-static float* g_advances = NULL;
-static int g_advance_count = 0;
-static float g_ascent_ratio = 0.80f;
-static float g_cap_height_ratio = 0.714f;
-
+static FontSlot g_fonts[FONT_SLOTS];
 static uint8_t* g_icon_pixels = NULL;
 static int g_icon_w = 0;
 static int g_icon_h = 0;
-
-static int g_gl_ready = 0;
-static RoundRectShader g_rr_shader;
-static TexShader g_tex_shader;
-static GLuint g_font_tex = 0;
 static GLuint g_icon_tex = 0;
 
-static TexVertex* g_verts = NULL;
-static size_t g_verts_cap = 0;
+static int g_gl_ready = 0;
+static QuadShader g_quad_sh;
+static ColorShader g_color_sh;
+static TexShader g_tex_sh;
+
+/* Reusable Wasm scratch planes */
+static WasmBuf g_wb_counts = {0, 0};
+static WasmBuf g_wb_quads = {0, 0};
+static WasmBuf g_wb_tris = {0, 0};
+static WasmBuf g_wb_strokes = {0, 0};
+static WasmBuf g_wb_runs = {0, 0};
+static WasmBuf g_wb_icons = {0, 0};
+static WasmBuf g_wb_clips = {0, 0};
+static WasmBuf g_wb_text = {0, 0};
+static WasmBuf g_wb_str = {0, 0};
+static WasmBuf g_wb_adv = {0, 0};
+
+/* Cached frame copies in host heap (for rendering even if Wasm memory moves) */
+static QuadInst* g_quads = NULL;
+static uint32_t g_quads_n = 0, g_quads_cap = 0;
+static TriInst* g_tris = NULL;
+static uint32_t g_tris_n = 0, g_tris_cap = 0;
+static StrokeInst* g_strokes = NULL;
+static uint32_t g_strokes_n = 0, g_strokes_cap = 0;
+static TextRun* g_runs = NULL;
+static uint32_t g_runs_n = 0, g_runs_cap = 0;
+static IconRun* g_icons = NULL;
+static uint32_t g_icons_n = 0, g_icons_cap = 0;
+static ClipRect* g_clips = NULL;
+static uint32_t g_clips_n = 0, g_clips_cap = 0;
+static uint8_t* g_text = NULL;
+static uint32_t g_text_n = 0, g_text_cap = 0;
+
+/* CPU vertex scratch buffers */
+static TexVertex* g_tverts = NULL;
+static size_t g_tverts_cap = 0;
+static ColorVertex* g_cverts = NULL;
+static size_t g_cverts_cap = 0;
 
 static void log_err(const char* msg) {
     __android_log_print(ANDROID_LOG_ERROR, TAG, "%s", msg);
 }
 
-static GLuint compile_shader(GLenum type, const char* src) {
-    GLuint shader = glCreateShader(type);
-    glShaderSource(shader, 1, &src, NULL);
-    glCompileShader(shader);
-    GLint ok = 0;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[1024];
-        GLsizei len = 0;
-        glGetShaderInfoLog(shader, sizeof(log), &len, log);
-        __android_log_print(ANDROID_LOG_ERROR, TAG, "shader compile failed: %.*s", (int)len, log);
-        glDeleteShader(shader);
-        return 0;
+/* ---------- Portable binary16 & linear->sRGB unpacking ---------- */
+static float f16_to_f32(uint16_t h) {
+    uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+    uint32_t exp  = (h >> 10) & 0x1Fu;
+    uint32_t mant = h & 0x03FFu;
+    uint32_t bits;
+    if (exp == 0u) {
+        if (mant == 0u) {
+            bits = sign;
+        } else {
+            exp = 1u;
+            while ((mant & 0x0400u) == 0u) { mant <<= 1; exp--; }
+            mant &= 0x03FFu;
+            bits = sign | ((exp + 112u) << 23) | (mant << 13);
+        }
+    } else if (exp == 31u) {
+        bits = sign | 0x7F800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + 112u) << 23) | (mant << 13);
     }
-    return shader;
+    float out;
+    memcpy(&out, &bits, 4);
+    return out;
 }
 
-static GLuint link_program(const char* vs_src, const char* fs_src) {
+static float lin_to_srgb_chan(float c) {
+    if (c <= 0.0f) return 0.0f;
+    if (c >= 1.0f) return 1.0f;
+    if (c <= 0.0031308f) return c * 12.92f;
+    return 1.055f * powf(c, 1.0f / 2.4f) - 0.055f;
+}
+
+static void unpack_premul_srgb(const uint16_t h[4], float out[4]) {
+    float r = f16_to_f32(h[0]);
+    float g = f16_to_f32(h[1]);
+    float b = f16_to_f32(h[2]);
+    float a = f16_to_f32(h[3]);
+    if (a < 0.0f) a = 0.0f;
+    if (a > 1.0f) a = 1.0f;
+    if (a > 1e-5f) {
+        float inv = 1.0f / a;
+        out[0] = lin_to_srgb_chan(r * inv);
+        out[1] = lin_to_srgb_chan(g * inv);
+        out[2] = lin_to_srgb_chan(b * inv);
+        out[3] = a;
+    } else {
+        out[0] = out[1] = out[2] = out[3] = 0.0f;
+    }
+}
+
+/* ---------- Buffer helpers ---------- */
+static u32 ensure_wasm_buf(WasmBuf* wb, u32 need_bytes, u32 align) {
+    if (need_bytes == 0) return wb->ptr;
+    if (wb->ptr != 0 && wb->cap_bytes >= need_bytes) return wb->ptr;
+    if (wb->ptr != 0) {
+        w2c_blood__dash_blood_free(&g_inst, wb->ptr, wb->cap_bytes);
+        wb->ptr = 0;
+        wb->cap_bytes = 0;
+    }
+    u32 cap = need_bytes < 256u ? 256u : need_bytes;
+    cap = (cap + 15u) & ~15u;
+    wb->ptr = w2c_blood__dash_blood_alloc(&g_inst, cap, align);
+    wb->cap_bytes = wb->ptr ? cap : 0u;
+    return wb->ptr;
+}
+
+static void* ensure_host_buf(void** ptr, uint32_t* cap, uint32_t need, size_t elem_size) {
+    if (need <= *cap) return *ptr;
+    uint32_t next = *cap ? *cap : 64u;
+    while (next < need) next *= 2u;
+    void* resized = realloc(*ptr, (size_t)next * elem_size);
+    if (!resized) {
+        log_err("host buffer realloc failed");
+        return NULL;
+    }
+    *ptr = resized;
+    *cap = next;
+    return resized;
+}
+
+static void ensure_tverts(size_t count) {
+    if (count <= g_tverts_cap) return;
+    size_t next = g_tverts_cap ? g_tverts_cap : 1024;
+    while (next < count) next *= 2;
+    TexVertex* p = (TexVertex*)realloc(g_tverts, next * sizeof(TexVertex));
+    if (p) { g_tverts = p; g_tverts_cap = next; }
+}
+
+static void ensure_cverts(size_t count) {
+    if (count <= g_cverts_cap) return;
+    size_t next = g_cverts_cap ? g_cverts_cap : 2048;
+    while (next < count) next *= 2;
+    ColorVertex* p = (ColorVertex*)realloc(g_cverts, next * sizeof(ColorVertex));
+    if (p) { g_cverts = p; g_cverts_cap = next; }
+}
+
+/* ---------- GLES2 shader compilation ---------- */
+static GLuint compile_shader(GLenum type, const char* src) {
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, NULL);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char buf[1024];
+        GLsizei len = 0;
+        glGetShaderInfoLog(s, sizeof(buf), &len, buf);
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "shader compile failed: %.*s", (int)len, buf);
+        glDeleteShader(s);
+        return 0;
+    }
+    return s;
+}
+
+static GLuint link_program(const char* vs_src, const char* fs_src,
+                           const char* a0, const char* a1) {
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src);
     if (!vs) return 0;
     GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);
-    if (!fs) {
-        glDeleteShader(vs);
-        return 0;
-    }
+    if (!fs) { glDeleteShader(vs); return 0; }
     GLuint prog = glCreateProgram();
     glAttachShader(prog, vs);
     glAttachShader(prog, fs);
-    glBindAttribLocation(prog, 0, "a_pos");
-    glBindAttribLocation(prog, 1, "a_uv");
+    if (a0) glBindAttribLocation(prog, 0, a0);
+    if (a1) glBindAttribLocation(prog, 1, a1);
     glLinkProgram(prog);
     glDeleteShader(vs);
     glDeleteShader(fs);
     GLint ok = 0;
     glGetProgramiv(prog, GL_LINK_STATUS, &ok);
     if (!ok) {
-        char log[1024];
+        char buf[1024];
         GLsizei len = 0;
-        glGetProgramInfoLog(prog, sizeof(log), &len, log);
-        __android_log_print(ANDROID_LOG_ERROR, TAG, "program link failed: %.*s", (int)len, log);
+        glGetProgramInfoLog(prog, sizeof(buf), &len, buf);
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "program link failed: %.*s", (int)len, buf);
         glDeleteProgram(prog);
         return 0;
     }
@@ -170,77 +398,181 @@ static GLuint make_alpha_texture(const uint8_t* pixels, int w, int h) {
 static int setup_gl(void) {
     if (g_gl_ready) return 1;
 
-    static const char* rr_vs =
-        "attribute vec2 a_pos;"
-        "uniform vec2 u_view;"
-        "varying vec2 v_pos;"
-        "void main() {"
-        "  v_pos = a_pos;"
-        "  vec2 p = a_pos / u_view;"
-        "  gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);"
-        "}";
+    static const char* quad_vs =
+        "attribute vec2 a_pos;\n"
+        "uniform vec2 u_view;\n"
+        "varying vec2 v_pos;\n"
+        "void main() {\n"
+        "  v_pos = a_pos;\n"
+        "  vec2 p = a_pos / u_view;\n"
+        "  gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);\n"
+        "}\n";
 
-    static const char* rr_fs =
-        "precision highp float;"
-        "varying vec2 v_pos;"
-        "uniform vec4 u_rect;"
-        "uniform float u_radius;"
-        "uniform float u_border;"
-        "uniform vec4 u_color;"
-        "void main() {"
-        "  vec2 center = u_rect.xy + u_rect.zw * 0.5;"
-        "  vec2 halfSize = u_rect.zw * 0.5;"
-        "  vec2 q = abs(v_pos - center) - halfSize + vec2(u_radius);"
-        "  float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - u_radius;"
-        "  float outer_a = clamp(0.5 - d, 0.0, 1.0);"
-        "  float a = outer_a;"
-        "  if (u_border > 0.0) {"
-        "    float inner_a = clamp(0.5 - (d + u_border), 0.0, 1.0);"
-        "    a = outer_a - inner_a;"
-        "  }"
-        "  gl_FragColor = vec4(u_color.rgb, u_color.a * a);"
-        "}";
+    static const char* quad_fs =
+        "precision highp float;\n"
+        "varying vec2 v_pos;\n"
+        "uniform vec4 u_rect;\n"
+        "uniform vec4 u_radii;\n"
+        "uniform vec4 u_color;\n"
+        "uniform vec4 u_color2;\n"
+        "uniform vec4 u_params;\n"
+        "uniform vec4 u_clip_rect;\n"
+        "uniform vec4 u_clip_radii;\n"
+        "uniform float u_has_rclip;\n"
+        "float pick_r(vec2 p, vec4 r) {\n"
+        "  vec2 pair = (p.x > 0.0) ? r.yz : r.xw;\n"
+        "  return max((p.y > 0.0) ? pair.y : pair.x, 0.0);\n"
+        "}\n"
+        "float rrect_sdf(vec2 p, vec2 hs, float r) {\n"
+        "  float rad = min(r, min(hs.x, hs.y));\n"
+        "  vec2 q = abs(p) - (hs - vec2(rad));\n"
+        "  return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rad;\n"
+        "}\n"
+        "void main() {\n"
+        "  float clip_a = 1.0;\n"
+        "  if (u_has_rclip > 0.5) {\n"
+        "    vec2 chs = u_clip_rect.zw * 0.5;\n"
+        "    vec2 cp = v_pos - (u_clip_rect.xy + chs);\n"
+        "    float cr = pick_r(cp, u_clip_radii);\n"
+        "    float cd = rrect_sdf(cp, chs, cr);\n"
+        "    clip_a = clamp(0.5 - cd, 0.0, 1.0);\n"
+        "    if (clip_a <= 0.001) discard;\n"
+        "  }\n"
+        "  vec2 hs = u_rect.zw * 0.5;\n"
+        "  vec2 p = v_pos - (u_rect.xy + hs);\n"
+        "  float kind = u_params.x;\n"
+        "  if (kind > 3.5 && kind < 4.5) {\n"
+        "    vec2 np = p / max(hs, vec2(1.0));\n"
+        "    float sig = max(u_params.z, 0.05);\n"
+        "    float g = exp(-dot(np, np) / (2.0 * sig * sig));\n"
+        "    gl_FragColor = vec4(u_color.rgb, u_color.a * g * clip_a);\n"
+        "    return;\n"
+        "  }\n"
+        "  float r = pick_r(p, u_radii);\n"
+        "  float d = rrect_sdf(p, hs, r);\n"
+        "  float outer_a = clamp(0.5 - d, 0.0, 1.0);\n"
+        "  if (outer_a <= 0.001) discard;\n"
+        "  vec4 col = u_color;\n"
+        "  if (kind > 4.5) {\n"
+        "    float t = (u_params.z > 0.5)\n"
+        "      ? clamp((v_pos.y - u_rect.y) / max(u_rect.w, 1.0), 0.0, 1.0)\n"
+        "      : clamp((v_pos.x - u_rect.x) / max(u_rect.z, 1.0), 0.0, 1.0);\n"
+        "    col = mix(u_color, u_color2, t);\n"
+        "    float rim = u_params.w;\n"
+        "    if (rim > 0.001 && u_params.y > 0.01) {\n"
+        "      float inner_a = clamp(0.5 - (d + u_params.y), 0.0, 1.0);\n"
+        "      float ba = clamp(outer_a - inner_a, 0.0, 1.0) * rim;\n"
+        "      col.rgb = mix(col.rgb, vec3(1.0), ba);\n"
+        "    }\n"
+        "    gl_FragColor = vec4(col.rgb, col.a * outer_a * clip_a);\n"
+        "    return;\n"
+        "  }\n"
+        "  float bw = u_params.y;\n"
+        "  if (bw > 0.01 && u_color2.a > 0.001) {\n"
+        "    float inner_a = clamp(0.5 - (d + bw), 0.0, 1.0);\n"
+        "    float border_m = clamp(outer_a - inner_a, 0.0, 1.0);\n"
+        "    float fa = col.a * inner_a;\n"
+        "    float ba = u_color2.a * border_m;\n"
+        "    float out_a = ba + fa * (1.0 - ba);\n"
+        "    vec3 out_rgb = (out_a > 0.001)\n"
+        "      ? (u_color2.rgb * ba + col.rgb * fa * (1.0 - ba)) / out_a\n"
+        "      : vec3(0.0);\n"
+        "    gl_FragColor = vec4(out_rgb, out_a * clip_a);\n"
+        "    return;\n"
+        "  }\n"
+        "  gl_FragColor = vec4(col.rgb, col.a * outer_a * clip_a);\n"
+        "}\n";
+
+    static const char* color_vs =
+        "attribute vec2 a_pos;\n"
+        "attribute vec4 a_color;\n"
+        "uniform vec2 u_view;\n"
+        "varying vec2 v_pos;\n"
+        "varying vec4 v_color;\n"
+        "void main() {\n"
+        "  v_pos = a_pos;\n"
+        "  v_color = a_color;\n"
+        "  vec2 p = a_pos / u_view;\n"
+        "  gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);\n"
+        "}\n";
+
+    static const char* color_fs =
+        "precision highp float;\n"
+        "varying vec2 v_pos;\n"
+        "varying vec4 v_color;\n"
+        "uniform vec4 u_clip_rect;\n"
+        "uniform vec4 u_clip_radii;\n"
+        "uniform float u_has_rclip;\n"
+        "float pick_r(vec2 p, vec4 r) {\n"
+        "  vec2 pair = (p.x > 0.0) ? r.yz : r.xw;\n"
+        "  return max((p.y > 0.0) ? pair.y : pair.x, 0.0);\n"
+        "}\n"
+        "void main() {\n"
+        "  float ca = 1.0;\n"
+        "  if (u_has_rclip > 0.5) {\n"
+        "    vec2 chs = u_clip_rect.zw * 0.5;\n"
+        "    vec2 cp = v_pos - (u_clip_rect.xy + chs);\n"
+        "    float cr = min(pick_r(cp, u_clip_radii), min(chs.x, chs.y));\n"
+        "    vec2 q = abs(cp) - (chs - vec2(cr));\n"
+        "    float cd = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - cr;\n"
+        "    ca = clamp(0.5 - cd, 0.0, 1.0);\n"
+        "    if (ca <= 0.001) discard;\n"
+        "  }\n"
+        "  gl_FragColor = vec4(v_color.rgb, v_color.a * ca);\n"
+        "}\n";
 
     static const char* tex_vs =
-        "attribute vec2 a_pos;"
-        "attribute vec2 a_uv;"
-        "uniform vec2 u_view;"
-        "varying vec2 v_uv;"
-        "void main() {"
-        "  v_uv = a_uv;"
-        "  vec2 p = a_pos / u_view;"
-        "  gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);"
-        "}";
+        "attribute vec2 a_pos;\n"
+        "attribute vec2 a_uv;\n"
+        "uniform vec2 u_view;\n"
+        "varying vec2 v_uv;\n"
+        "void main() {\n"
+        "  v_uv = a_uv;\n"
+        "  vec2 p = a_pos / u_view;\n"
+        "  gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);\n"
+        "}\n";
 
     static const char* tex_fs =
-        "precision mediump float;"
-        "varying vec2 v_uv;"
-        "uniform sampler2D u_tex;"
-        "uniform vec4 u_color;"
-        "void main() {"
-        "  float a = texture2D(u_tex, v_uv).a;"
-        "  gl_FragColor = vec4(u_color.rgb, u_color.a * a);"
-        "}";
+        "precision mediump float;\n"
+        "varying vec2 v_uv;\n"
+        "uniform sampler2D u_tex;\n"
+        "uniform vec4 u_color;\n"
+        "void main() {\n"
+        "  float a = texture2D(u_tex, v_uv).a;\n"
+        "  gl_FragColor = vec4(u_color.rgb, u_color.a * a);\n"
+        "}\n";
 
-    g_rr_shader.prog = link_program(rr_vs, rr_fs);
-    g_tex_shader.prog = link_program(tex_vs, tex_fs);
-    if (!g_rr_shader.prog || !g_tex_shader.prog) {
-        log_err("failed to create GL shaders");
+    g_quad_sh.prog = link_program(quad_vs, quad_fs, "a_pos", NULL);
+    g_color_sh.prog = link_program(color_vs, color_fs, "a_pos", "a_color");
+    g_tex_sh.prog = link_program(tex_vs, tex_fs, "a_pos", "a_uv");
+    if (!g_quad_sh.prog || !g_color_sh.prog || !g_tex_sh.prog) {
+        log_err("failed to create GLES2 shaders");
         return 0;
     }
 
-    g_rr_shader.u_view = glGetUniformLocation(g_rr_shader.prog, "u_view");
-    g_rr_shader.u_color = glGetUniformLocation(g_rr_shader.prog, "u_color");
-    g_rr_shader.u_rect = glGetUniformLocation(g_rr_shader.prog, "u_rect");
-    g_rr_shader.u_radius = glGetUniformLocation(g_rr_shader.prog, "u_radius");
-    g_rr_shader.u_border = glGetUniformLocation(g_rr_shader.prog, "u_border");
+    g_quad_sh.u_view = glGetUniformLocation(g_quad_sh.prog, "u_view");
+    g_quad_sh.u_rect = glGetUniformLocation(g_quad_sh.prog, "u_rect");
+    g_quad_sh.u_radii = glGetUniformLocation(g_quad_sh.prog, "u_radii");
+    g_quad_sh.u_color = glGetUniformLocation(g_quad_sh.prog, "u_color");
+    g_quad_sh.u_color2 = glGetUniformLocation(g_quad_sh.prog, "u_color2");
+    g_quad_sh.u_params = glGetUniformLocation(g_quad_sh.prog, "u_params");
+    g_quad_sh.u_clip_rect = glGetUniformLocation(g_quad_sh.prog, "u_clip_rect");
+    g_quad_sh.u_clip_radii = glGetUniformLocation(g_quad_sh.prog, "u_clip_radii");
+    g_quad_sh.u_has_rclip = glGetUniformLocation(g_quad_sh.prog, "u_has_rclip");
 
-    g_tex_shader.u_view = glGetUniformLocation(g_tex_shader.prog, "u_view");
-    g_tex_shader.u_color = glGetUniformLocation(g_tex_shader.prog, "u_color");
-    g_tex_shader.u_tex = glGetUniformLocation(g_tex_shader.prog, "u_tex");
+    g_color_sh.u_view = glGetUniformLocation(g_color_sh.prog, "u_view");
+    g_color_sh.u_clip_rect = glGetUniformLocation(g_color_sh.prog, "u_clip_rect");
+    g_color_sh.u_clip_radii = glGetUniformLocation(g_color_sh.prog, "u_clip_radii");
+    g_color_sh.u_has_rclip = glGetUniformLocation(g_color_sh.prog, "u_has_rclip");
 
-    if (g_font_pixels && g_font_w > 0 && g_font_h > 0) {
-        g_font_tex = make_alpha_texture(g_font_pixels, g_font_w, g_font_h);
+    g_tex_sh.u_view = glGetUniformLocation(g_tex_sh.prog, "u_view");
+    g_tex_sh.u_color = glGetUniformLocation(g_tex_sh.prog, "u_color");
+    g_tex_sh.u_tex = glGetUniformLocation(g_tex_sh.prog, "u_tex");
+
+    for (int i = 0; i < FONT_SLOTS; i++) {
+        if (g_fonts[i].pixels && g_fonts[i].w > 0 && g_fonts[i].h > 0) {
+            g_fonts[i].tex = make_alpha_texture(g_fonts[i].pixels, g_fonts[i].w, g_fonts[i].h);
+        }
     }
     if (g_icon_pixels && g_icon_w > 0 && g_icon_h > 0) {
         g_icon_tex = make_alpha_texture(g_icon_pixels, g_icon_w, g_icon_h);
@@ -250,22 +582,345 @@ static int setup_gl(void) {
     return 1;
 }
 
-static void ensure_verts(size_t count) {
-    if (count <= g_verts_cap) return;
-    size_t new_cap = g_verts_cap ? g_verts_cap : 1024;
-    while (new_cap < count) new_cap *= 2;
-    TexVertex* resized = (TexVertex*)realloc(g_verts, new_cap * sizeof(TexVertex));
-    if (!resized) {
-        log_err("vertex buffer allocation failed");
-        return;
+/* ---------- Clipping helpers ---------- */
+typedef struct {
+    bool active;
+    bool hidden;
+    bool rounded;
+    float rect[4];
+    float radii[4];
+} ResolvedClip;
+
+static ResolvedClip resolve_inline_clip(const float c[4]) {
+    ResolvedClip rc = {0};
+    if (c[0] == 0.0f && c[1] == 0.0f && c[2] == 0.0f && c[3] == 0.0f) {
+        return rc;
     }
-    g_verts = resized;
-    g_verts_cap = new_cap;
+    if (!(c[2] > 0.0f && c[3] > 0.0f)) {
+        rc.hidden = true;
+        return rc;
+    }
+    rc.active = true;
+    memcpy(rc.rect, c, sizeof(rc.rect));
+    return rc;
 }
 
-static size_t append_quad(TexVertex* out, size_t n,
-                          float x0, float y0, float x1, float y1,
-                          float u0, float v0, float u1, float v1) {
+static ResolvedClip resolve_clip_slot(uint32_t slot) {
+    ResolvedClip rc = {0};
+    if (slot == NO_CLIP) return rc;
+    if (slot >= g_clips_n) {
+        rc.hidden = true;
+        return rc;
+    }
+    const ClipRect* cr = &g_clips[slot];
+    rc = resolve_inline_clip(cr->rect);
+    if (rc.active) {
+        memcpy(rc.radii, cr->radii, sizeof(rc.radii));
+        float mr = fmaxf(fmaxf(rc.radii[0], rc.radii[1]), fmaxf(rc.radii[2], rc.radii[3]));
+        if (mr > 0.05f) rc.rounded = true;
+    }
+    return rc;
+}
+
+static void apply_scissor(const ResolvedClip* rc) {
+    if (!rc->active) {
+        glDisable(GL_SCISSOR_TEST);
+        return;
+    }
+    int x0 = (int)floorf(rc->rect[0]);
+    int y0 = (int)floorf(rc->rect[1]);
+    int x1 = (int)ceilf(rc->rect[0] + rc->rect[2]);
+    int y1 = (int)ceilf(rc->rect[1] + rc->rect[3]);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > g_width) x1 = g_width;
+    if (y1 > g_height) y1 = g_height;
+    int sw = x1 - x0;
+    int sh = y1 - y0;
+    if (sw < 0) sw = 0;
+    if (sh < 0) sh = 0;
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(x0, g_height - y1, sw, sh);
+}
+
+/* ---------- QuadInst drawing ---------- */
+static void draw_quad_inst(const QuadInst* q) {
+    if (!(q->rect[2] > 0.0f && q->rect[3] > 0.0f)) return;
+    ResolvedClip clip;
+    if ((q->flags & FLAG_CLIP_INDEX) != 0u) {
+        clip = resolve_clip_slot(q->flags >> 16u);
+    } else {
+        clip = resolve_inline_clip(q->clip);
+    }
+    if (clip.hidden) return;
+
+    float col1[4], col2[4];
+    unpack_premul_srgb(q->fill, col1);
+    unpack_premul_srgb(q->second_ink, col2);
+    if (col1[3] <= 0.001f && col2[3] <= 0.001f) return;
+
+    float radii[4] = {
+        f16_to_f32(q->radii[0]), f16_to_f32(q->radii[1]),
+        f16_to_f32(q->radii[2]), f16_to_f32(q->radii[3]),
+    };
+    float border_w = f16_to_f32(q->border[0]);
+    float sh0 = f16_to_f32(q->shadow[0]);
+    float sh1 = f16_to_f32(q->shadow[1]);
+
+    float param_z = 0.0f;
+    float param_w = 0.0f;
+    if (q->kind == QUAD_GLOW) {
+        param_z = sh0 > 0.01f ? sh0 : 0.45f;
+    } else if (q->kind == QUAD_GRADIENT) {
+        param_z = sh0; /* > 0.5 means vertical */
+        param_w = sh1; /* rim alpha */
+    }
+
+    float x0 = q->rect[0] - 1.0f;
+    float y0 = q->rect[1] - 1.0f;
+    float x1 = q->rect[0] + q->rect[2] + 1.0f;
+    float y1 = q->rect[1] + q->rect[3] + 1.0f;
+    float verts[12] = { x0, y0, x1, y0, x0, y1, x1, y0, x1, y1, x0, y1 };
+
+    apply_scissor(&clip);
+    glUseProgram(g_quad_sh.prog);
+    glUniform2f(g_quad_sh.u_view, (float)g_width, (float)g_height);
+    glUniform4fv(g_quad_sh.u_rect, 1, q->rect);
+    glUniform4fv(g_quad_sh.u_radii, 1, radii);
+    glUniform4fv(g_quad_sh.u_color, 1, col1);
+    glUniform4fv(g_quad_sh.u_color2, 1, col2);
+    glUniform4f(g_quad_sh.u_params, (float)q->kind, border_w, param_z, param_w);
+    glUniform4fv(g_quad_sh.u_clip_rect, 1, clip.rect);
+    glUniform4fv(g_quad_sh.u_clip_radii, 1, clip.radii);
+    glUniform1f(g_quad_sh.u_has_rclip, clip.rounded ? 1.0f : 0.0f);
+
+    glEnableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), verts);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDisableVertexAttribArray(0);
+}
+
+/* ---------- ColorVertex batching (TriInst + tessellated StrokeInst) ---------- */
+static void flush_cverts(size_t n, const ResolvedClip* clip) {
+    if (n == 0) return;
+    apply_scissor(clip);
+    glUseProgram(g_color_sh.prog);
+    glUniform2f(g_color_sh.u_view, (float)g_width, (float)g_height);
+    glUniform4fv(g_color_sh.u_clip_rect, 1, clip->rect);
+    glUniform4fv(g_color_sh.u_clip_radii, 1, clip->radii);
+    glUniform1f(g_color_sh.u_has_rclip, clip->rounded ? 1.0f : 0.0f);
+
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(ColorVertex), &g_cverts[0].x);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(ColorVertex), &g_cverts[0].r);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)n);
+    glDisableVertexAttribArray(1);
+    glDisableVertexAttribArray(0);
+}
+
+static size_t push_ctri(size_t n,
+                        float x0, float y0, const float c0[4],
+                        float x1, float y1, const float c1[4],
+                        float x2, float y2, const float c2[4]) {
+    ensure_cverts(n + 3);
+    if (!g_cverts) return n;
+    g_cverts[n++] = (ColorVertex){x0, y0, c0[0], c0[1], c0[2], c0[3]};
+    g_cverts[n++] = (ColorVertex){x1, y1, c1[0], c1[1], c1[2], c1[3]};
+    g_cverts[n++] = (ColorVertex){x2, y2, c2[0], c2[1], c2[2], c2[3]};
+    return n;
+}
+
+static size_t push_cquad(size_t n,
+                         float x0, float y0, const float c0[4],
+                         float x1, float y1, const float c1[4],
+                         float x2, float y2, const float c2[4],
+                         float x3, float y3, const float c3[4]) {
+    n = push_ctri(n, x0, y0, c0, x1, y1, c1, x2, y2, c2);
+    n = push_ctri(n, x0, y0, c0, x2, y2, c2, x3, y3, c3);
+    return n;
+}
+
+/* Draws one AA line segment with optional round caps using a core + 1px feathered fringe. */
+static size_t append_aa_segment(size_t n, float x0, float y0, float x1, float y1,
+                                float hw, const float col[4], bool cap0, bool cap1) {
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 1e-4f) return n;
+    float tx = dx / len, ty = dy / len;
+    float nx = -ty, ny = tx;
+
+    float core_hw = hw > 0.5f ? (hw - 0.5f) : 0.0f;
+    float outer_hw = hw + 0.5f;
+    float alpha_scale = hw < 0.5f ? (hw * 2.0f) : 1.0f;
+    float solid[4] = {col[0], col[1], col[2], col[3] * alpha_scale};
+    float zero[4] = {col[0], col[1], col[2], 0.0f};
+
+    if (core_hw > 0.01f) {
+        n = push_cquad(n,
+            x0 + nx * core_hw, y0 + ny * core_hw, solid,
+            x1 + nx * core_hw, y1 + ny * core_hw, solid,
+            x1 - nx * core_hw, y1 - ny * core_hw, solid,
+            x0 - nx * core_hw, y0 - ny * core_hw, solid);
+    }
+    /* Left AA fringe */
+    n = push_cquad(n,
+        x0 + nx * core_hw,  y0 + ny * core_hw,  solid,
+        x1 + nx * core_hw,  y1 + ny * core_hw,  solid,
+        x1 + nx * outer_hw, y1 + ny * outer_hw, zero,
+        x0 + nx * outer_hw, y0 + ny * outer_hw, zero);
+    /* Right AA fringe */
+    n = push_cquad(n,
+        x0 - nx * core_hw,  y0 - ny * core_hw,  solid,
+        x0 - nx * outer_hw, y0 - ny * outer_hw, zero,
+        x1 - nx * outer_hw, y1 - ny * outer_hw, zero,
+        x1 - nx * core_hw,  y1 - ny * core_hw,  solid);
+
+    if (cap0 || cap1) {
+        int segs = hw > 4.0f ? 8 : 5;
+        for (int end = 0; end < 2; end++) {
+            if ((end == 0 && !cap0) || (end == 1 && !cap1)) continue;
+            float cx = end == 0 ? x0 : x1;
+            float cy = end == 0 ? y0 : y1;
+            float base_ang = atan2f(ny, nx) + (end == 0 ? 0.0f : (float)M_PI);
+            for (int k = 0; k < segs; k++) {
+                float a0 = base_ang + (float)M_PI * (float)k / (float)segs;
+                float a1 = base_ang + (float)M_PI * (float)(k + 1) / (float)segs;
+                float c0 = cosf(a0), s0 = sinf(a0);
+                float c1 = cosf(a1), s1 = sinf(a1);
+                if (core_hw > 0.01f) {
+                    n = push_ctri(n,
+                        cx, cy, solid,
+                        cx + c0 * core_hw, cy + s0 * core_hw, solid,
+                        cx + c1 * core_hw, cy + s1 * core_hw, solid);
+                }
+                n = push_cquad(n,
+                    cx + c0 * core_hw,  cy + s0 * core_hw,  solid,
+                    cx + c1 * core_hw,  cy + s1 * core_hw,  solid,
+                    cx + c1 * outer_hw, cy + s1 * outer_hw, zero,
+                    cx + c0 * outer_hw, cy + s0 * outer_hw, zero);
+            }
+        }
+    }
+    return n;
+}
+
+static void draw_tri_inst(const TriInst* t) {
+    ResolvedClip clip = resolve_clip_slot(t->meta[0]);
+    if (clip.hidden) return;
+    float ca[4], cb[4], cc[4];
+    unpack_premul_srgb(t->ink_a, ca);
+    unpack_premul_srgb(t->ink_b, cb);
+    unpack_premul_srgb(t->ink_c, cc);
+    size_t n = push_ctri(0, t->a[0], t->a[1], ca, t->b[0], t->b[1], cb, t->c[0], t->c[1], cc);
+    flush_cverts(n, &clip);
+}
+
+static void draw_stroke_inst(const StrokeInst* st) {
+    ResolvedClip clip = resolve_clip_slot(st->meta[0]);
+    if (clip.hidden) return;
+    float col[4];
+    unpack_premul_srgb(st->ink, col);
+    if (col[3] <= 0.001f) return;
+
+    float hw = st->end_w[2];
+    if (hw <= 0.05f) return;
+    float s0 = f16_to_f32(st->arc[0]);
+    float s1 = f16_to_f32(st->arc[1]);
+    if (s1 <= s0 + 1e-4f) return;
+    if (s0 < 0.0f) s0 = 0.0f;
+    if (s1 > 1.0f) s1 = 1.0f;
+
+    float dash_period = f16_to_f32(st->arc[3]);
+    float dash_duty = (float)(st->meta[1] & 0xFFu) / 255.0f;
+    bool dashed = (dash_period > 1.0f && dash_duty > 0.01f && dash_duty < 0.99f);
+    bool round_caps = (st->meta[2] & 3u) != 0u;
+    uint32_t kind = st->meta[3];
+
+    size_t n = 0;
+
+    if (kind == STROKE_LINE) {
+        float x0 = st->ctrl[0], y0 = st->ctrl[1];
+        float x2 = st->end_w[0], y2 = st->end_w[1];
+        float ax = x0 + (x2 - x0) * s0, ay = y0 + (y2 - y0) * s0;
+        float bx = x0 + (x2 - x0) * s1, by = y0 + (y2 - y0) * s1;
+        if (!dashed) {
+            n = append_aa_segment(n, ax, ay, bx, by, hw, col, round_caps, round_caps);
+        } else {
+            float total = sqrtf((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+            float on_len = dash_period * dash_duty;
+            for (float d = 0.0f; d < total; d += dash_period) {
+                float d1 = fminf(d + on_len, total);
+                float t0 = d / total, t1 = d1 / total;
+                n = append_aa_segment(n,
+                    ax + (bx - ax) * t0, ay + (by - ay) * t0,
+                    ax + (bx - ax) * t1, ay + (by - ay) * t1,
+                    hw, col, round_caps, round_caps);
+            }
+        }
+    } else if (kind == STROKE_BEZIER) {
+        float p0x = st->ctrl[0], p0y = st->ctrl[1];
+        float cx  = st->ctrl[2], cy  = st->ctrl[3];
+        float p2x = st->end_w[0], p2y = st->end_w[1];
+        int steps = st->end_w[3] > 240.0f ? 32 : 20;
+        float dist_acc = 0.0f;
+        float prev_x = 0.0f, prev_y = 0.0f;
+        for (int i = 0; i <= steps; i++) {
+            float t = s0 + (s1 - s0) * ((float)i / (float)steps);
+            float u = 1.0f - t;
+            float x = u * u * p0x + 2.0f * u * t * cx + t * t * p2x;
+            float y = u * u * p0y + 2.0f * u * t * cy + t * t * p2y;
+            if (i > 0) {
+                float seg = sqrtf((x - prev_x) * (x - prev_x) + (y - prev_y) * (y - prev_y));
+                bool draw_seg = true;
+                if (dashed) {
+                    float phase = fmodf(dist_acc, dash_period) / dash_period;
+                    draw_seg = phase < dash_duty;
+                }
+                if (draw_seg) {
+                    n = append_aa_segment(n, prev_x, prev_y, x, y, hw, col,
+                                          round_caps && (i == 1 || dashed),
+                                          round_caps && (i == steps || dashed));
+                }
+                dist_acc += seg;
+            }
+            prev_x = x;
+            prev_y = y;
+        }
+    } else if (kind == STROKE_ARC) {
+        float cx = st->ctrl[0], cy = st->ctrl[1];
+        float a_start = st->ctrl[2], a_end = st->ctrl[3];
+        float rad = st->end_w[0];
+        if (rad > 0.5f) {
+            float ang0 = a_start + (a_end - a_start) * s0;
+            float ang1 = a_start + (a_end - a_start) * s1;
+            int steps = (int)ceilf(fabsf(ang1 - ang0) * rad / 8.0f);
+            if (steps < 8) steps = 8;
+            if (steps > 64) steps = 64;
+            float prev_x = cx + cosf(ang0) * rad;
+            float prev_y = cy + sinf(ang0) * rad;
+            for (int i = 1; i <= steps; i++) {
+                float a = ang0 + (ang1 - ang0) * ((float)i / (float)steps);
+                float x = cx + cosf(a) * rad;
+                float y = cy + sinf(a) * rad;
+                n = append_aa_segment(n, prev_x, prev_y, x, y, hw, col,
+                                      round_caps && i == 1,
+                                      round_caps && i == steps);
+                prev_x = x;
+                prev_y = y;
+            }
+        }
+    }
+
+    flush_cverts(n, &clip);
+}
+
+/* ---------- TextRun & IconRun drawing ---------- */
+static size_t append_tquad(TexVertex* out, size_t n,
+                           float x0, float y0, float x1, float y1,
+                           float u0, float v0, float u1, float v1) {
     out[n++] = (TexVertex){x0, y0, u0, v0};
     out[n++] = (TexVertex){x1, y0, u1, v0};
     out[n++] = (TexVertex){x0, y1, u0, v1};
@@ -275,132 +930,49 @@ static size_t append_quad(TexVertex* out, size_t n,
     return n;
 }
 
-static void draw_tex_quads(const TexVertex* verts, size_t count, GLuint tex,
-                           GLuint prog, GLint u_view, GLint u_color, GLint u_tex,
-                           uint32_t rgba) {
-    if (!verts || count == 0 || !tex || !prog) return;
-    glUseProgram(prog);
-    glUniform2f(u_view, (float)g_width, (float)g_height);
-    glUniform4f(u_color,
-                ((rgba >> 24) & 255) / 255.0f,
-                ((rgba >> 16) & 255) / 255.0f,
-                ((rgba >> 8) & 255) / 255.0f,
-                (rgba & 255) / 255.0f);
+static void draw_tquads(const TexVertex* verts, size_t count, GLuint tex,
+                        const float color[4], const ResolvedClip* clip) {
+    if (!verts || count == 0 || !tex) return;
+    apply_scissor(clip);
+    glUseProgram(g_tex_sh.prog);
+    glUniform2f(g_tex_sh.u_view, (float)g_width, (float)g_height);
+    glUniform4fv(g_tex_sh.u_color, 1, color);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
-    if (u_tex >= 0) glUniform1i(u_tex, 0);
+    glUniform1i(g_tex_sh.u_tex, 0);
 
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(TexVertex),
-                          &verts[0].x);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(TexVertex),
-                          &verts[0].u);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(TexVertex), &verts[0].x);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(TexVertex), &verts[0].u);
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)count);
     glDisableVertexAttribArray(1);
     glDisableVertexAttribArray(0);
-}
-
-static void draw_round_rect_styled(int32_t x, int32_t y, int32_t w, int32_t h,
-                                  int32_t radius, float border_px, uint32_t rgba) {
-    if (w <= 0 || h <= 0) return;
-    float fx = (float)x;
-    float fy = (float)y;
-    float fw = (float)w;
-    float fh = (float)h;
-    float r = (float)radius;
-    float max_r = (fw < fh ? fw : fh) * 0.5f;
-    if (r < 0.0f) r = 0.0f;
-    if (r > max_r) r = max_r;
-    if (border_px < 0.0f) border_px = 0.0f;
-
-    float x0 = fx - 1.0f;
-    float y0 = fy - 1.0f;
-    float x1 = fx + fw + 1.0f;
-    float y1 = fy + fh + 1.0f;
-    float verts[12] = {
-        x0, y0, x1, y0, x0, y1,
-        x1, y0, x1, y1, x0, y1
-    };
-
-    if (!g_rr_shader.prog) return;
-    glUseProgram(g_rr_shader.prog);
-    glUniform2f(g_rr_shader.u_view, (float)g_width, (float)g_height);
-    glUniform4f(g_rr_shader.u_color,
-                ((rgba >> 24) & 255) / 255.0f,
-                ((rgba >> 16) & 255) / 255.0f,
-                ((rgba >> 8) & 255) / 255.0f,
-                (rgba & 255) / 255.0f);
-    glUniform4f(g_rr_shader.u_rect, fx, fy, fw, fh);
-    glUniform1f(g_rr_shader.u_radius, r);
-    glUniform1f(g_rr_shader.u_border, border_px);
-
-    glEnableVertexAttribArray(0);
-    glDisableVertexAttribArray(1);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), verts);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
-    glDisableVertexAttribArray(0);
-}
-
-static void draw_round_rect(int32_t x, int32_t y, int32_t w, int32_t h,
-                            int32_t radius, uint32_t rgba) {
-    draw_round_rect_styled(x, y, w, h, radius, 0.0f, rgba);
-}
-
-static void draw_border_rect(int32_t x, int32_t y, int32_t w, int32_t h,
-                             int32_t radius, int32_t border_px, uint32_t rgba) {
-    if (border_px <= 0) return;
-    draw_round_rect_styled(x, y, w, h, radius, (float)border_px, rgba);
-}
-
-static void draw_circle(int32_t cx, int32_t cy, int32_t radius, uint32_t rgba) {
-    if (radius <= 0) return;
-    draw_round_rect_styled(cx - radius, cy - radius, radius * 2, radius * 2,
-                           radius, 0.0f, rgba);
 }
 
 static int utf8_next(const uint8_t* s, int len, int* pos) {
     int i = *pos;
     if (i >= len) return -1;
     uint32_t c = s[i++];
-    if (c < 0x80) {
-        *pos = i;
-        return (int)c;
-    }
+    if (c < 0x80) { *pos = i; return (int)c; }
     int extra = 0;
     uint32_t cp = 0;
-    if ((c & 0xE0) == 0xC0) {
-        cp = c & 0x1F;
-        extra = 1;
-    } else if ((c & 0xF0) == 0xE0) {
-        cp = c & 0x0F;
-        extra = 2;
-    } else if ((c & 0xF8) == 0xF0) {
-        cp = c & 0x07;
-        extra = 3;
-    } else {
-        *pos = i;
-        return 0xFFFD;
-    }
+    if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; extra = 1; }
+    else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; extra = 2; }
+    else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; extra = 3; }
+    else { *pos = i; return 0x3F; }
     for (int k = 0; k < extra; k++) {
-        if (i >= len) {
-            *pos = len;
-            return 0xFFFD;
-        }
+        if (i >= len) { *pos = len; return 0x3F; }
         uint8_t b = s[i++];
-        if ((b & 0xC0) != 0x80) {
-            *pos = i;
-            return 0xFFFD;
-        }
+        if ((b & 0xC0) != 0x80) { *pos = i; return 0x3F; }
         cp = (cp << 6) | (b & 0x3F);
     }
     *pos = i;
     return (int)cp;
 }
 
-static int glyph_for_codepoint(int cp) {
-    if (cp < 32) return 0;
-    if (cp <= 126) return cp - 32;
+static int glyph_slot(int cp) {
+    if (cp >= 32 && cp <= 126) return cp - 32;
     switch (cp) {
         case 0x00B0: return 95;
         case 0x2022: return 96;
@@ -419,246 +991,477 @@ static int glyph_for_codepoint(int cp) {
         case 0x266A: return 109;
         case 0x2713: return 110;
         case 0x25B6: return 111;
+        case 0x2212: return 112;
+        case 0x00B7: return 113;
+        case 0x00B1: return 114;
+        case 0x00E1: return 115;
+        case 0x00E9: return 116;
+        case 0x00ED: return 117;
+        case 0x00F3: return 118;
+        case 0x00FA: return 119;
+        case 0x00F1: return 120;
+        case 0x00C1: return 121;
+        case 0x00C9: return 122;
+        case 0x00CD: return 123;
+        case 0x00D3: return 124;
+        case 0x00DA: return 125;
+        case 0x00D1: return 126;
+        case 0x00FC: return 127;
         default: return 31;
     }
 }
 
-static void draw_text(int32_t x, int32_t y, int32_t size_px, uint32_t rgba,
-                      int32_t flags, const uint8_t* text, int32_t byte_len) {
-    if (!g_font_tex || !g_advances || size_px <= 0 || byte_len <= 0) return;
-    if (!text) return;
+static int face_slot_for(uint8_t face) {
+    if (face == 4u || face == 6u) return 2; /* MONO / TABULAR_MONO */
+    if (face == 2u || face == 3u) return 1; /* SEMIBOLD / BOLD */
+    return 0;                               /* MEDIUM / REGULAR */
+}
 
-    float scale = (float)size_px / FONT_FONT_PX;
+static float decode_letter_spacing(const TextRun* tr, float size_pt) {
+    if ((tr->align & (RUN_BANDED | RUN_CLIP_INDEX)) != (RUN_BANDED | RUN_CLIP_INDEX)) return 0.0f;
+    uint32_t lane1 = 0u;
+    memcpy(&lane1, &tr->clip[1], 4);
+    uint32_t feat = (lane1 >> 8u) & 0x7FFu;
+    uint32_t mag = feat & 0x1FFu;
+    if (mag == 0u) return 0.0f;
+    float units = mag > 256u ? (256.0f + (float)(mag - 256u) * 3.0f) : (float)mag;
+    float em = units / 4096.0f;
+    if ((feat & 1024u) != 0u) em = -em;
+    return em * size_pt;
+}
 
-    float total = 0.0f;
+static void draw_text_run(const TextRun* tr) {
+    if (!g_text || tr->byte_len == 0 || tr->size_milli == 0) return;
+    if ((uint64_t)tr->byte_off + (uint64_t)tr->byte_len > (uint64_t)g_text_n) return;
+
+    int fslot = face_slot_for(tr->face);
+    if (!g_fonts[fslot].tex) fslot = 0;
+    FontSlot* fs = &g_fonts[fslot];
+    if (!fs->tex) return;
+
+    ResolvedClip clip;
+    if ((tr->align & RUN_CLIP_INDEX) != 0u) {
+        uint32_t slot = NO_CLIP;
+        memcpy(&slot, &tr->clip[0], 4);
+        clip = resolve_clip_slot(slot);
+    } else {
+        clip = resolve_inline_clip(tr->clip);
+    }
+    if (clip.hidden) return;
+
+    float size_pt = (float)tr->size_milli / 64.0f;
+    float scale = size_pt / FONT_RASTER_PX;
+    float ls = decode_letter_spacing(tr, size_pt);
+
+    const uint8_t* bytes = g_text + tr->byte_off;
+    int blen = (int)tr->byte_len;
+
+    /* Measure total line width for alignment */
+    float total_w = 0.0f;
     int pos = 0;
-    while (pos < byte_len) {
-        int cp = utf8_next(text, byte_len, &pos);
+    while (pos < blen) {
+        int cp = utf8_next(bytes, blen, &pos);
         if (cp < 0) break;
-        int g = glyph_for_codepoint(cp);
-        if (g >= 0 && g < g_advance_count) {
-            total += g_advances[g] * scale;
-        } else {
-            total += 0.6f * (float)size_px;
-        }
+        if (cp == 10 || cp == 13) continue;
+        int g = glyph_slot(cp);
+        float adv = fs->advances[g] * size_pt + ls;
+        if (adv > 0.0f) total_w += adv;
     }
 
-    int hflags = flags & 3;
-    float pen_x;
-    if (hflags == 1) {
-        pen_x = (float)x - total * 0.5f;
-    } else if (hflags == 2) {
-        pen_x = (float)x - total;
-    } else {
-        pen_x = (float)x;
-    }
+    float rx = tr->rect[0] + tr->shift[0];
+    float ry = tr->rect[1] + tr->shift[1];
+    float rw = tr->rect[2];
+    float rh = tr->rect[3];
 
-    float fsize = (float)size_px;
+    uint8_t halign = tr->align & 3u;
+    float pen_x = rx;
+    if (halign == 1u && total_w < rw) pen_x = rx + (rw - total_w) * 0.5f;
+    else if (halign == 2u && total_w < rw) pen_x = rx + (rw - total_w);
+
+    float asc_px = fs->ascent * size_pt;
+    float desc_px = fs->descent * size_pt;
+    float cap_px = fs->cap_height * size_pt;
     float baseline;
-    if (flags & 4) {
-        baseline = (float)y + g_cap_height_ratio * fsize * 0.5f;
+    if ((tr->align & RUN_TRIM_CAP) != 0u && cap_px > 0.0f) {
+        baseline = ry + (rh + cap_px) * 0.5f;
     } else {
-        baseline = (float)y + g_ascent_ratio * fsize;
+        baseline = ry + (rh + asc_px - desc_px) * 0.5f;
     }
 
     float cell_px = FONT_CELL * scale;
     float top = baseline - FONT_BASELINE * scale;
     float glyph_pad = FONT_PAD_X * scale;
-    float atlas_w = (float)g_font_w;
-    float atlas_h = (float)g_font_h;
-    float cell_u = FONT_CELL / atlas_w;
-    float cell_v = FONT_CELL / atlas_h;
+    float cell_u = FONT_CELL / (float)fs->w;
+    float cell_v = FONT_CELL / (float)fs->h;
 
-    ensure_verts((size_t)byte_len * 6);
-    if (!g_verts) return;
+    ensure_tverts((size_t)blen * 6);
+    if (!g_tverts) return;
     size_t n = 0;
     pos = 0;
-    while (pos < byte_len) {
-        int cp = utf8_next(text, byte_len, &pos);
+    while (pos < blen) {
+        int cp = utf8_next(bytes, blen, &pos);
         if (cp < 0) break;
-        int g = glyph_for_codepoint(cp);
-        if (g < 0 || g >= g_advance_count) {
-            pen_x += 0.6f * (float)size_px;
-            continue;
-        }
+        if (cp == 10 || cp == 13) continue;
+        int g = glyph_slot(cp);
         int col = g % FONT_COLS;
         int row = g / FONT_COLS;
         float u0 = col * cell_u;
         float v0 = row * cell_v;
-        float u1 = u0 + cell_u;
-        float v1 = v0 + cell_v;
         float x0 = pen_x - glyph_pad;
-        float y0 = top;
-        n = append_quad(g_verts, n, x0, y0, x0 + cell_px, y0 + cell_px, u0, v0, u1, v1);
-        pen_x += g_advances[g] * scale;
+        n = append_tquad(g_tverts, n, x0, top, x0 + cell_px, top + cell_px,
+                         u0, v0, u0 + cell_u, v0 + cell_v);
+        float adv = fs->advances[g] * size_pt + ls;
+        if (adv > 0.0f) pen_x += adv;
     }
 
-    draw_tex_quads(g_verts, n, g_font_tex, g_tex_shader.prog,
-                   g_tex_shader.u_view, g_tex_shader.u_color, g_tex_shader.u_tex,
-                   rgba);
+    float color[4] = {
+        tr->rgba[0] / 255.0f, tr->rgba[1] / 255.0f,
+        tr->rgba[2] / 255.0f, tr->rgba[3] / 255.0f,
+    };
+    draw_tquads(g_tverts, n, fs->tex, color, &clip);
 }
 
-static void draw_icon(int32_t icon_id, int32_t x, int32_t y, int32_t size_px,
-                      uint32_t rgba) {
-    if (!g_icon_tex || icon_id < 1 || icon_id > 13 || size_px <= 0) return;
-    int index = icon_id - 1;
-    int col = index % ICON_COLS;
-    int row = index / ICON_COLS;
-    float atlas_w = (float)g_icon_w;
-    float atlas_h = (float)g_icon_h;
-    float u0 = (col * ICON_CELL) / atlas_w;
-    float v0 = (row * ICON_CELL) / atlas_h;
-    float u1 = u0 + ICON_CELL / atlas_w;
-    float v1 = v0 + ICON_CELL / atlas_h;
-
-    ensure_verts(6);
-    if (!g_verts) return;
-    size_t n = 0;
-    float x0 = (float)x;
-    float y0 = (float)y;
-    float x1 = x0 + (float)size_px;
-    float y1 = y0 + (float)size_px;
-    n = append_quad(g_verts, n, x0, y0, x1, y1, u0, v0, u1, v1);
-    draw_tex_quads(g_verts, n, g_icon_tex, g_tex_shader.prog,
-                   g_tex_shader.u_view, g_tex_shader.u_color, g_tex_shader.u_tex,
-                   rgba);
-}
-
-static int32_t read_i32(const uint8_t* data, uint64_t offset, uint64_t limit,
-                        int* ok) {
-    if (offset + 4 > limit) {
-        *ok = 0;
-        return 0;
+static int lookup_icon_id(const uint8_t* name, uint32_t len) {
+    static const char* kNames[ICON_COUNT] = {
+        "wifi",
+        "bluetooth",
+        "moon",
+        "square.grid.2x2",
+        "gearshape",
+        "power",
+        "play.fill",
+        "pause.fill",
+        "backward.end.fill",
+        "forward.end.fill",
+        "speaker.wave.2.fill",
+        "speaker.slash.fill",
+        "arrow.right",
+        "chevron.left",
+        "chevron.right",
+        "location.north.fill",
+    };
+    for (int i = 0; i < ICON_COUNT; i++) {
+        if (strlen(kNames[i]) == len && memcmp(kNames[i], name, len) == 0) {
+            return i + 1;
+        }
     }
-    int32_t v;
-    memcpy(&v, data + offset, 4);
-    return v;
+    return 0;
 }
 
-static void render_commands(const uint8_t* base, uint64_t len) {
-    const uint8_t* buf = base + g_cmd_off;
-    uint64_t off = 0;
-    int ok = 1;
+static void draw_icon_run(const IconRun* ic) {
+    if (!g_icon_tex || !g_text || ic->byte_len == 0) return;
+    if ((uint64_t)ic->byte_off + (uint64_t)ic->byte_len > (uint64_t)g_text_n) return;
 
-    glViewport(0, 0, g_width, g_height);
-    glDisable(GL_DEPTH_TEST);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
+    int id = lookup_icon_id(g_text + ic->byte_off, ic->byte_len);
+    if (id <= 0) return;
 
-    while (ok && off + 4 <= len) {
-        int32_t op = read_i32(buf, off, len, &ok);
-        off += 4;
-        if (!ok) break;
+    ResolvedClip clip;
+    if ((ic->kind & ICON_CLIP_INDEX) != 0u) {
+        uint32_t slot = NO_CLIP;
+        memcpy(&slot, &ic->clip[0], 4);
+        clip = resolve_clip_slot(slot);
+    } else {
+        clip = resolve_inline_clip(ic->clip);
+    }
+    if (clip.hidden) return;
 
-        if (op == 1) {
-            int32_t rgba = read_i32(buf, off, len, &ok);
-            off += 4;
-            if (!ok) break;
-            uint32_t c = (uint32_t)rgba;
-            glClearColor(((c >> 24) & 255) / 255.0f,
-                         ((c >> 16) & 255) / 255.0f,
-                         ((c >> 8) & 255) / 255.0f,
-                         (c & 255) / 255.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
-        } else if (op == 2) {
-            int32_t x = read_i32(buf, off, len, &ok);
-            int32_t y = read_i32(buf, off + 4, len, &ok);
-            int32_t w = read_i32(buf, off + 8, len, &ok);
-            int32_t h = read_i32(buf, off + 12, len, &ok);
-            int32_t radius = read_i32(buf, off + 16, len, &ok);
-            int32_t rgba = read_i32(buf, off + 20, len, &ok);
-            off += 24;
-            if (!ok) break;
-            draw_round_rect(x, y, w, h, radius, (uint32_t)rgba);
-        } else if (op == 3) {
-            int32_t x = read_i32(buf, off, len, &ok);
-            int32_t y = read_i32(buf, off + 4, len, &ok);
-            int32_t size_px = read_i32(buf, off + 8, len, &ok);
-            int32_t rgba = read_i32(buf, off + 12, len, &ok);
-            int32_t flags = read_i32(buf, off + 16, len, &ok);
-            int32_t byte_len = read_i32(buf, off + 20, len, &ok);
-            off += 24;
-            if (!ok || byte_len < 0) break;
-            uint64_t padded = ((uint64_t)byte_len + 3u) & ~3ull;
-            if (off + padded > len) break;
-            draw_text(x, y, size_px, (uint32_t)rgba, flags, buf + off, byte_len);
-            off += padded;
-        } else if (op == 4) {
-            int32_t icon_id = read_i32(buf, off, len, &ok);
-            int32_t x = read_i32(buf, off + 4, len, &ok);
-            int32_t y = read_i32(buf, off + 8, len, &ok);
-            int32_t size_px = read_i32(buf, off + 12, len, &ok);
-            int32_t rgba = read_i32(buf, off + 16, len, &ok);
-            off += 20;
-            if (!ok) break;
-            draw_icon(icon_id, x, y, size_px, (uint32_t)rgba);
-        } else if (op == 5) {
-            int32_t x = read_i32(buf, off, len, &ok);
-            int32_t y = read_i32(buf, off + 4, len, &ok);
-            int32_t w = read_i32(buf, off + 8, len, &ok);
-            int32_t h = read_i32(buf, off + 12, len, &ok);
-            int32_t radius = read_i32(buf, off + 16, len, &ok);
-            int32_t border_px = read_i32(buf, off + 20, len, &ok);
-            int32_t rgba = read_i32(buf, off + 24, len, &ok);
-            off += 28;
-            if (!ok) break;
-            draw_border_rect(x, y, w, h, radius, border_px, (uint32_t)rgba);
-        } else if (op == 6) {
-            int32_t cx = read_i32(buf, off, len, &ok);
-            int32_t cy = read_i32(buf, off + 4, len, &ok);
-            int32_t radius = read_i32(buf, off + 8, len, &ok);
-            int32_t rgba = read_i32(buf, off + 12, len, &ok);
-            off += 16;
-            if (!ok) break;
-            draw_circle(cx, cy, radius, (uint32_t)rgba);
-        } else {
-            __android_log_print(ANDROID_LOG_ERROR, TAG, "unknown draw op %d", op);
-            break;
+    float size = ic->size_milli > 0 ? ((float)ic->size_milli / 64.0f) : fminf(ic->rect[2], ic->rect[3]);
+    float x0 = ic->rect[0] + (ic->rect[2] - size) * 0.5f;
+    float y0 = ic->rect[1] + (ic->rect[3] - size) * 0.5f;
+
+    int idx = id - 1;
+    int col = idx % ICON_COLS;
+    int row = idx / ICON_COLS;
+    float cell_u = ICON_CELL / (float)g_icon_w;
+    float cell_v = ICON_CELL / (float)g_icon_h;
+    float u0 = col * cell_u;
+    float v0 = row * cell_v;
+
+    ensure_tverts(6);
+    if (!g_tverts) return;
+    size_t n = append_tquad(g_tverts, 0, x0, y0, x0 + size, y0 + size,
+                            u0, v0, u0 + cell_u, v0 + cell_v);
+    float color[4] = {
+        ic->rgba[0] / 255.0f, ic->rgba[1] / 255.0f,
+        ic->rgba[2] / 255.0f, ic->rgba[3] / 255.0f,
+    };
+    draw_tquads(g_tverts, n, g_icon_tex, color, &clip);
+}
+
+/* ---------- Banded layer rendering ---------- */
+static uint32_t quad_band(const QuadInst* q) { return (q->flags >> FLAG_DRAW_BAND_SHIFT) & 0xFFu; }
+static uint32_t tri_band(const TriInst* t) { return (t->meta[1] >> 8u) & 0xFFu; }
+static uint32_t stroke_band(const StrokeInst* s) { return (s->meta[2] >> 8u) & 0xFFu; }
+static uint32_t icon_band(const IconRun* ic) {
+    return (uint32_t)(ic->weight & ICON_BAND_HI_MASK)
+         | (((uint32_t)(ic->kind & ICON_BAND_LO_MASK)) >> ICON_BAND_LO_SHIFT);
+}
+static uint32_t run_band(const TextRun* tr) {
+    if ((tr->align & (RUN_BANDED | RUN_CLIP_INDEX)) != (RUN_BANDED | RUN_CLIP_INDEX)) return 0u;
+    uint32_t lane1 = 0u;
+    memcpy(&lane1, &tr->clip[1], 4);
+    return lane1 & 0xFFu;
+}
+
+static void render_layer(bool overlay) {
+    uint32_t max_b = 0;
+    for (uint32_t i = 0; i < g_quads_n; i++) {
+        if (((g_quads[i].flags & FLAG_OVERLAY) != 0u) == overlay) {
+            uint32_t b = quad_band(&g_quads[i]);
+            if (b > max_b) max_b = b;
+        }
+    }
+    for (uint32_t i = 0; i < g_strokes_n; i++) {
+        if (((g_strokes[i].meta[2] & STROKE_OVERLAY) != 0u) == overlay) {
+            uint32_t b = stroke_band(&g_strokes[i]);
+            if (b > max_b) max_b = b;
+        }
+    }
+    for (uint32_t i = 0; i < g_runs_n; i++) {
+        if (((g_runs[i].align & RUN_OVERLAY) != 0u) == overlay) {
+            uint32_t b = run_band(&g_runs[i]);
+            if (b > max_b) max_b = b;
+        }
+    }
+
+    for (uint32_t b = 0; b <= max_b; b++) {
+        for (uint32_t i = 0; i < g_quads_n; i++) {
+            if (((g_quads[i].flags & FLAG_OVERLAY) != 0u) == overlay && quad_band(&g_quads[i]) == b) {
+                draw_quad_inst(&g_quads[i]);
+            }
+        }
+        for (uint32_t i = 0; i < g_tris_n; i++) {
+            if (((g_tris[i].meta[1] & FLAG_OVERLAY) != 0u) == overlay && tri_band(&g_tris[i]) == b) {
+                draw_tri_inst(&g_tris[i]);
+            }
+        }
+        for (uint32_t i = 0; i < g_strokes_n; i++) {
+            if (((g_strokes[i].meta[2] & STROKE_OVERLAY) != 0u) == overlay && stroke_band(&g_strokes[i]) == b) {
+                draw_stroke_inst(&g_strokes[i]);
+            }
+        }
+        for (uint32_t i = 0; i < g_icons_n; i++) {
+            if (((g_icons[i].kind & ICON_OVERLAY) != 0u) == overlay && icon_band(&g_icons[i]) == b) {
+                draw_icon_run(&g_icons[i]);
+            }
+        }
+        for (uint32_t i = 0; i < g_runs_n; i++) {
+            if (((g_runs[i].align & RUN_OVERLAY) != 0u) == overlay && run_band(&g_runs[i]) == b) {
+                draw_text_run(&g_runs[i]);
+            }
+        }
+    }
+    glDisable(GL_SCISSOR_TEST);
+}
+
+static void pull_frame_buffers(void) {
+    u32 cptr = ensure_wasm_buf(&g_wb_counts, 32u, 4u);
+    if (!cptr) return;
+    w2c_blood__dash_dash_frame_counts(&g_inst, g_handle, (u64)cptr);
+
+    wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
+    if (!mem || !mem->data) return;
+
+    uint32_t counts[8];
+    memcpy(counts, mem->data + cptr, sizeof(counts));
+    g_quads_n   = counts[0];
+    g_tris_n    = counts[1];
+    g_strokes_n = counts[2];
+    g_runs_n    = counts[3];
+    g_icons_n   = counts[4];
+    g_clips_n   = counts[6];
+    g_text_n    = counts[7];
+
+    if (g_quads_n > 0) {
+        u32 p = ensure_wasm_buf(&g_wb_quads, g_quads_n * (u32)sizeof(QuadInst), 16u);
+        u32 n = w2c_blood__dash_dash_copy_quads(&g_inst, g_handle, (u64)p, g_quads_n);
+        mem = w2c_blood__dash_memory(&g_inst);
+        if (ensure_host_buf((void**)&g_quads, &g_quads_cap, n, sizeof(QuadInst))) {
+            memcpy(g_quads, mem->data + p, (size_t)n * sizeof(QuadInst));
+            g_quads_n = n;
+        }
+    }
+    if (g_tris_n > 0) {
+        u32 p = ensure_wasm_buf(&g_wb_tris, g_tris_n * (u32)sizeof(TriInst), 16u);
+        u32 n = w2c_blood__dash_dash_copy_tris(&g_inst, g_handle, (u64)p, g_tris_n);
+        mem = w2c_blood__dash_memory(&g_inst);
+        if (ensure_host_buf((void**)&g_tris, &g_tris_cap, n, sizeof(TriInst))) {
+            memcpy(g_tris, mem->data + p, (size_t)n * sizeof(TriInst));
+            g_tris_n = n;
+        }
+    }
+    if (g_strokes_n > 0) {
+        u32 p = ensure_wasm_buf(&g_wb_strokes, g_strokes_n * (u32)sizeof(StrokeInst), 16u);
+        u32 n = w2c_blood__dash_dash_copy_strokes(&g_inst, g_handle, (u64)p, g_strokes_n);
+        mem = w2c_blood__dash_memory(&g_inst);
+        if (ensure_host_buf((void**)&g_strokes, &g_strokes_cap, n, sizeof(StrokeInst))) {
+            memcpy(g_strokes, mem->data + p, (size_t)n * sizeof(StrokeInst));
+            g_strokes_n = n;
+        }
+    }
+    if (g_runs_n > 0) {
+        u32 p = ensure_wasm_buf(&g_wb_runs, g_runs_n * (u32)sizeof(TextRun), 16u);
+        u32 n = w2c_blood__dash_dash_copy_runs(&g_inst, g_handle, (u64)p, g_runs_n);
+        mem = w2c_blood__dash_memory(&g_inst);
+        if (ensure_host_buf((void**)&g_runs, &g_runs_cap, n, sizeof(TextRun))) {
+            memcpy(g_runs, mem->data + p, (size_t)n * sizeof(TextRun));
+            g_runs_n = n;
+        }
+    }
+    if (g_icons_n > 0) {
+        u32 p = ensure_wasm_buf(&g_wb_icons, g_icons_n * (u32)sizeof(IconRun), 16u);
+        u32 n = w2c_blood__dash_dash_copy_icons(&g_inst, g_handle, (u64)p, g_icons_n);
+        mem = w2c_blood__dash_memory(&g_inst);
+        if (ensure_host_buf((void**)&g_icons, &g_icons_cap, n, sizeof(IconRun))) {
+            memcpy(g_icons, mem->data + p, (size_t)n * sizeof(IconRun));
+            g_icons_n = n;
+        }
+    }
+    if (g_clips_n > 0) {
+        u32 p = ensure_wasm_buf(&g_wb_clips, g_clips_n * (u32)sizeof(ClipRect), 16u);
+        u32 n = w2c_blood__dash_dash_copy_clips(&g_inst, g_handle, (u64)p, g_clips_n);
+        mem = w2c_blood__dash_memory(&g_inst);
+        if (ensure_host_buf((void**)&g_clips, &g_clips_cap, n, sizeof(ClipRect))) {
+            memcpy(g_clips, mem->data + p, (size_t)n * sizeof(ClipRect));
+            g_clips_n = n;
+        }
+    }
+    if (g_text_n > 0) {
+        u32 p = ensure_wasm_buf(&g_wb_text, g_text_n, 4u);
+        u32 n = w2c_blood__dash_dash_copy_text(&g_inst, g_handle, (u64)p, g_text_n);
+        mem = w2c_blood__dash_memory(&g_inst);
+        if (ensure_host_buf((void**)&g_text, &g_text_cap, n, 1u)) {
+            memcpy(g_text, mem->data + p, (size_t)n);
+            g_text_n = n;
         }
     }
 }
 
-static void copy_byte_array(JNIEnv* env, jbyteArray array, uint8_t** dst,
-                            int* dst_w, int* dst_h, int w, int h) {
-    if (!array || w <= 0 || h <= 0) return;
-    jsize len = (*env)->GetArrayLength(env, array);
-    size_t need = (size_t)w * (size_t)h;
-    if ((size_t)len < need) {
-        log_err("atlas array too small");
+static void render_scene(void) {
+    glViewport(0, 0, g_width, g_height);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glClearColor(0x12 / 255.0f, 0x12 / 255.0f, 0x12 / 255.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    render_layer(false);
+    render_layer(true);
+}
+
+static void upload_font_metrics_to_blood(int slot) {
+    if (!g_wasm_ready || !g_handle || !g_fonts[slot].ready) return;
+    u32 ptr = ensure_wasm_buf(&g_wb_adv, GLYPH_COUNT * (u32)sizeof(float), 4u);
+    if (!ptr) return;
+    wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
+    if (!mem || !mem->data) return;
+    memcpy(mem->data + ptr, g_fonts[slot].advances, GLYPH_COUNT * sizeof(float));
+    w2c_blood__dash_dash_set_font_metrics(
+        &g_inst, g_handle, (u32)slot,
+        g_fonts[slot].ascent, g_fonts[slot].descent,
+        g_fonts[slot].leading, g_fonts[slot].cap_height,
+        (u64)ptr, GLYPH_COUNT);
+}
+
+static void push_jstring_slot(JNIEnv* env, int slot, jstring value) {
+    if (!g_wasm_ready || !g_handle) return;
+    if (!value) {
+        w2c_blood__dash_dash_set_string(&g_inst, g_handle, (u32)slot, 0u, 0u);
         return;
     }
-    uint8_t* copy = (uint8_t*)malloc(need);
-    if (!copy) return;
-    (*env)->GetByteArrayRegion(env, array, 0, (jsize)need, (jbyte*)copy);
-    free(*dst);
-    *dst = copy;
-    *dst_w = w;
-    *dst_h = h;
+    jsize len = (*env)->GetStringUTFLength(env, value);
+    if (len <= 0) {
+        w2c_blood__dash_dash_set_string(&g_inst, g_handle, (u32)slot, 0u, 0u);
+        return;
+    }
+    if (len > 256) len = 256;
+    const char* chars = (*env)->GetStringUTFChars(env, value, NULL);
+    if (!chars) return;
+    u32 ptr = ensure_wasm_buf(&g_wb_str, (u32)len, 4u);
+    wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
+    if (ptr && mem && mem->data) {
+        memcpy(mem->data + ptr, chars, (size_t)len);
+        w2c_blood__dash_dash_set_string(&g_inst, g_handle, (u32)slot, (u64)ptr, (u32)len);
+    }
+    (*env)->ReleaseStringUTFChars(env, value, chars);
+}
+
+/* ---------- JNI Exports ---------- */
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeGLContextCreated(JNIEnv* env, jobject thiz) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    g_gl_ready = 0;
+    for (int i = 0; i < FONT_SLOTS; i++) g_fonts[i].tex = 0;
+    g_icon_tex = 0;
+    g_quad_sh.prog = 0;
+    g_color_sh.prog = 0;
+    g_tex_sh.prog = 0;
+    pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT void JNICALL
-Java_org_blooddash_car_DashActivity_nativeGLContextCreated(JNIEnv* env, jobject thiz) {
-    (void)env;
+Java_org_blooddash_car_DashActivity_nativeSetFontAtlas(
+        JNIEnv* env, jobject thiz,
+        jint faceSlot, jbyteArray pixels, jint w, jint h,
+        jfloatArray advances, jfloat ascent, jfloat descent,
+        jfloat leading, jfloat capHeight) {
     (void)thiz;
+    if (faceSlot < 0 || faceSlot >= FONT_SLOTS || !pixels || w <= 0 || h <= 0) return;
+
+    pthread_mutex_lock(&g_lock);
+    FontSlot* fs = &g_fonts[faceSlot];
+    size_t need = (size_t)w * (size_t)h;
+    uint8_t* copy = (uint8_t*)malloc(need);
+    if (copy) {
+        (*env)->GetByteArrayRegion(env, pixels, 0, (jsize)need, (jbyte*)copy);
+        free(fs->pixels);
+        fs->pixels = copy;
+        fs->w = (int)w;
+        fs->h = (int)h;
+    }
+    if (advances) {
+        jsize n = (*env)->GetArrayLength(env, advances);
+        if (n > GLYPH_COUNT) n = GLYPH_COUNT;
+        (*env)->GetFloatArrayRegion(env, advances, 0, n, fs->advances);
+    }
+    fs->ascent = ascent;
+    fs->descent = descent;
+    fs->leading = leading;
+    fs->cap_height = capHeight;
+    fs->ready = 1;
+    fs->tex = 0;
     g_gl_ready = 0;
-    g_font_tex = 0;
-    g_icon_tex = 0;
-    g_rr_shader.prog = 0;
-    g_tex_shader.prog = 0;
+    upload_font_metrics_to_blood(faceSlot);
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetIconAtlas(
+        JNIEnv* env, jobject thiz, jbyteArray pixels, jint w, jint h) {
+    (void)thiz;
+    if (!pixels || w <= 0 || h <= 0) return;
+    pthread_mutex_lock(&g_lock);
+    size_t need = (size_t)w * (size_t)h;
+    uint8_t* copy = (uint8_t*)malloc(need);
+    if (copy) {
+        (*env)->GetByteArrayRegion(env, pixels, 0, (jsize)need, (jbyte*)copy);
+        free(g_icon_pixels);
+        g_icon_pixels = copy;
+        g_icon_w = (int)w;
+        g_icon_h = (int)h;
+        g_icon_tex = 0;
+        g_gl_ready = 0;
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT void JNICALL
 Java_org_blooddash_car_DashActivity_nativeInit(
-        JNIEnv* env, jobject thiz,
-        jint width, jint height,
-        jbyteArray fontPixels, jint fontW, jint fontH, jfloatArray advances,
-        jfloat ascentRatio, jfloat capHeightRatio,
-        jbyteArray iconPixels, jint iconW, jint iconH) {
-    (void)thiz;
+        JNIEnv* env, jobject thiz, jint width, jint height) {
+    (void)env; (void)thiz;
     if (width <= 0 || height <= 0) return;
-
     pthread_mutex_lock(&g_lock);
     if (!g_wasm_ready) {
         wasm_rt_init();
@@ -666,97 +1469,55 @@ Java_org_blooddash_car_DashActivity_nativeInit(
         w2c_blood__dash_0x5F_wasm_call_ctors(&g_inst);
         g_wasm_ready = 1;
     }
-
-    copy_byte_array(env, fontPixels, &g_font_pixels, &g_font_w, &g_font_h,
-                    (int)fontW, (int)fontH);
-    copy_byte_array(env, iconPixels, &g_icon_pixels, &g_icon_w, &g_icon_h,
-                    (int)iconW, (int)iconH);
-
-    if (advances) {
-        jsize count = (*env)->GetArrayLength(env, advances);
-        float* copy = (float*)malloc((size_t)count * sizeof(float));
-        if (copy) {
-            (*env)->GetFloatArrayRegion(env, advances, 0, count, copy);
-            free(g_advances);
-            g_advances = copy;
-            g_advance_count = (int)count;
-        }
-    }
-
-    g_ascent_ratio = ascentRatio > 0.0f ? (float)ascentRatio : 0.80f;
-    g_cap_height_ratio = capHeightRatio > 0.0f ? (float)capHeightRatio : 0.714f;
-
     g_width = (int)width;
     g_height = (int)height;
-    g_cmd_off = w2c_blood__dash_dash_init(&g_inst, (u32)width, (u32)height);
-    g_str_off = w2c_blood__dash_dash_str_ptr(&g_inst);
-
+    if (!g_handle) {
+        g_handle = w2c_blood__dash_dash_init(&g_inst, (u32)width, (u32)height);
+    }
+    for (int i = 0; i < FONT_SLOTS; i++) {
+        upload_font_metrics_to_blood(i);
+    }
     g_gl_ready = 0;
-    g_font_tex = 0;
-    g_icon_tex = 0;
-    g_rr_shader.prog = 0;
-    g_tex_shader.prog = 0;
     pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT jint JNICALL
 Java_org_blooddash_car_DashActivity_nativeTouch(
-        JNIEnv* env, jobject thiz, jint kind, jint x, jint y) {
-    (void)env;
-    (void)thiz;
+        JNIEnv* env, jobject thiz, jint kind, jfloat x, jfloat y) {
+    (void)env; (void)thiz;
     pthread_mutex_lock(&g_lock);
-    if (!g_wasm_ready) {
+    if (!g_wasm_ready || !g_handle) {
         pthread_mutex_unlock(&g_lock);
         return 0;
     }
-    u32 code = w2c_blood__dash_dash_touch(&g_inst, (u32)kind, (u32)x, (u32)y);
+    u32 pending = w2c_blood__dash_dash_touch(&g_inst, g_handle, (u32)kind, (f32)x, (f32)y);
+    pthread_mutex_unlock(&g_lock);
+    return (jint)pending;
+}
+
+JNIEXPORT jint JNICALL
+Java_org_blooddash_car_DashActivity_nativePopAction(JNIEnv* env, jobject thiz) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (!g_wasm_ready || !g_handle) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    u32 code = w2c_blood__dash_dash_pop_action(&g_inst, g_handle);
     pthread_mutex_unlock(&g_lock);
     return (jint)code;
 }
 
-static size_t utf8_trim_partial(const uint8_t* s, size_t n) {
-    if (n == 0) return 0;
-    size_t i = n;
-    while (i > 0 && (s[i - 1] & 0xC0) == 0x80) i--;
-    if (i == 0) return 0;
-    uint8_t lead = s[i - 1];
-    size_t need = 1;
-    if ((lead & 0xE0) == 0xC0) {
-        need = 2;
-    } else if ((lead & 0xF0) == 0xE0) {
-        need = 3;
-    } else if ((lead & 0xF8) == 0xF0) {
-        need = 4;
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetClock(
+        JNIEnv* env, jobject thiz, jint hour, jint minute, jint weekday, jint month, jint day) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_clock(&g_inst, g_handle,
+            (u32)hour, (u32)minute, (u32)weekday, (u32)month, (u32)day);
     }
-    if (n - (i - 1) < need) return i - 1;
-    return n;
-}
-
-static void write_string_slot(JNIEnv* env, jstring value, uint8_t* mem_data,
-                              uint64_t mem_size, uint64_t rel_off, size_t cap) {
-    if (!mem_data || cap == 0) return;
-    if ((uint64_t)g_str_off + rel_off + (uint64_t)cap > mem_size) return;
-    uint8_t* dst = mem_data + g_str_off + rel_off;
-    memset(dst, 0, cap);
-    if (!value) return;
-
-    jsize len = (*env)->GetStringUTFLength(env, value);
-    if (len <= 0) return;
-    const char* chars = (*env)->GetStringUTFChars(env, value, NULL);
-    if (!chars) return;
-
-    size_t copy = (size_t)len;
-    if (copy > cap - 1) copy = cap - 1;
-    memcpy(dst, chars, copy);
-    copy = utf8_trim_partial(dst, copy);
-    dst[copy] = '\0';
-    (*env)->ReleaseStringUTFChars(env, value, chars);
-}
-
-static int clamp_int(jint v, int lo, int hi) {
-    if (v < lo) return lo;
-    if (v > hi) return hi;
-    return (int)v;
+    pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT void JNICALL
@@ -764,73 +1525,38 @@ Java_org_blooddash_car_DashActivity_nativeSetState(
         JNIEnv* env, jobject thiz,
         jint btState, jint carplayState, jint isPlaying,
         jint pairedCount, jint activePairedIdx,
-        jstring btDevice, jstring trackTitle, jstring trackArtist,
-        jstring toast, jobjectArray pairedNames) {
+        jstring btDevice, jstring trackTitle, jstring trackArtist, jstring toast) {
     (void)thiz;
     pthread_mutex_lock(&g_lock);
-    if (!g_wasm_ready) {
+    if (!g_wasm_ready || !g_handle) {
         pthread_mutex_unlock(&g_lock);
         return;
     }
-    wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
-    if (mem && mem->data) {
-        uint8_t* data = mem->data;
-        uint64_t size = mem->size;
-        write_string_slot(env, btDevice, data, size, STR_BT_DEVICE_OFF, STR_BT_DEVICE_CAP);
-        write_string_slot(env, trackTitle, data, size, STR_TRACK_TITLE_OFF, STR_TRACK_TITLE_CAP);
-        write_string_slot(env, trackArtist, data, size, STR_TRACK_ARTIST_OFF, STR_TRACK_ARTIST_CAP);
-        write_string_slot(env, toast, data, size, STR_STATUS_TOAST_OFF, STR_STATUS_TOAST_CAP);
-
-        jsize name_count = pairedNames ? (*env)->GetArrayLength(env, pairedNames) : 0;
-        for (int i = 0; i < (int)STR_PAIRED_MAX; i++) {
-            uint64_t off = STR_PAIRED_OFF + (uint64_t)i * (uint64_t)STR_PAIRED_CAP;
-            jstring name = NULL;
-            if (i < (int)name_count) {
-                name = (jstring)(*env)->GetObjectArrayElement(env, pairedNames, i);
-            }
-            write_string_slot(env, name, data, size, off, STR_PAIRED_CAP);
-            if (name) (*env)->DeleteLocalRef(env, name);
-        }
-    }
-
+    push_jstring_slot(env, 0, btDevice);
+    push_jstring_slot(env, 1, trackTitle);
+    push_jstring_slot(env, 2, trackArtist);
+    push_jstring_slot(env, 3, toast);
     w2c_blood__dash_dash_set_state(
-            &g_inst,
-            (u32)clamp_int(btState, 0, 3),
-            (u32)clamp_int(carplayState, 0, 3),
-            (u32)clamp_int(isPlaying, 0, 1),
-            (u32)clamp_int(pairedCount, 0, (int)STR_PAIRED_MAX),
-            (u32)clamp_int(activePairedIdx, 0, (int)STR_PAIRED_MAX - 1));
+        &g_inst, g_handle,
+        (u32)btState, (u32)carplayState, (u32)isPlaying,
+        (u32)pairedCount, (u32)activePairedIdx);
     pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT jint JNICALL
-Java_org_blooddash_car_DashActivity_nativeFrame(
-        JNIEnv* env, jobject thiz, jint hour, jint minute, jint dtMs) {
-    (void)env;
-    (void)thiz;
+Java_org_blooddash_car_DashActivity_nativeFrame(JNIEnv* env, jobject thiz, jlong dtNs) {
+    (void)env; (void)thiz;
     pthread_mutex_lock(&g_lock);
-    if (!g_wasm_ready || g_width <= 0 || g_height <= 0) {
+    if (!g_wasm_ready || !g_handle || !setup_gl()) {
         pthread_mutex_unlock(&g_lock);
         return 0;
     }
-    if (!setup_gl()) {
-        pthread_mutex_unlock(&g_lock);
-        return 0;
+    u64 dt = dtNs > 0 ? (u64)dtNs : 0uLL;
+    u32 flags = w2c_blood__dash_dash_frame(&g_inst, g_handle, dt);
+    if ((flags & 1u) != 0u || g_quads_n == 0u) {
+        pull_frame_buffers();
     }
-
-    u32 len = w2c_blood__dash_dash_frame(&g_inst, (u32)hour, (u32)minute, (u32)dtMs);
-
-    wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
-    if (!mem || !mem->data || g_cmd_off >= mem->size) {
-        pthread_mutex_unlock(&g_lock);
-        return (jint)len;
-    }
-
-    uint64_t available = mem->size - g_cmd_off;
-    uint64_t clamped = (uint64_t)len;
-    if (clamped > available) clamped = available;
-
-    render_commands(mem->data, clamped);
+    render_scene();
     pthread_mutex_unlock(&g_lock);
-    return (jint)len;
+    return (jint)flags;
 }

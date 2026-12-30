@@ -1,0 +1,228 @@
+/// Host-calibrated `ui.engine.TextSystem` backed by exact glyph advance tables
+/// extracted from `Inter-Medium`, `Inter-SemiBold`, and `JetBrainsMono-Medium`.
+///
+/// Glyph table indexing (`0..128`) matches `DashActivity.java` and `android/jni/host.c`:
+/// - `0..94`: printable ASCII `0x20..=0x7E`
+/// - `95..127`: common typographic & Latin-1 extras (`°`, `•`, `…`, `—`, `–`, `×`, `’`, `“`, `”`,
+///   `←`, `→`, `↑`, `↓`, `♥`, `♪`, `✓`, `▶`, `−`, `·`, `±`, `á`, `é`, `í`, `ó`, `ú`, `ñ`, `Á`,
+///   `É`, `Í`, `Ó`, `Ú`, `Ñ`, `ü`)
+namespace core
+
+pub const FONT_SLOTS: u64 = 3u64
+pub const GLYPH_COUNT: u64 = 128u64
+
+@derive(Copy)
+pub struct FaceMetrics {
+    pub calibrated: bool = false
+    pub ascent: f32 = 0.92
+    pub descent: f32 = 0.24
+    pub leading: f32 = 0.0
+    pub cap_height: f32 = 0.727
+}
+
+pub struct DashText {
+    pub faces: [FaceMetrics; 3]
+    /// Normalized advance widths (`advance_px / raster_size_px`), stored flat as `slot * 128 + glyph`.
+    pub advances: Vec<f32>
+}
+
+pub fn DashText.new() -> DashText {
+    let adv: Vec<f32> = Vec.with_capacity<f32>(FONT_SLOTS * GLYPH_COUNT)
+    for _ in 0..(FONT_SLOTS * GLYPH_COUNT) {
+        adv.push(0.56)
+    }
+    DashText {
+        faces: [
+            FaceMetrics { calibrated: false, ascent: 0.92, descent: 0.24, leading: 0.0, cap_height: 0.727 },
+            FaceMetrics { calibrated: false, ascent: 0.92, descent: 0.24, leading: 0.0, cap_height: 0.727 },
+            FaceMetrics { calibrated: false, ascent: 0.94, descent: 0.26, leading: 0.0, cap_height: 0.73 },
+        ]
+        advances: move adv
+    }
+}
+
+/// Maps `ui.FACE_*` to one of the 3 baked font slots:
+/// 0 = Inter Medium, 1 = Inter SemiBold, 2 = JetBrains Mono Medium.
+pub fn face_slot_for(face: u8) -> u64 {
+    if face == ui.FACE_MONO || face == ui.FACE_TABULAR_MONO {
+        2u64
+    } else if face == ui.FACE_SEMIBOLD || face == ui.FACE_BOLD {
+        1u64
+    } else {
+        0u64
+    }
+}
+
+/// Maps a Unicode scalar to its shared 128-entry atlas slot.
+pub fn glyph_slot(cp: u32) -> u64 {
+    if cp >= 32u32 && cp <= 126u32 {
+        return (cp - 32u32).to_u64()
+    }
+    match cp {
+        0x00B0u32 => 95u64   // °
+        0x2022u32 => 96u64   // •
+        0x2026u32 => 97u64   // …
+        0x2014u32 => 98u64   // —
+        0x2013u32 => 99u64   // –
+        0x00D7u32 => 100u64  // ×
+        0x2019u32 => 101u64  // ’
+        0x201Cu32 => 102u64  // “
+        0x201Du32 => 103u64  // ”
+        0x2190u32 => 104u64  // ←
+        0x2192u32 => 105u64  // →
+        0x2191u32 => 106u64  // ↑
+        0x2193u32 => 107u64  // ↓
+        0x2665u32 => 108u64  // ♥
+        0x266Au32 => 109u64  // ♪
+        0x2713u32 => 110u64  // ✓
+        0x25B6u32 => 111u64  // ▶
+        0x2212u32 => 112u64  // −
+        0x00B7u32 => 113u64  // ·
+        0x00B1u32 => 114u64  // ±
+        0x00E1u32 => 115u64  // á
+        0x00E9u32 => 116u64  // é
+        0x00EDu32 => 117u64  // í
+        0x00F3u32 => 118u64  // ó
+        0x00FAu32 => 119u64  // ú
+        0x00F1u32 => 120u64  // ñ
+        0x00C1u32 => 121u64  // Á
+        0x00C9u32 => 122u64  // É
+        0x00CDu32 => 123u64  // Í
+        0x00D3u32 => 124u64  // Ó
+        0x00DAu32 => 125u64  // Ú
+        0x00D1u32 => 126u64  // Ñ
+        0x00FCu32 => 127u64  // ü
+        _ => 31u64           // '?'
+    }
+}
+
+priv fn utf8_next(bytes: Vec<u8>, pos: u64, end: u64) -> (u32, u64) {
+    if pos >= end { return (0u32, end) }
+    let b0 = bytes[pos].to_u32()
+    if b0 < 0x80u32 {
+        return (b0, pos + 1u64)
+    }
+    if (b0 & 0xE0u32) == 0xC0u32 && pos + 1u64 < end {
+        let b1 = bytes[pos + 1u64].to_u32()
+        return (((b0 & 0x1Fu32) << 6u32) | (b1 & 0x3Fu32), pos + 2u64)
+    }
+    if (b0 & 0xF0u32) == 0xE0u32 && pos + 2u64 < end {
+        let b1 = bytes[pos + 1u64].to_u32()
+        let b2 = bytes[pos + 2u64].to_u32()
+        return (((b0 & 0x0Fu32) << 12u32) | ((b1 & 0x3Fu32) << 6u32) | (b2 & 0x3Fu32), pos + 3u64)
+    }
+    if (b0 & 0xF8u32) == 0xF0u32 && pos + 3u64 < end {
+        let b1 = bytes[pos + 1u64].to_u32()
+        let b2 = bytes[pos + 2u64].to_u32()
+        let b3 = bytes[pos + 3u64].to_u32()
+        return (((b0 & 0x07u32) << 18u32) | ((b1 & 0x3Fu32) << 12u32) | ((b2 & 0x3Fu32) << 6u32) | (b3 & 0x3Fu32), pos + 4u64)
+    }
+    (0x3Fu32, pos + 1u64)
+}
+
+priv fn fallback_adv_ratio(cp: u32, is_mono: bool) -> f32 {
+    if is_mono { return 0.60 }
+    if cp == 32u32 { return 0.27 }
+    if cp == 'i' || cp == 'l' || cp == 'I' || cp == '.' || cp == ':' || cp == ',' || cp == 0x00B7u32 || cp == 0x2019u32 {
+        return 0.27
+    }
+    if cp == 'f' || cp == 'j' || cp == 'r' || cp == 't' {
+        return 0.36
+    }
+    if cp == 'm' || cp == 'w' || cp == 'M' || cp == 'W' {
+        return 0.84
+    }
+    if cp >= 'A' && cp <= 'Z' {
+        return 0.66
+    }
+    if cp >= '0' && cp <= '9' {
+        return 0.60
+    }
+    0.54
+}
+
+priv fn glyph_advance(t: DashText, slot: u64, pt: f32, cp: u32, ls: f32) -> f32 {
+    let ratio = if t.faces[slot].calibrated {
+        t.advances[slot * GLYPH_COUNT + glyph_slot(cp)]
+    } else {
+        fallback_adv_ratio(cp, slot == 2u64)
+    }
+    let w = ratio * pt + ls
+    if w > 0.0 { w } else { 0.0 }
+}
+
+priv fn face_line_metrics(t: DashText, font: ui.Font) -> (f32, f32, f32) {
+    let pt = font.effective_pt()
+    let slot = face_slot_for(font.face)
+    let fm = t.faces[slot]
+    let asc = fm.ascent * pt
+    let desc = fm.descent * pt
+    let lead = fm.leading * pt
+    let cap = fm.cap_height * pt
+    let line_h = asc + desc + lead
+    let base = lead * 0.5 + asc
+    (line_h, base, cap)
+}
+
+impl ui.engine.TextSystem for DashText {
+    fn line(t: DashText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let pt = font.effective_pt()
+        let slot = face_slot_for(font.face)
+        let ls = if std.f32.is_finite(font.letter_spacing) { font.letter_spacing } else { 0.0 }
+        let (line_h, base, cap) = face_line_metrics(t, font)
+        let start = at.to_u64()
+        let end = std.num.min<u64>(start + len.to_u64(), bytes.len())
+        let w = 0.0f32
+        let p = start
+        while p < end {
+            let (cp, nxt) = utf8_next(bytes, p, end)
+            p = nxt
+            if cp == 10u32 || cp == 13u32 { continue }
+            w += glyph_advance(t, slot, pt, cp, ls)
+        }
+        let h = font.block_height(line_h, 1u64)
+        ui.engine.GlyphMetrics { w, h, base, cap }
+    }
+
+    fn wrap(t: DashText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        let pt = font.effective_pt()
+        let slot = face_slot_for(font.face)
+        let ls = if std.f32.is_finite(font.letter_spacing) { font.letter_spacing } else { 0.0 }
+        let (line_h, base, cap) = face_line_metrics(t, font)
+        let max_w = if std.f32.is_finite(width) && width > 0.0 { width } else { 1.0e9 }
+        let start = at.to_u64()
+        let end = std.num.min<u64>(start + len.to_u64(), bytes.len())
+        let lines = 1u64
+        let cur_w = 0.0f32
+        let widest = 0.0f32
+        let p = start
+        while p < end {
+            let (cp, nxt) = utf8_next(bytes, p, end)
+            p = nxt
+            if cp == 10u32 {
+                if cur_w > widest { widest = cur_w }
+                cur_w = 0.0
+                lines += 1u64
+                continue
+            }
+            if cp == 13u32 { continue }
+            let adv = glyph_advance(t, slot, pt, cp, ls)
+            if cur_w > 0.0 && cur_w + adv > max_w {
+                if cur_w > widest { widest = cur_w }
+                cur_w = adv
+                lines += 1u64
+            } else {
+                cur_w += adv
+            }
+        }
+        if cur_w > widest { widest = cur_w }
+        let h = font.block_height(line_h, lines)
+        ui.engine.GlyphMetrics { w: widest, h, base, cap }
+    }
+
+    fn empty(t: DashText, font: ui.Font) -> ui.engine.GlyphMetrics {
+        let (line_h, base, cap) = face_line_metrics(t, font)
+        let h = font.block_height(line_h, 1u64)
+        ui.engine.GlyphMetrics { w: 0.0, h, base, cap }
+    }
+}

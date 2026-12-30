@@ -1,6 +1,30 @@
 Package {
     name: "core"
-    caps: []
-    ffi: Ffi { symbols: ["dash_init", "dash_touch", "dash_frame", "dash_str_ptr", "dash_set_state"] }
-    deps: [Dep { name: "layout", caps: [] }, Dep { name: "math", caps: [] }, Dep { name: "prim", caps: [] }]
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            "dash_init",
+            "dash_set_font_metrics",
+            "dash_set_state",
+            "dash_set_clock",
+            "dash_set_string",
+            "dash_touch",
+            "dash_scroll",
+            "dash_pop_action",
+            "dash_frame",
+            "dash_frame_counts",
+            "dash_copy_quads",
+            "dash_copy_tris",
+            "dash_copy_strokes",
+            "dash_copy_runs",
+            "dash_copy_icons",
+            "dash_copy_clips",
+            "dash_copy_text",
+        ]
+    }
+    deps: [
+        Dep { name: "graphite", caps: [] },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "motion", source: .Blood },
+    ]
 }

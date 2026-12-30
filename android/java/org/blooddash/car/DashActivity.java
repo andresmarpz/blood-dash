@@ -16,6 +16,8 @@ import android.graphics.Typeface;
 import android.media.AudioManager;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -33,33 +35,50 @@ import javax.microedition.khronos.opengles.GL10;
 public class DashActivity extends Activity {
     private static final String TAG = "BloodDash";
 
+    private static final int FONT_SLOTS = 3;
     private static final int FONT_W = 1024;
     private static final int FONT_H = 512;
     private static final int FONT_COLS = 16;
     private static final int FONT_CELL = 64;
-    private static final int ICON_W = 256;
-    private static final int ICON_H = 256;
-    private static final int ICON_COUNT = 13;
+    private static final float FONT_RASTER_PX = 48.0f;
+    private static final int GLYPH_COUNT = 128;
 
-    // Extra glyphs stored in atlas cells 95..111 (shared order with host.c).
+    private static final int ICON_W = 512;
+    private static final int ICON_H = 512;
+    private static final int ICON_COLS = 8;
+    private static final int ICON_CELL = 64;
+    private static final int ICON_COUNT = 16;
+
+    // Extra glyphs in atlas cells 95..127 (shared order with packages/core/text.blood & host.c).
     private static final int[] EXTRA_CODEPOINTS = {
             0x00B0, 0x2022, 0x2026, 0x2014, 0x2013, 0x00D7,
             0x2019, 0x201C, 0x201D, 0x2190, 0x2192, 0x2191,
-            0x2193, 0x2665, 0x266A, 0x2713, 0x25B6
+            0x2193, 0x2665, 0x266A, 0x2713, 0x25B6, 0x2212,
+            0x00B7, 0x00B1, 0x00E1, 0x00E9, 0x00ED, 0x00F3,
+            0x00FA, 0x00F1, 0x00C1, 0x00C9, 0x00CD, 0x00D3,
+            0x00DA, 0x00D1, 0x00FC
     };
 
     private static final int TOUCH_DOWN = 0;
     private static final int TOUCH_MOVE = 1;
     private static final int TOUCH_UP = 2;
 
+    private static class FontAtlas {
+        byte[] pixels;
+        float[] advances;
+        float ascent;
+        float descent;
+        float leading;
+        float capHeight;
+    }
+
     private GLSurfaceView glView;
-    private byte[] fontPixels;
-    private float[] glyphAdvances;
-    private float ascentRatio = 0.80f;
-    private float capHeightRatio = 0.714f;
+    private final FontAtlas[] fontAtlases = new FontAtlas[FONT_SLOTS];
     private byte[] iconPixels;
     private final Calendar calendar = Calendar.getInstance();
-    private long lastFrameMs = 0;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private long lastFrameNs = 0;
+    private boolean surfaceReady = false;
 
     private BluetoothBridge bluetoothBridge;
     private CarPlayWatchdog carPlayWatchdog;
@@ -69,35 +88,51 @@ public class DashActivity extends Activity {
     private int carplayState = 0;
     private boolean isPlaying = false;
     private int pairedCount = 0;
-    private int activePairedIdx = 0;
+    private int activePairedIdx = -1;
     private String btDevice = "";
     private String trackTitle = "";
     private String trackArtist = "";
     private String statusToast = "";
     private String lastBridgeToast = null;
-    private String[] pairedNames = new String[0];
+
+    private final Runnable clockTicker = new Runnable() {
+        @Override
+        public void run() {
+            pushClock();
+            if (glView != null && surfaceReady) {
+                glView.requestRender();
+            }
+            mainHandler.postDelayed(this, 5000);
+        }
+    };
 
     static {
         System.loadLibrary("blood_dash");
     }
 
-    private synchronized native void nativeInit(
-            int width, int height,
-            byte[] fontPixels, int fontW, int fontH, float[] glyphAdvances,
-            float ascentRatio, float capHeightRatio,
-            byte[] iconPixels, int iconW, int iconH);
+    private native void nativeGLContextCreated();
 
-    private synchronized native void nativeGLContextCreated();
+    private native void nativeSetFontAtlas(
+            int faceSlot, byte[] pixels, int w, int h,
+            float[] advances, float ascent, float descent,
+            float leading, float capHeight);
 
-    private synchronized native int nativeFrame(int hour, int minute, int dtMs);
+    private native void nativeSetIconAtlas(byte[] pixels, int w, int h);
 
-    private synchronized native int nativeTouch(int kind, int x, int y);
+    private native void nativeInit(int width, int height);
 
-    private synchronized native void nativeSetState(
+    private native int nativeFrame(long dtNs);
+
+    private native int nativeTouch(int kind, float x, float y);
+
+    private native int nativePopAction();
+
+    private native void nativeSetClock(int hour, int minute, int weekday, int month, int day);
+
+    private native void nativeSetState(
             int btState, int carplayState, int isPlaying,
             int pairedCount, int activePairedIdx,
-            String btDevice, String trackTitle, String trackArtist,
-            String toast, String[] pairedNames);
+            String btDevice, String trackTitle, String trackArtist, String toast);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -105,7 +140,7 @@ public class DashActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hideSystemUI();
 
-        buildFontAtlas();
+        buildFontAtlases();
         buildIconAtlas();
         initControllers();
 
@@ -120,28 +155,40 @@ public class DashActivity extends Activity {
 
             @Override
             public void onSurfaceChanged(GL10 gl, int width, int height) {
-                lastFrameMs = 0;
-                nativeInit(width, height, fontPixels, FONT_W, FONT_H, glyphAdvances,
-                        ascentRatio, capHeightRatio, iconPixels, ICON_W, ICON_H);
+                lastFrameNs = 0;
+                for (int i = 0; i < FONT_SLOTS; i++) {
+                    FontAtlas fa = fontAtlases[i];
+                    if (fa != null) {
+                        nativeSetFontAtlas(i, fa.pixels, FONT_W, FONT_H,
+                                fa.advances, fa.ascent, fa.descent, fa.leading, fa.capHeight);
+                    }
+                }
+                if (iconPixels != null) {
+                    nativeSetIconAtlas(iconPixels, ICON_W, ICON_H);
+                }
+                nativeInit(width, height);
+                surfaceReady = true;
+                pushClock();
                 pushState();
             }
 
             @Override
             public void onDrawFrame(GL10 gl) {
-                long now = SystemClock.elapsedRealtime();
-                int dt = lastFrameMs == 0 ? 16 : (int) (now - lastFrameMs);
-                lastFrameMs = now;
-                if (dt < 1) dt = 1;
-                if (dt > 50) dt = 50;
+                long now = SystemClock.elapsedRealtimeNanos();
+                long dt = lastFrameNs == 0 ? 16_666_667L : (now - lastFrameNs);
+                lastFrameNs = now;
+                if (dt < 1_000_000L) dt = 1_000_000L;
+                if (dt > 50_000_000L) dt = 50_000_000L;
 
-                calendar.setTimeInMillis(System.currentTimeMillis());
-                nativeFrame(
-                        calendar.get(Calendar.HOUR_OF_DAY),
-                        calendar.get(Calendar.MINUTE),
-                        dt);
+                int flags = nativeFrame(dt);
+                if ((flags & 2) != 0) {
+                    glView.requestRender();
+                } else {
+                    lastFrameNs = 0;
+                }
             }
         });
-        glView.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
+        glView.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
 
         glView.setOnTouchListener(new View.OnTouchListener() {
             @Override
@@ -161,15 +208,37 @@ public class DashActivity extends Activity {
                     default:
                         return true;
                 }
-                int action = nativeTouch(kind, (int) event.getX(), (int) event.getY());
-                if (action != 0) {
-                    handleAction(action);
+                nativeTouch(kind, event.getX(), event.getY());
+                drainActions();
+                if (glView != null) {
+                    glView.requestRender();
                 }
                 return true;
             }
         });
 
         setContentView(glView);
+    }
+
+    private void drainActions() {
+        int guard = 0;
+        while (guard < 16) {
+            int code = nativePopAction();
+            if (code == 0) break;
+            handleAction(code);
+            guard++;
+        }
+    }
+
+    private void pushClock() {
+        if (!surfaceReady) return;
+        calendar.setTimeInMillis(System.currentTimeMillis());
+        int hour = calendar.get(Calendar.HOUR_OF_DAY);
+        int minute = calendar.get(Calendar.MINUTE);
+        int weekday = calendar.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY; // 0=Sun..6=Sat
+        int month = calendar.get(Calendar.MONTH) + 1;                       // 1..12
+        int day = calendar.get(Calendar.DAY_OF_MONTH);
+        nativeSetClock(hour, minute, weekday, month, day);
     }
 
     private void initControllers() {
@@ -206,52 +275,29 @@ public class DashActivity extends Activity {
 
         hardwareControl.setListener(new HardwareControl.Listener() {
             @Override
-            public void onMediaNext() {
-                mediaNext();
-            }
-
+            public void onMediaNext() { mediaNext(); }
             @Override
-            public void onMediaPrevious() {
-                mediaPrevious();
-            }
-
+            public void onMediaPrevious() { mediaPrevious(); }
             @Override
-            public void onMediaPlayPause() {
-                mediaPlayPause();
-            }
-
+            public void onMediaPlayPause() { mediaPlayPause(); }
             @Override
-            public void onMediaPlay() {
-                mediaPlay();
-            }
-
+            public void onMediaPlay() { mediaPlay(); }
             @Override
-            public void onMediaPause() {
-                mediaPause();
-            }
-
+            public void onMediaPause() { mediaPause(); }
             @Override
-            public void onVolumeUp() {
-                hardwareControl.adjustVolumeByStep(1);
-            }
-
+            public void onVolumeUp() { hardwareControl.adjustVolumeByStep(1); }
             @Override
-            public void onVolumeDown() {
-                hardwareControl.adjustVolumeByStep(-1);
-            }
-
+            public void onVolumeDown() { hardwareControl.adjustVolumeByStep(-1); }
             @Override
             public void onMuteToggle() {
                 boolean muted = hardwareControl.toggleMute();
                 statusToast = muted ? "Muted" : "Unmuted";
                 pushState();
             }
-
             @Override
             public void onVoiceDial() {
                 if (bluetoothBridge != null) bluetoothBridge.voiceDial();
             }
-
             @Override
             public void onStatusMessage(String message) {
                 statusToast = message == null ? "" : message;
@@ -267,6 +313,7 @@ public class DashActivity extends Activity {
     }
 
     private void pushState() {
+        if (!surfaceReady) return;
         if (bluetoothBridge != null) {
             btState = bluetoothBridge.getBtState();
             isPlaying = bluetoothBridge.isPlaying();
@@ -281,8 +328,7 @@ public class DashActivity extends Activity {
                 }
             }
             String[] names = bluetoothBridge.getPairedNames();
-            pairedNames = names == null ? new String[0] : names;
-            pairedCount = Math.min(pairedNames.length, BluetoothBridge.MAX_PAIRED);
+            pairedCount = names == null ? 0 : Math.min(names.length, BluetoothBridge.MAX_PAIRED);
             activePairedIdx = bluetoothBridge.getActivePairedIdx();
         }
         if (carPlayWatchdog != null) {
@@ -290,7 +336,10 @@ public class DashActivity extends Activity {
         }
         nativeSetState(btState, carplayState, isPlaying ? 1 : 0,
                 pairedCount, activePairedIdx,
-                btDevice, trackTitle, trackArtist, statusToast, pairedNames);
+                btDevice, trackTitle, trackArtist, statusToast);
+        if (glView != null) {
+            glView.requestRender();
+        }
     }
 
     private void mediaNext() {
@@ -344,12 +393,22 @@ public class DashActivity extends Activity {
     protected void onResume() {
         super.onResume();
         hideSystemUI();
-        lastFrameMs = 0;
+        lastFrameNs = 0;
         glView.onResume();
+        mainHandler.removeCallbacks(clockTicker);
+        mainHandler.post(clockTicker);
+    }
+
+    @Override
+    protected void onPause() {
+        mainHandler.removeCallbacks(clockTicker);
+        glView.onPause();
+        super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        mainHandler.removeCallbacks(clockTicker);
         if (bluetoothBridge != null) bluetoothBridge.release();
         if (carPlayWatchdog != null) carPlayWatchdog.release();
         if (hardwareControl != null) hardwareControl.release();
@@ -357,17 +416,9 @@ public class DashActivity extends Activity {
     }
 
     @Override
-    protected void onPause() {
-        glView.onPause();
-        super.onPause();
-    }
-
-    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            hideSystemUI();
-        }
+        if (hasFocus) hideSystemUI();
     }
 
     private void hideSystemUI() {
@@ -396,28 +447,22 @@ public class DashActivity extends Activity {
                 mediaPlayPause();
             } else if (code == 6) {
                 mediaNext();
+            } else if (code == 50) {
+                if (hardwareControl != null) hardwareControl.toggleMute();
             } else if (code >= 10 && code <= 12) {
                 if (bluetoothBridge == null) return;
-                if (code == 10) {
-                    bluetoothBridge.enterPairMode();
-                } else if (code == 11) {
-                    bluetoothBridge.reconnect();
-                } else {
-                    bluetoothBridge.disconnect();
-                }
+                if (code == 10) bluetoothBridge.enterPairMode();
+                else if (code == 11) bluetoothBridge.reconnect();
+                else bluetoothBridge.disconnect();
             } else if (code >= 20 && code <= 23) {
                 if (bluetoothBridge != null) bluetoothBridge.connectDevice(code - 20);
             } else if (code >= 30 && code <= 33) {
                 if (bluetoothBridge != null) bluetoothBridge.forgetDevice(code - 30);
             } else if (code >= 40 && code <= 42) {
                 if (carPlayWatchdog == null) return;
-                if (code == 40) {
-                    carPlayWatchdog.restartCarPlay();
-                } else if (code == 41) {
-                    carPlayWatchdog.restartBluetooth();
-                } else {
-                    carPlayWatchdog.rebootUnit();
-                }
+                if (code == 40) carPlayWatchdog.restartCarPlay();
+                else if (code == 41) carPlayWatchdog.restartBluetooth();
+                else carPlayWatchdog.rebootUnit();
             } else if (code >= 1000 && code <= 1100) {
                 if (hardwareControl != null) hardwareControl.setVolume((code - 1000) / 100.0f);
             } else if (code >= 2000 && code <= 2100) {
@@ -449,36 +494,45 @@ public class DashActivity extends Activity {
         }
     }
 
+    private Typeface loadAssetTypeface(String assetPath, String fallbackFamily, int fallbackStyle) {
+        try {
+            return Typeface.createFromAsset(getAssets(), assetPath);
+        } catch (Exception e) {
+            Log.w(TAG, "Asset font missing (" + assetPath + "), falling back to " + fallbackFamily);
+            return Typeface.create(fallbackFamily, fallbackStyle);
+        }
+    }
+
     private static int glyphCodePoint(int index) {
         if (index < 95) return 32 + index;
         int extra = index - 95;
         return extra < EXTRA_CODEPOINTS.length ? EXTRA_CODEPOINTS[extra] : 32;
     }
 
-    private void buildFontAtlas() {
+    private FontAtlas bakeFontAtlas(Typeface tf) {
         Bitmap bitmap = Bitmap.createBitmap(FONT_W, FONT_H, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
 
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        paint.setTypeface(tf);
         paint.setColor(0xFFFFFFFF);
-        paint.setTextSize(48f);
+        paint.setTextSize(FONT_RASTER_PX);
         paint.setTextAlign(Paint.Align.LEFT);
 
         Paint.FontMetrics fm = paint.getFontMetrics();
-        if (fm.ascent < 0f) {
-            ascentRatio = -fm.ascent / 48f;
-        }
+        FontAtlas fa = new FontAtlas();
+        fa.ascent = fm.ascent < 0f ? (-fm.ascent / FONT_RASTER_PX) : 0.92f;
+        fa.descent = fm.descent > 0f ? (fm.descent / FONT_RASTER_PX) : 0.24f;
+        fa.leading = fm.leading > 0f ? (fm.leading / FONT_RASTER_PX) : 0.0f;
+
         Rect capBounds = new Rect();
         paint.getTextBounds("H", 0, 1, capBounds);
-        if (capBounds.height() > 0) {
-            capHeightRatio = capBounds.height() / 48f;
-        }
+        fa.capHeight = capBounds.height() > 0 ? (capBounds.height() / FONT_RASTER_PX) : 0.727f;
 
-        glyphAdvances = new float[128];
-        for (int i = 0; i < 128; i++) {
+        fa.advances = new float[GLYPH_COUNT];
+        for (int i = 0; i < GLYPH_COUNT; i++) {
             String glyph = new String(Character.toChars(glyphCodePoint(i)));
-            glyphAdvances[i] = paint.measureText(glyph);
+            fa.advances[i] = paint.measureText(glyph) / FONT_RASTER_PX;
             int col = i % FONT_COLS;
             int row = i / FONT_COLS;
             canvas.drawText(glyph, col * FONT_CELL + 4f, row * FONT_CELL + 50f, paint);
@@ -486,11 +540,21 @@ public class DashActivity extends Activity {
 
         int[] pixels = new int[FONT_W * FONT_H];
         bitmap.getPixels(pixels, 0, FONT_W, 0, 0, FONT_W, FONT_H);
-        fontPixels = new byte[FONT_W * FONT_H];
+        fa.pixels = new byte[FONT_W * FONT_H];
         for (int i = 0; i < pixels.length; i++) {
-            fontPixels[i] = (byte) ((pixels[i] >>> 24) & 0xFF);
+            fa.pixels[i] = (byte) ((pixels[i] >>> 24) & 0xFF);
         }
         bitmap.recycle();
+        return fa;
+    }
+
+    private void buildFontAtlases() {
+        Typeface interMed = loadAssetTypeface("fonts/Inter-Medium.ttf", "sans-serif-medium", Typeface.NORMAL);
+        Typeface interSemi = loadAssetTypeface("fonts/Inter-SemiBold.ttf", "sans-serif", Typeface.BOLD);
+        Typeface jbMono = loadAssetTypeface("fonts/JetBrainsMono-Medium.ttf", "monospace", Typeface.NORMAL);
+        fontAtlases[0] = bakeFontAtlas(interMed);
+        fontAtlases[1] = bakeFontAtlas(interSemi);
+        fontAtlases[2] = bakeFontAtlas(jbMono);
     }
 
     private void buildIconAtlas() {
@@ -503,7 +567,7 @@ public class DashActivity extends Activity {
 
         Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
         stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(5f);
+        stroke.setStrokeWidth(4.5f);
         stroke.setStrokeCap(Paint.Cap.ROUND);
         stroke.setStrokeJoin(Paint.Join.ROUND);
         stroke.setColor(0xFFFFFFFF);
@@ -513,10 +577,10 @@ public class DashActivity extends Activity {
         clear.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
 
         for (int id = 1; id <= ICON_COUNT; id++) {
-            int col = (id - 1) % 4;
-            int row = (id - 1) / 4;
+            int col = (id - 1) % ICON_COLS;
+            int row = (id - 1) / ICON_COLS;
             canvas.save();
-            canvas.translate(col * FONT_CELL, row * FONT_CELL);
+            canvas.translate(col * ICON_CELL, row * ICON_CELL);
             drawIcon(canvas, id, fill, stroke, clear);
             canvas.restore();
         }
@@ -530,130 +594,158 @@ public class DashActivity extends Activity {
         bitmap.recycle();
     }
 
+    // Matches lookup_icon_id() order in android/jni/host.c (1..16).
     private static void drawIcon(Canvas c, int id, Paint fill, Paint stroke, Paint clear) {
         Path p;
         switch (id) {
-            case 1: // play
-                p = new Path();
-                p.moveTo(22f, 12f);
-                p.lineTo(22f, 52f);
-                p.lineTo(52f, 32f);
-                p.close();
-                c.drawPath(p, fill);
-                break;
-
-            case 2: // pause
-                c.drawRoundRect(new RectF(18f, 12f, 29f, 52f), 3f, 3f, fill);
-                c.drawRoundRect(new RectF(35f, 12f, 46f, 52f), 3f, 3f, fill);
-                break;
-
-            case 3: // prev
-                c.drawRoundRect(new RectF(12f, 14f, 20f, 50f), 3f, 3f, fill);
-                p = new Path();
-                p.moveTo(50f, 12f);
-                p.lineTo(50f, 52f);
-                p.lineTo(22f, 32f);
-                p.close();
-                c.drawPath(p, fill);
-                break;
-
-            case 4: // next
-                c.drawRoundRect(new RectF(44f, 14f, 52f, 50f), 3f, 3f, fill);
-                p = new Path();
-                p.moveTo(14f, 12f);
-                p.lineTo(14f, 52f);
-                p.lineTo(42f, 32f);
-                p.close();
-                c.drawPath(p, fill);
-                break;
-
-            case 5: // carplay
-                c.drawRoundRect(new RectF(10f, 16f, 54f, 48f), 10f, 10f, stroke);
-                p = new Path();
-                p.moveTo(27f, 23f);
-                p.lineTo(27f, 41f);
-                p.lineTo(42f, 32f);
-                p.close();
-                c.drawPath(p, fill);
-                break;
-
-            case 6: // youtube
-                c.drawRoundRect(new RectF(8f, 16f, 56f, 48f), 14f, 14f, fill);
-                p = new Path();
-                p.moveTo(27f, 23f);
-                p.lineTo(27f, 41f);
-                p.lineTo(42f, 32f);
-                p.close();
-                c.drawPath(p, clear);
-                break;
-
-            case 7: // wifi
-                c.drawCircle(32f, 48f, 4f, fill);
+            case 1: // wifi
+                c.drawCircle(32f, 49f, 3.8f, fill);
                 for (int r : new int[]{13, 23, 33}) {
-                    c.drawArc(new RectF(32f - r, 48f - r, 32f + r, 48f + r),
+                    c.drawArc(new RectF(32f - r, 49f - r, 32f + r, 49f + r),
                             225f, 90f, false, stroke);
                 }
                 break;
 
-            case 8: // bluetooth
+            case 2: // bluetooth
                 p = new Path();
-                p.moveTo(32f, 8f);
-                p.lineTo(32f, 56f);
-                p.moveTo(32f, 8f);
-                p.lineTo(43f, 19f);
-                p.lineTo(20f, 42f);
-                p.moveTo(32f, 56f);
-                p.lineTo(43f, 45f);
-                p.lineTo(20f, 22f);
+                p.moveTo(31f, 10f);
+                p.lineTo(31f, 54f);
+                p.moveTo(31f, 10f);
+                p.lineTo(44f, 22f);
+                p.lineTo(20f, 43f);
+                p.moveTo(31f, 54f);
+                p.lineTo(44f, 42f);
+                p.lineTo(20f, 21f);
                 c.drawPath(p, stroke);
                 break;
 
-            case 9: // apps
-                c.drawRoundRect(new RectF(13f, 13f, 27f, 27f), 3f, 3f, fill);
-                c.drawRoundRect(new RectF(37f, 13f, 51f, 27f), 3f, 3f, fill);
-                c.drawRoundRect(new RectF(13f, 37f, 27f, 51f), 3f, 3f, fill);
-                c.drawRoundRect(new RectF(37f, 37f, 51f, 51f), 3f, 3f, fill);
+            case 3: // moon
+                c.drawCircle(33f, 33f, 18f, fill);
+                c.drawCircle(42f, 25f, 15f, clear);
                 break;
 
-            case 10: // volume
-                p = new Path();
-                p.moveTo(8f, 24f);
-                p.lineTo(20f, 24f);
-                p.lineTo(34f, 12f);
-                p.lineTo(34f, 52f);
-                p.lineTo(20f, 40f);
-                p.lineTo(8f, 40f);
-                p.close();
-                c.drawPath(p, fill);
-                c.drawArc(new RectF(22f, 20f, 46f, 44f), -45f, 90f, false, stroke);
-                c.drawArc(new RectF(12f, 10f, 56f, 54f), -45f, 90f, false, stroke);
+            case 4: // square.grid.2x2 (apps 3x3 or 2x2)
+                for (int gy = 0; gy < 3; gy++) {
+                    for (int gx = 0; gx < 3; gx++) {
+                        float x = 13f + gx * 14f;
+                        float y = 13f + gy * 14f;
+                        c.drawRoundRect(new RectF(x, y, x + 9f, y + 9f), 2.5f, 2.5f, fill);
+                    }
+                }
                 break;
 
-            case 11: // brightness
-                c.drawCircle(32f, 32f, 8f, fill);
+            case 5: // gearshape
+                c.drawCircle(32f, 32f, 15f, stroke);
+                c.drawCircle(32f, 32f, 6f, stroke);
                 for (int k = 0; k < 8; k++) {
                     double a = k * Math.PI / 4.0;
                     float cos = (float) Math.cos(a);
                     float sin = (float) Math.sin(a);
-                    c.drawLine(32f + cos * 16f, 32f + sin * 16f,
-                            32f + cos * 24f, 32f + sin * 24f, stroke);
+                    c.drawLine(32f + cos * 17f, 32f + sin * 17f,
+                            32f + cos * 22f, 32f + sin * 22f, stroke);
                 }
                 break;
 
-            case 12: // music note
-                c.drawOval(new RectF(9f, 40f, 27f, 54f), fill);
-                c.drawOval(new RectF(33f, 36f, 49f, 50f), fill);
-                c.drawLine(25f, 46f, 25f, 16f, stroke);
-                c.drawLine(46f, 42f, 46f, 12f, stroke);
-                c.drawLine(25f, 16f, 46f, 12f, stroke);
+            case 6: // power
+                c.drawArc(new RectF(14f, 15f, 50f, 51f), -55f, 290f, false, stroke);
+                c.drawLine(32f, 11f, 32f, 29f, stroke);
                 break;
 
-            case 13: // chevron right
+            case 7: // play.fill
                 p = new Path();
-                p.moveTo(24f, 12f);
-                p.lineTo(42f, 32f);
-                p.lineTo(24f, 52f);
+                p.moveTo(22f, 13f);
+                p.lineTo(22f, 51f);
+                p.lineTo(50f, 32f);
+                p.close();
+                c.drawPath(p, fill);
+                break;
+
+            case 8: // pause.fill
+                c.drawRoundRect(new RectF(18f, 13f, 28f, 51f), 3f, 3f, fill);
+                c.drawRoundRect(new RectF(36f, 13f, 46f, 51f), 3f, 3f, fill);
+                break;
+
+            case 9: // backward.end.fill
+                c.drawRoundRect(new RectF(14f, 15f, 21f, 49f), 2.5f, 2.5f, fill);
+                p = new Path();
+                p.moveTo(50f, 14f);
+                p.lineTo(50f, 50f);
+                p.lineTo(23f, 32f);
+                p.close();
+                c.drawPath(p, fill);
+                break;
+
+            case 10: // forward.end.fill
+                c.drawRoundRect(new RectF(43f, 15f, 50f, 49f), 2.5f, 2.5f, fill);
+                p = new Path();
+                p.moveTo(14f, 14f);
+                p.lineTo(14f, 50f);
+                p.lineTo(41f, 32f);
+                p.close();
+                c.drawPath(p, fill);
+                break;
+
+            case 11: // speaker.wave.2.fill
+                p = new Path();
+                p.moveTo(11f, 25f);
+                p.lineTo(21f, 25f);
+                p.lineTo(34f, 14f);
+                p.lineTo(34f, 50f);
+                p.lineTo(21f, 39f);
+                p.lineTo(11f, 39f);
+                p.close();
+                c.drawPath(p, fill);
+                c.drawArc(new RectF(24f, 21f, 45f, 43f), -42f, 84f, false, stroke);
+                c.drawArc(new RectF(16f, 13f, 53f, 51f), -42f, 84f, false, stroke);
+                break;
+
+            case 12: // speaker.slash.fill
+                p = new Path();
+                p.moveTo(11f, 25f);
+                p.lineTo(21f, 25f);
+                p.lineTo(34f, 14f);
+                p.lineTo(34f, 50f);
+                p.lineTo(21f, 39f);
+                p.lineTo(11f, 39f);
+                p.close();
+                c.drawPath(p, fill);
+                c.drawLine(41f, 23f, 53f, 41f, stroke);
+                c.drawLine(53f, 23f, 41f, 41f, stroke);
+                break;
+
+            case 13: // arrow.right
+                c.drawLine(14f, 32f, 48f, 32f, stroke);
+                p = new Path();
+                p.moveTo(35f, 19f);
+                p.lineTo(49f, 32f);
+                p.lineTo(35f, 45f);
                 c.drawPath(p, stroke);
+                break;
+
+            case 14: // chevron.left
+                p = new Path();
+                p.moveTo(40f, 14f);
+                p.lineTo(22f, 32f);
+                p.lineTo(40f, 50f);
+                c.drawPath(p, stroke);
+                break;
+
+            case 15: // chevron.right
+                p = new Path();
+                p.moveTo(24f, 14f);
+                p.lineTo(42f, 32f);
+                p.lineTo(24f, 50f);
+                c.drawPath(p, stroke);
+                break;
+
+            case 16: // location.north.fill (CarPlay navigation arrow tilted slightly)
+                p = new Path();
+                p.moveTo(52f, 32f);
+                p.lineTo(14f, 15f);
+                p.lineTo(23f, 32f);
+                p.lineTo(14f, 49f);
+                p.close();
+                c.drawPath(p, fill);
                 break;
 
             default:

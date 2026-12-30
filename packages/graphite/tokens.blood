@@ -1,0 +1,122 @@
+/// Graphite design system tokens.
+namespace graphite
+
+// ---------- Surface & Ink Colors ----------
+pub fn c_base() -> ui.Color { ui.Color.srgb(0x12u8, 0x12u8, 0x12u8, 1.0) }
+pub fn c_panel() -> ui.Color { ui.Color.srgb(0x20u8, 0x20u8, 0x20u8, 1.0) }
+pub fn c_raised() -> ui.Color { ui.Color.srgb(0x30u8, 0x30u8, 0x30u8, 1.0) }
+pub fn c_raised_pressed() -> ui.Color { ui.Color.srgb(0x3Eu8, 0x3Eu8, 0x3Eu8, 1.0) }
+pub fn c_line() -> ui.Color { ui.Color.srgb(0x48u8, 0x48u8, 0x48u8, 1.0) }
+pub fn c_line_subtle() -> ui.Color { ui.Color.srgb(0xFFu8, 0xFFu8, 0xFFu8, 0.08) }
+pub fn c_ink() -> ui.Color { ui.Color.srgb(0xF7u8, 0xF7u8, 0xF7u8, 1.0) }
+pub fn c_ink_on_light() -> ui.Color { ui.Color.srgb(0x12u8, 0x12u8, 0x12u8, 1.0) }
+pub fn c_quiet() -> ui.Color { ui.Color.srgb(0xBDu8, 0xBDu8, 0xBDu8, 1.0) }
+pub fn c_muted() -> ui.Color { ui.Color.srgb(0x88u8, 0x88u8, 0x88u8, 1.0) }
+pub fn c_silver() -> ui.Color { ui.Color.srgb(0xDAu8, 0xDAu8, 0xDAu8, 1.0) }
+pub fn c_ok() -> ui.Color { ui.Color.srgb(0x9Eu8, 0xD5u8, 0xB0u8, 1.0) }
+pub fn c_danger() -> ui.Color { ui.Color.srgb(0xFFu8, 0xA3u8, 0x9Bu8, 1.0) }
+pub fn c_active() -> ui.Color { ui.Color.srgb(0x49u8, 0x8Bu8, 0xE8u8, 1.0) }
+pub fn c_active_soft() -> ui.Color { ui.Color.srgb(0x49u8, 0x8Bu8, 0xE8u8, 0.28) }
+pub fn c_active_tint() -> ui.Color { ui.Color.srgb(0x21u8, 0x45u8, 0x74u8, 1.0) }
+pub fn c_active_tint_pressed() -> ui.Color { ui.Color.srgb(0x2Bu8, 0x56u8, 0x8Eu8, 1.0) }
+pub fn c_hero_left() -> ui.Color { ui.Color.srgb(0x19u8, 0x37u8, 0x62u8, 1.0) }
+pub fn c_hero_right() -> ui.Color { ui.Color.srgb(0x10u8, 0x22u8, 0x3Cu8, 1.0) }
+pub fn c_hero_badge() -> ui.Color { ui.Color.srgb(0x7Cu8, 0xB3u8, 0xF8u8, 1.0) }
+pub fn c_hero_line() -> ui.Color { ui.Color.srgb(0x69u8, 0xA5u8, 0xF5u8, 0.42) }
+pub fn c_hero_line_dim() -> ui.Color { ui.Color.srgb(0x69u8, 0xA5u8, 0xF5u8, 0.16) }
+pub fn c_hero_dash() -> ui.Color { ui.Color.srgb(0xC6u8, 0xDFu8, 0xFDu8, 0.78) }
+pub fn c_progress_track() -> ui.Color { ui.Color.srgb(0x3Au8, 0x3Au8, 0x3Au8, 1.0) }
+pub fn c_progress_fill() -> ui.Color { ui.Color.srgb(0x73u8, 0xA7u8, 0xF0u8, 1.0) }
+pub fn c_white_pressed() -> ui.Color { ui.Color.srgb(0xDCu8, 0xDCu8, 0xDCu8, 1.0) }
+
+// ---------- Spacing & Radii ----------
+pub const SPACE_UNIT: f32 = 4.0
+pub const SPACE_TOOLBAR: f32 = 12.0
+pub const SPACE_GAP: f32 = 16.0
+pub const SPACE_EDGE: f32 = 24.0
+pub const SPACE_BUTTON: f32 = 56.0
+pub const SPACE_TOUCH: f32 = 64.0
+
+pub const RADIUS_CONTROL: f32 = 14.0
+pub const RADIUS_PANEL: f32 = 22.0
+
+pub const SCREEN_W: f32 = 1024.0
+pub const SCREEN_H: f32 = 600.0
+
+// ---------- Type Scale (Inter 500/600 & JetBrains Mono) ----------
+pub const TEXT_META: f32 = 16.0
+pub const TEXT_BODY: f32 = 20.0
+pub const TEXT_TITLE: f32 = 24.0
+pub const TEXT_HEADING: f32 = 32.0
+pub const TEXT_DISPLAY: f32 = 44.0
+
+pub fn font_meta() -> ui.Font {
+    ui.Font.sized(TEXT_META, ui.FACE_MEDIUM)
+}
+
+pub fn font_body() -> ui.Font {
+    ui.Font.sized(TEXT_BODY, ui.FACE_MEDIUM)
+}
+
+pub fn font_body_strong() -> ui.Font {
+    ui.Font.sized(TEXT_BODY, ui.FACE_SEMIBOLD)
+}
+
+pub fn font_title() -> ui.Font {
+    ui.Font {
+        scale: TEXT_TITLE / 13.0
+        size_pt: TEXT_TITLE
+        face: ui.FACE_SEMIBOLD
+        explicit_face: true
+        letter_spacing: -0.02 * TEXT_TITLE
+    }
+}
+
+pub fn font_heading() -> ui.Font {
+    ui.Font {
+        scale: TEXT_HEADING / 13.0
+        size_pt: TEXT_HEADING
+        face: ui.FACE_SEMIBOLD
+        explicit_face: true
+        letter_spacing: -0.03 * TEXT_HEADING
+    }
+}
+
+pub fn font_display() -> ui.Font {
+    ui.Font {
+        scale: TEXT_DISPLAY / 13.0
+        size_pt: TEXT_DISPLAY
+        face: ui.FACE_SEMIBOLD
+        explicit_face: true
+        tabular_digits: true
+        letter_spacing: -0.03 * TEXT_DISPLAY
+    }
+}
+
+pub fn font_mono(size_pt: f32) -> ui.Font {
+    ui.Font {
+        scale: size_pt / 13.0
+        size_pt
+        face: ui.FACE_TABULAR_MONO
+        explicit_face: true
+        tabular_digits: true
+    }
+}
+
+// ---------- Canonical Icon Names (SF Symbols on macOS + GLES2 atlas on Android) ----------
+pub const ICON_WIFI: str = "wifi"
+pub const ICON_BLUETOOTH: str = "bluetooth"
+pub const ICON_MOON: str = "moon"
+pub const ICON_APPS: str = "square.grid.2x2"
+pub const ICON_SETTINGS: str = "gearshape"
+pub const ICON_POWER: str = "power"
+pub const ICON_PLAY: str = "play.fill"
+pub const ICON_PAUSE: str = "pause.fill"
+pub const ICON_PREV: str = "backward.end.fill"
+pub const ICON_NEXT: str = "forward.end.fill"
+pub const ICON_VOLUME: str = "speaker.wave.2.fill"
+pub const ICON_MUTE: str = "speaker.slash.fill"
+pub const ICON_ARROW_RIGHT: str = "arrow.right"
+pub const ICON_CHEVRON_LEFT: str = "chevron.left"
+pub const ICON_CHEVRON_RIGHT: str = "chevron.right"
+pub const ICON_NAV_ARROW: str = "location.north.fill"

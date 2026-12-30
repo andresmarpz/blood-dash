@@ -1,5 +1,0 @@
-Package {
-    name: "prim"
-    caps: []
-    deps: []
-}

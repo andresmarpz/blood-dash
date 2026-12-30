@@ -4,6 +4,35 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/build"
 ANDROID_DIR="$ROOT/android"
+ASSETS_DIR="$ROOT/assets"
+
+# Parse optional flags:
+#   --fast            Fast dev build: arm64-v8a only (lifan320 emulator) with -Os
+#   --abi <abi>       Build only one ABI (arm64-v8a or armeabi-v7a)
+#   --opt <flag>      Override optimization flag (-O3, -Os, -O2)
+TARGET_ABIS=("arm64-v8a" "armeabi-v7a")
+OPT_FLAG="-O3"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --fast)
+            TARGET_ABIS=("arm64-v8a")
+            OPT_FLAG="-Os"
+            shift
+            ;;
+        --abi)
+            TARGET_ABIS=("$2")
+            shift 2
+            ;;
+        --opt)
+            OPT_FLAG="$2"
+            shift 2
+            ;;
+        *)
+            echo "unknown arg: $1" >&2
+            exit 1
+            ;;
+    esac
+done
 
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 NDK="${ANDROID_NDK_HOME:-}"
@@ -47,13 +76,14 @@ if [ ! -x "$TOOLCHAIN/aarch64-linux-android25-clang" ]; then
 fi
 CC_ARM64="$TOOLCHAIN/aarch64-linux-android25-clang"
 CC_ARMV7="$TOOLCHAIN/armv7a-linux-androideabi25-clang"
+STRIP="$TOOLCHAIN/llvm-strip"
 
 AAPT2="$BUILD_TOOLS/aapt2"
 D8="$BUILD_TOOLS/d8"
 ZIPALIGN="$BUILD_TOOLS/zipalign"
 APKSIGNER="$BUILD_TOOLS/apksigner"
 
-for tool in "$BLOOD" "$WASM2C" "$CC_ARM64" "$CC_ARMV7" "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER" "$JAVAC" "$KEYTOOL"; do
+for tool in "$BLOOD" "$WASM2C" "$CC_ARM64" "$CC_ARMV7" "$STRIP" "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER" "$JAVAC" "$KEYTOOL"; do
     if [ ! -x "$tool" ]; then
         echo "missing tool: $tool" >&2
         exit 1
@@ -66,7 +96,7 @@ fi
 
 mkdir -p "$BUILD"
 
-# 1. Compile Blood core to wasm and convert to C with wasm2c.
+# 1. Compile Blood core to wasm32 and convert to C with wasm2c.
 CORE_WASM="$BUILD/core.wasm"
 NEW_WASM="$BUILD/core.wasm.new"
 ( cd "$ROOT" && "$BLOOD" build core.main --target wasm32-unknown-unknown --emit cdylib -o "$NEW_WASM" >/dev/null )
@@ -80,9 +110,9 @@ if [ ! -f "$BUILD/core_wasm.c" ] || [ ! -f "$BUILD/core_wasm.h" ] || [ "$CORE_WA
     "$WASM2C" "$CORE_WASM" -n blood_dash -o "$BUILD/core_wasm.c"
 fi
 
-# 2. Compile the JNI native library for both ABIs.
+# 2. Compile the JNI native library for requested ABIs.
 COMMON_FLAGS=(
-    -O3 -fPIC -DNDEBUG
+    "$OPT_FLAG" -fPIC -DNDEBUG
     -DWASM_RT_USE_MMAP=0
     "-I$BUILD"
     "-I$ANDROID_DIR/jni"
@@ -116,12 +146,19 @@ build_abi() {
 
     lib="$libdir/libblood_dash.so"
     if [ ! -f "$lib" ] || [ "$host_obj" -nt "$lib" ] || [ "$core_obj" -nt "$lib" ] || [ "$objdir/wasm-rt-impl.o" -nt "$lib" ] || [ "$objdir/wasm-rt-mem-impl.o" -nt "$lib" ]; then
-        "$cc" -shared -o "$lib" "$host_obj" "$core_obj" "$objdir/wasm-rt-impl.o" "$objdir/wasm-rt-mem-impl.o" -lGLESv2 -llog -lm
+        "$cc" -shared -o "$lib.unstripped" "$host_obj" "$core_obj" "$objdir/wasm-rt-impl.o" "$objdir/wasm-rt-mem-impl.o" -lGLESv2 -llog -lm
+        "$STRIP" --strip-unneeded "$lib.unstripped" -o "$lib"
+        rm -f "$lib.unstripped"
     fi
 }
 
-build_abi arm64-v8a "$CC_ARM64"
-build_abi armeabi-v7a "$CC_ARMV7"
+for abi in "${TARGET_ABIS[@]}"; do
+    case "$abi" in
+        arm64-v8a)   build_abi arm64-v8a "$CC_ARM64" ;;
+        armeabi-v7a) build_abi armeabi-v7a "$CC_ARMV7" ;;
+        *) echo "unsupported abi: $abi" >&2; exit 1 ;;
+    esac
+done
 
 # 3. Compile and dex the Java activity.
 CLASSES="$BUILD/classes"
@@ -172,41 +209,33 @@ if [ ! -f "$KEYSTORE" ]; then
 fi
 
 FINAL_APK="$BUILD/blood-dash.apk"
-NEED_APK=0
-if [ ! -f "$FINAL_APK" ]; then
-    NEED_APK=1
-fi
-for input in "$ANDROID_DIR/AndroidManifest.xml" "$DEX_DIR/classes.dex" \
-             "$BUILD/lib/arm64-v8a/libblood_dash.so" \
-             "$BUILD/lib/armeabi-v7a/libblood_dash.so" "$KEYSTORE"; do
-    if [ ! -f "$input" ] || [ "$input" -nt "$FINAL_APK" ]; then
-        NEED_APK=1
-    fi
+BASE_APK="$BUILD/base.apk"
+"$AAPT2" link -o "$BASE_APK" \
+    --manifest "$ANDROID_DIR/AndroidManifest.xml" \
+    -I "$PLATFORM_JAR" \
+    --min-sdk-version 25 --target-sdk-version 25
+
+STAGE="$BUILD/apk-stage"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+cp "$DEX_DIR/classes.dex" "$STAGE/classes.dex"
+for abi in "${TARGET_ABIS[@]}"; do
+    mkdir -p "$STAGE/lib/$abi"
+    cp "$BUILD/lib/$abi/libblood_dash.so" "$STAGE/lib/$abi/"
 done
-
-if [ "$NEED_APK" = "1" ]; then
-    BASE_APK="$BUILD/base.apk"
-    "$AAPT2" link -o "$BASE_APK" \
-        --manifest "$ANDROID_DIR/AndroidManifest.xml" \
-        -I "$PLATFORM_JAR" \
-        --min-sdk-version 25 --target-sdk-version 25
-
-    STAGE="$BUILD/apk-stage"
-    rm -rf "$STAGE"
-    mkdir -p "$STAGE/lib/arm64-v8a" "$STAGE/lib/armeabi-v7a"
-    cp "$DEX_DIR/classes.dex" "$STAGE/classes.dex"
-    cp "$BUILD/lib/arm64-v8a/libblood_dash.so" "$STAGE/lib/arm64-v8a/"
-    cp "$BUILD/lib/armeabi-v7a/libblood_dash.so" "$STAGE/lib/armeabi-v7a/"
-
-    UNSIGNED="$BUILD/blood-dash-unsigned.apk"
-    ALIGNED="$BUILD/blood-dash-aligned.apk"
-    cp "$BASE_APK" "$UNSIGNED"
-    ( cd "$STAGE" && zip -q -r -X "$UNSIGNED" classes.dex lib )
-    "$ZIPALIGN" -f -p 4 "$UNSIGNED" "$ALIGNED"
-    "$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
-        --ks-key-alias androiddebugkey \
-        --v1-signing-enabled true --v2-signing-enabled true \
-        --out "$FINAL_APK" "$ALIGNED"
+if [ -d "$ASSETS_DIR" ]; then
+    cp -R "$ASSETS_DIR" "$STAGE/assets"
 fi
 
+UNSIGNED="$BUILD/blood-dash-unsigned.apk"
+ALIGNED="$BUILD/blood-dash-aligned.apk"
+cp "$BASE_APK" "$UNSIGNED"
+( cd "$STAGE" && zip -q -r -X "$UNSIGNED" . )
+"$ZIPALIGN" -f -p 4 "$UNSIGNED" "$ALIGNED"
+"$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
+    --ks-key-alias androiddebugkey \
+    --v1-signing-enabled true --v2-signing-enabled true \
+    --out "$FINAL_APK" "$ALIGNED"
+
+ls -lh "$FINAL_APK"
 echo "APK: $FINAL_APK"
