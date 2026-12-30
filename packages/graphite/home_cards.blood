@@ -98,166 +98,49 @@ priv fn fmt_tenths(v: f32) -> str {
     "${whole}.${frac}"
 }
 
-// ---------- Vector Icon Primitives (Metal & GLES2 parity) ----------
-priv fn draw_rect_solid(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, color: ui.Color) {
-    let a = ui.canvas.Pt.new(x0, y0)
-    let b = ui.canvas.Pt.new(x1, y0)
-    let d = ui.canvas.Pt.new(x1, y1)
-    let e = ui.canvas.Pt.new(x0, y1)
-    c.tri_solid(a, b, d, color, 0u32)
-    c.tri_solid(a, d, e, color, 0u32)
+// ---------- Vector Icon Primitives (Phosphor Icons) ----------
+pub fn draw_nav_arrow(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    draw_phosphor_ctx(mut c, PhosphorIcon.NavigationArrow, size, color)
 }
 
-priv fn draw_nav_arrow(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    // North-east navigation arrow split along the center spine for a crisp notch.
-    let tip = ui.canvas.Pt.new(19.5 * s, 4.5 * s)
-    let left = ui.canvas.Pt.new(4.0 * s, 11.2 * s)
-    let notch = ui.canvas.Pt.new(11.3 * s, 12.7 * s)
-    let bottom = ui.canvas.Pt.new(12.8 * s, 20.0 * s)
-    c.tri_solid(tip, left, notch, color, 0u32)
-    c.tri_solid(tip, notch, bottom, color, 0u32)
-}
-
-priv fn draw_alert_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    let st = ui.canvas.StrokeStyle {
-        width: std.f32.max(2.0, 2.4 * s)
-        ink: color
-        caps: ui.CAP_ROUND
-    }
-    let top = ui.canvas.Pt.new(12.0 * s, 3.8 * s)
-    let bl = ui.canvas.Pt.new(3.6 * s, 19.6 * s)
-    let br = ui.canvas.Pt.new(20.4 * s, 19.6 * s)
-    c.line(top, bl, st)
-    c.line(bl, br, st)
-    c.line(br, top, st)
-    c.line(ui.canvas.Pt.new(12.0 * s, 9.6 * s), ui.canvas.Pt.new(12.0 * s, 14.0 * s), st)
-    c.line(ui.canvas.Pt.new(12.0 * s, 16.9 * s), ui.canvas.Pt.new(12.0 * s, 17.1 * s), st)
+pub fn draw_alert_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    draw_phosphor_ctx(mut c, PhosphorIcon.Warning, size, color)
 }
 
 priv fn draw_arrow_right(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    let st = ui.canvas.StrokeStyle {
-        width: std.f32.max(2.0, 2.5 * s)
-        ink: color
-        caps: ui.CAP_ROUND
-    }
-    c.line(ui.canvas.Pt.new(4.5 * s, 12.0 * s), ui.canvas.Pt.new(19.0 * s, 12.0 * s), st)
-    c.line(ui.canvas.Pt.new(13.0 * s, 6.0 * s), ui.canvas.Pt.new(19.2 * s, 12.0 * s), st)
-    c.line(ui.canvas.Pt.new(13.0 * s, 18.0 * s), ui.canvas.Pt.new(19.2 * s, 12.0 * s), st)
+    draw_phosphor_ctx(mut c, PhosphorIcon.ArrowRight, size, color)
 }
 
-priv fn draw_refresh_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    let st = ui.canvas.StrokeStyle {
-        width: std.f32.max(2.0, 2.4 * s)
-        ink: color
-        caps: ui.CAP_ROUND
-    }
-    let ctr = ui.canvas.Pt.new(12.0 * s, 12.0 * s)
-    c.arc(ctr, 7.2 * s, -0.45, 4.45, st)
-    c.line(ui.canvas.Pt.new(18.6 * s, 4.4 * s), ui.canvas.Pt.new(18.6 * s, 9.2 * s), st)
-    c.line(ui.canvas.Pt.new(14.0 * s, 9.2 * s), ui.canvas.Pt.new(18.6 * s, 9.2 * s), st)
+pub fn draw_refresh_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
+    draw_phosphor_ctx(mut c, PhosphorIcon.ArrowClockwise, size, color)
 }
 
 priv fn draw_bluetooth_rune(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    let st = ui.canvas.StrokeStyle {
-        width: std.f32.max(1.6, 2.0 * s)
-        ink: color
-        caps: ui.CAP_ROUND
-    }
-    let cx = 12.0 * s
-    c.line(ui.canvas.Pt.new(cx, 3.5 * s), ui.canvas.Pt.new(cx, 20.5 * s), st)
-    c.line(ui.canvas.Pt.new(cx, 3.5 * s), ui.canvas.Pt.new(17.5 * s, 8.2 * s), st)
-    c.line(ui.canvas.Pt.new(17.5 * s, 8.2 * s), ui.canvas.Pt.new(6.5 * s, 16.0 * s), st)
-    c.line(ui.canvas.Pt.new(cx, 20.5 * s), ui.canvas.Pt.new(17.5 * s, 15.8 * s), st)
-    c.line(ui.canvas.Pt.new(17.5 * s, 15.8 * s), ui.canvas.Pt.new(6.5 * s, 8.0 * s), st)
+    draw_phosphor_ctx(mut c, PhosphorIcon.Bluetooth, size, color)
 }
 
 priv fn draw_play_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    c.tri_solid(
-        ui.canvas.Pt.new(6.5 * s, 4.2 * s),
-        ui.canvas.Pt.new(19.8 * s, 12.0 * s),
-        ui.canvas.Pt.new(6.5 * s, 19.8 * s),
-        color,
-        0u32,
-    )
+    draw_phosphor_ctx(mut c, PhosphorIcon.Play, size, color)
 }
 
 priv fn draw_pause_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    draw_rect_solid(mut c, 6.2 * s, 4.5 * s, 10.2 * s, 19.5 * s, color)
-    draw_rect_solid(mut c, 13.8 * s, 4.5 * s, 17.8 * s, 19.5 * s, color)
+    draw_phosphor_ctx(mut c, PhosphorIcon.Pause, size, color)
 }
 
 priv fn draw_prev_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    draw_rect_solid(mut c, 4.8 * s, 5.2 * s, 7.6 * s, 18.8 * s, color)
-    c.tri_solid(
-        ui.canvas.Pt.new(19.2 * s, 5.0 * s),
-        ui.canvas.Pt.new(8.6 * s, 12.0 * s),
-        ui.canvas.Pt.new(19.2 * s, 19.0 * s),
-        color,
-        0u32,
-    )
+    draw_phosphor_ctx(mut c, PhosphorIcon.SkipBack, size, color)
 }
 
 priv fn draw_next_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    draw_rect_solid(mut c, 16.4 * s, 5.2 * s, 19.2 * s, 18.8 * s, color)
-    c.tri_solid(
-        ui.canvas.Pt.new(4.8 * s, 5.0 * s),
-        ui.canvas.Pt.new(15.4 * s, 12.0 * s),
-        ui.canvas.Pt.new(4.8 * s, 19.0 * s),
-        color,
-        0u32,
-    )
-}
-
-priv fn draw_speaker_body(mut c: ui.canvas.Ctx, s: f32, color: ui.Color) {
-    draw_rect_solid(mut c, 3.2 * s, 8.8 * s, 7.6 * s, 15.2 * s, color)
-    c.tri_solid(
-        ui.canvas.Pt.new(6.8 * s, 8.8 * s),
-        ui.canvas.Pt.new(12.2 * s, 4.8 * s),
-        ui.canvas.Pt.new(12.2 * s, 19.2 * s),
-        color,
-        0u32,
-    )
-    c.tri_solid(
-        ui.canvas.Pt.new(6.8 * s, 8.8 * s),
-        ui.canvas.Pt.new(12.2 * s, 19.2 * s),
-        ui.canvas.Pt.new(6.8 * s, 15.2 * s),
-        color,
-        0u32,
-    )
+    draw_phosphor_ctx(mut c, PhosphorIcon.SkipForward, size, color)
 }
 
 priv fn draw_volume_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    draw_speaker_body(mut c, s, color)
-    let st = ui.canvas.StrokeStyle {
-        width: std.f32.max(1.8, 2.1 * s)
-        ink: color
-        caps: ui.CAP_ROUND
-    }
-    let ctr = ui.canvas.Pt.new(12.2 * s, 12.0 * s)
-    c.arc(ctr, 3.9 * s, -0.78, 0.78, st)
-    c.arc(ctr, 7.2 * s, -0.82, 0.82, st)
+    draw_phosphor_ctx(mut c, PhosphorIcon.SpeakerHigh, size, color)
 }
 
 priv fn draw_mute_icon(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    draw_speaker_body(mut c, s, color)
-    let st = ui.canvas.StrokeStyle {
-        width: std.f32.max(1.9, 2.2 * s)
-        ink: color
-        caps: ui.CAP_ROUND
-    }
-    c.line(ui.canvas.Pt.new(15.2 * s, 8.8 * s), ui.canvas.Pt.new(20.8 * s, 15.2 * s), st)
-    c.line(ui.canvas.Pt.new(20.8 * s, 8.8 * s), ui.canvas.Pt.new(15.2 * s, 15.2 * s), st)
+    draw_phosphor_ctx(mut c, PhosphorIcon.SpeakerX, size, color)
 }
 
 // ---------- 1. HomeProjection ----------

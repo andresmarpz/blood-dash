@@ -1,0 +1,505 @@
+/// Visual icon sprite sheet & golden verification harness for `blood-dash`.
+/// Renders EVERY vector icon in `graphite` and `core` at large inspection scale inside
+/// labeled, bordered cells so broken geometry, misaligned arrowheads, or clipped strokes
+/// are immediately visible.
+///
+/// Render headless PNG:
+///   ./scripts/icon-sheet.sh [out.png]
+namespace icon_sheet
+
+@derive(Copy, Eq)
+priv enum SheetMsg {
+    Noop
+}
+
+priv struct SheetModel {}
+
+priv fn sheet_on(mut _m: SheetModel, move _msg: SheetMsg, mut _cmds: ui.Cmds<SheetMsg>) {}
+
+priv fn cell_card_style(mut v: ui.View<SheetMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0x1Cu8, 0x1Cu8, 0x1Cu8, 1.0))
+        border_w: 1.0
+        border: .Some(ui.Color.srgb(0x30u8, 0x30u8, 0x30u8, 1.0))
+        radius: 12.0
+        pad: ui.Insets.xy(8.0, 8.0)
+    })
+}
+
+priv fn icon_frame_style(mut v: ui.View<SheetMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0x12u8, 0x12u8, 0x12u8, 1.0))
+        border_w: 1.0
+        border: .Some(ui.Color.srgb(0x28u8, 0x28u8, 0x28u8, 1.0))
+        radius: 8.0
+    })
+}
+
+priv fn cell_label_style(mut v: ui.View<SheetMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(graphite.c_silver())
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+}
+
+priv fn section_heading_style(mut v: ui.View<SheetMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(graphite.c_active())
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+}
+
+priv fn icon_cell(
+    mut v: ui.View<SheetMsg>,
+    key: str,
+    label: str,
+    body: (mut ui.View<SheetMsg>) -> (),
+) {
+    let card_st = cell_card_style(mut v)
+    let frame_st = icon_frame_style(mut v)
+    let lbl_st = cell_label_style(mut v)
+    v.col(
+        key,
+        ui.Box {
+            w: .Fixed { pt: 112.0 }
+            h: .Fixed { pt: 88.0 }
+            gap: 6.0
+            align: .Center
+            justify: .Center
+            style: card_st
+        },
+    ) { mut v =>
+        v.row(
+            "frame",
+            ui.Box {
+                w: .Fixed { pt: 52.0 }
+                h: .Fixed { pt: 52.0 }
+                align: .Center
+                justify: .Center
+                style: frame_st
+            },
+        ) { mut v =>
+            body(mut v)
+        }
+        v.text("lbl", label, lbl_st)
+    }
+}
+
+priv fn graphite_icon_cell(
+    mut v: ui.View<SheetMsg>,
+    key: str,
+    label: str,
+    icon: graphite.GraphiteIcon,
+) {
+    let card_st = cell_card_style(mut v)
+    let frame_st = icon_frame_style(mut v)
+    let lbl_st = cell_label_style(mut v)
+    v.col(
+        key,
+        ui.Box {
+            w: .Fixed { pt: 112.0 }
+            h: .Fixed { pt: 88.0 }
+            gap: 6.0
+            align: .Center
+            justify: .Center
+            style: card_st
+        },
+    ) { mut v =>
+        v.row(
+            "frame",
+            ui.Box {
+                w: .Fixed { pt: 52.0 }
+                h: .Fixed { pt: 52.0 }
+                align: .Center
+                justify: .Center
+                style: frame_st
+            },
+        ) { mut v =>
+            graphite.action_icon(mut v, "ic", icon, 44.0, graphite.c_ink())
+        }
+        v.text("lbl", label, lbl_st)
+    }
+}
+
+priv fn rail_icon_cell(
+    mut v: ui.View<SheetMsg>,
+    key: str,
+    label: str,
+    sec: graphite.SettingsSection,
+) {
+    let card_st = cell_card_style(mut v)
+    let frame_st = icon_frame_style(mut v)
+    let lbl_st = cell_label_style(mut v)
+    v.col(
+        key,
+        ui.Box {
+            w: .Fixed { pt: 112.0 }
+            h: .Fixed { pt: 88.0 }
+            gap: 6.0
+            align: .Center
+            justify: .Center
+            style: card_st
+        },
+    ) { mut v =>
+        v.row(
+            "frame",
+            ui.Box {
+                w: .Fixed { pt: 52.0 }
+                h: .Fixed { pt: 52.0 }
+                align: .Center
+                justify: .Center
+                style: frame_st
+            },
+        ) { mut v =>
+            graphite.draw_rail_icon_sized(mut v, "ic", sec, 44.0, graphite.c_ink())
+        }
+        v.text("lbl", label, lbl_st)
+    }
+}
+
+priv fn power_icon_cell(
+    mut v: ui.View<SheetMsg>,
+    key: str,
+    label: str,
+    act: graphite.PowerAction,
+) {
+    let card_st = cell_card_style(mut v)
+    let frame_st = icon_frame_style(mut v)
+    let lbl_st = cell_label_style(mut v)
+    v.col(
+        key,
+        ui.Box {
+            w: .Fixed { pt: 112.0 }
+            h: .Fixed { pt: 88.0 }
+            gap: 6.0
+            align: .Center
+            justify: .Center
+            style: card_st
+        },
+    ) { mut v =>
+        v.row(
+            "frame",
+            ui.Box {
+                w: .Fixed { pt: 52.0 }
+                h: .Fixed { pt: 52.0 }
+                align: .Center
+                justify: .Center
+                style: frame_st
+            },
+        ) { mut v =>
+            graphite.containers_power_icon(mut v, "ic", act, 44.0, graphite.c_ink())
+        }
+        v.text("lbl", label, lbl_st)
+    }
+}
+
+priv fn root_icon_cell(
+    mut v: ui.View<SheetMsg>,
+    key: str,
+    label: str,
+    root: core.StorageRoot,
+) {
+    let card_st = cell_card_style(mut v)
+    let frame_st = icon_frame_style(mut v)
+    let lbl_st = cell_label_style(mut v)
+    v.col(
+        key,
+        ui.Box {
+            w: .Fixed { pt: 112.0 }
+            h: .Fixed { pt: 88.0 }
+            gap: 6.0
+            align: .Center
+            justify: .Center
+            style: card_st
+        },
+    ) { mut v =>
+        v.row(
+            "frame",
+            ui.Box {
+                w: .Fixed { pt: 52.0 }
+                h: .Fixed { pt: 52.0 }
+                align: .Center
+                justify: .Center
+                style: frame_st
+            },
+        ) { mut v =>
+            core.draw_root_icon(mut v, "ic", root, 44.0, graphite.c_ink())
+        }
+        v.text("lbl", label, lbl_st)
+    }
+}
+
+priv fn file_kind_cell(
+    mut v: ui.View<SheetMsg>,
+    key: str,
+    label: str,
+    kind: core.FileKind,
+) {
+    let card_st = cell_card_style(mut v)
+    let frame_st = icon_frame_style(mut v)
+    let lbl_st = cell_label_style(mut v)
+    v.col(
+        key,
+        ui.Box {
+            w: .Fixed { pt: 112.0 }
+            h: .Fixed { pt: 88.0 }
+            gap: 6.0
+            align: .Center
+            justify: .Center
+            style: card_st
+        },
+    ) { mut v =>
+        v.row(
+            "frame",
+            ui.Box {
+                w: .Fixed { pt: 52.0 }
+                h: .Fixed { pt: 52.0 }
+                align: .Center
+                justify: .Center
+                style: frame_st
+            },
+        ) { mut v =>
+            core.draw_file_kind_icon(mut v, "ic", kind, 44.0)
+        }
+        v.text("lbl", label, lbl_st)
+    }
+}
+
+priv fn draw_sheet(_m: SheetModel, mut v: ui.View<SheetMsg>) {
+    let root_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        pad: ui.Insets.all(16.0)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let hdr_st = section_heading_style(mut v)
+
+    v.col("sheet", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        v.text("title", "blood-dash · Vector Icon Sprite Sheet (44px)", title_st)
+
+        // Row 1 & 2: GraphiteIcon (21 icons)
+        v.text("h_gi", "GraphiteIcon (buttons.blood)", hdr_st)
+        v.row("gi_r1", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            graphite_icon_cell(mut v, "wifi", "WiFi", .WiFi)
+            graphite_icon_cell(mut v, "bt", "Bluetooth", .Bluetooth)
+            graphite_icon_cell(mut v, "sleep", "Sleep", .Sleep)
+            graphite_icon_cell(mut v, "apps", "Apps", .Apps)
+            graphite_icon_cell(mut v, "settings", "Settings", .Settings)
+            graphite_icon_cell(mut v, "power", "Power", .Power)
+            graphite_icon_cell(mut v, "carplay", "CarPlay", .CarPlay)
+            graphite_icon_cell(mut v, "restart", "Restart", .Restart)
+            graphite_icon_cell(mut v, "shutdown", "ShutDown", .ShutDown)
+            graphite_icon_cell(mut v, "screenoff", "ScreenOff", .ScreenOff)
+            graphite_icon_cell(mut v, "chevl", "ChevronLeft", .ChevronLeft)
+        }
+        v.row("gi_r2", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            graphite_icon_cell(mut v, "chevr", "ChevronRight", .ChevronRight)
+            graphite_icon_cell(mut v, "arrowr", "ArrowRight", .ArrowRight)
+            graphite_icon_cell(mut v, "check", "Check", .Check)
+            graphite_icon_cell(mut v, "vol", "Volume", .Volume)
+            graphite_icon_cell(mut v, "mute", "Mute", .Mute)
+            graphite_icon_cell(mut v, "bright", "Brightness", .Brightness)
+            graphite_icon_cell(mut v, "play", "Play", .Play)
+            graphite_icon_cell(mut v, "pause", "Pause", .Pause)
+            graphite_icon_cell(mut v, "prev", "Prev", .Prev)
+            graphite_icon_cell(mut v, "next", "Next", .Next)
+        }
+
+        // Row 3: Settings Rail (6) + PowerAction (3) + HomeCard specials (3)
+        v.text("h_nav_pwr", "Settings Rail (navigation.blood) · PowerAction (containers.blood) · HomeCard (home_cards.blood)", hdr_st)
+        v.row("nav_r", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            rail_icon_cell(mut v, "r_drv", "Rail:Driving", .Driving)
+            rail_icon_cell(mut v, "r_con", "Rail:Connect", .Connections)
+            rail_icon_cell(mut v, "r_snd", "Rail:SoundEQ", .SoundEq)
+            rail_icon_cell(mut v, "r_dsp", "Rail:Display", .Display)
+            rail_icon_cell(mut v, "r_sys", "Rail:System", .System)
+            rail_icon_cell(mut v, "r_abt", "Rail:About", .About)
+            power_icon_cell(mut v, "p_scr", "Pwr:ScreenOff", .ScreenOff)
+            power_icon_cell(mut v, "p_rst", "Pwr:RestartSys", .RestartSystem)
+            power_icon_cell(mut v, "p_shd", "Pwr:ShutDown", .ShutDown)
+            icon_cell(mut v, "hc_nav", "HC:NavArrow") { mut v =>
+                v.canvas_static("ic", ui.Size.new(44.0, 44.0)) { mut c =>
+                    graphite.draw_nav_arrow(mut c, 44.0, graphite.c_ink())
+                }
+            }
+            icon_cell(mut v, "hc_alrt", "HC:Alert") { mut v =>
+                v.canvas_static("ic", ui.Size.new(44.0, 44.0)) { mut c =>
+                    graphite.draw_alert_icon(mut c, 44.0, ui.Color.srgb(0xFFu8, 0x9Au8, 0x94u8, 1.0))
+                }
+            }
+            icon_cell(mut v, "hc_ref", "HC:Refresh") { mut v =>
+                v.canvas_static("ic", ui.Size.new(44.0, 44.0)) { mut c =>
+                    graphite.draw_refresh_icon(mut c, 44.0, graphite.c_ink())
+                }
+            }
+        }
+
+        // Row 4: Files Root Icons (6) + File Kind Icons (6)
+        v.text("h_files", "Files Storage Roots & File Kinds (files_view.blood)", hdr_st)
+        v.row("files_r", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            root_icon_cell(mut v, "rt_int", "Root:Internal", .Internal)
+            root_icon_cell(mut v, "rt_usb", "Root:USB", .UsbDrive)
+            root_icon_cell(mut v, "rt_dl", "Root:Downld", .Downloads)
+            root_icon_cell(mut v, "rt_aud", "Root:Audio", .Audio)
+            root_icon_cell(mut v, "rt_vid", "Root:Videos", .Videos)
+            root_icon_cell(mut v, "rt_img", "Root:Images", .Images)
+            file_kind_cell(mut v, "fk_dir", "File:Folder", .Folder)
+            file_kind_cell(mut v, "fk_aud", "File:Audio", .Audio)
+            file_kind_cell(mut v, "fk_vid", "File:Video", .Video)
+            file_kind_cell(mut v, "fk_img", "File:Image", .Image)
+            file_kind_cell(mut v, "fk_pls", "File:Playlist", .Playlist)
+            file_kind_cell(mut v, "fk_oth", "File:Other", .Other)
+        }
+
+        // Row 5: Files Toolbar Icons (5) + App Keys (12 compact 64px tiles)
+        v.text("h_apps", "Files Toolbar & Launcher App Keys (navigation.blood)", hdr_st)
+        v.row("toolbar_r", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            icon_cell(mut v, "ft_srch", "Files:Search") { mut v =>
+                core.draw_files_search_icon(mut v, "ic", graphite.c_ink())
+            }
+            icon_cell(mut v, "ft_sa", "Files:SortAsc") { mut v =>
+                core.draw_sort_icon(mut v, "ic", true, graphite.c_ink())
+            }
+            icon_cell(mut v, "ft_sd", "Files:SortDsc") { mut v =>
+                core.draw_sort_icon(mut v, "ic", false, graphite.c_ink())
+            }
+            icon_cell(mut v, "ft_sel", "Files:Select") { mut v =>
+                core.draw_select_icon(mut v, "ic", graphite.c_ink())
+            }
+            icon_cell(mut v, "ft_chk", "Files:Checked") { mut v =>
+                core.draw_row_checkbox(mut v, "ic", true)
+            }
+            icon_cell(mut v, "ft_uch", "Files:Unchk") { mut v =>
+                core.draw_row_checkbox(mut v, "ic", false)
+            }
+        }
+        v.row("apps_r", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            let apps = graphite.all_apps()
+            let i: u64 = 0u64
+            while i < 12u64 {
+                let id = apps[i]
+                let k = graphite.app_key_name(id)
+                graphite.app_key(mut v, k, id, 76.0, SheetMsg.Noop)
+                i += 1u64
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.app.run(
+            "Blood Dash · Icon Sprite Sheet",
+            1460.0,
+            780.0,
+            SheetModel {},
+            draw_sheet,
+            sheet_on,
+        )
+    }
+}
+
+// ---------- Automated Icon Geometry & Sprite Sheet Golden Tests ----------
+
+priv fn assert_in_box(x: f32, y: f32, w: f32, h: f32) {
+    assert std.f32.is_finite(x) && std.f32.is_finite(y)
+    assert x >= -0.5 && x <= w + 0.5
+    assert y >= -0.5 && y <= h + 0.5
+}
+
+priv fn assert_fb_geometry_valid(fb: ui.engine.FrameBuffers, w: f32, h: f32) {
+    assert fb.icons.len() == 0u64
+    assert fb.strokes.len() + fb.tris.len() > 0u64
+
+    let si: u64 = 0u64
+    while si < fb.strokes.len() {
+        let st = fb.strokes[si]
+        let meta = std.simd.u32x4.to_array(st.meta)
+        let ctrl = std.simd.f32x4.to_array(st.ctrl)
+        let end_w = std.simd.f32x4.to_array(st.end_w)
+        let kind = meta[3u64] & 3u32
+        if kind == 2u32 {
+            // Arc: ctrl[0..2] = center, end_w[0] = radius
+            let cx = ctrl[0u64]
+            let cy = ctrl[1u64]
+            let r = end_w[0u64]
+            assert std.f32.is_finite(cx) && std.f32.is_finite(cy) && std.f32.is_finite(r)
+            assert r >= 0.0
+            assert cx >= -w && cx <= w * 2.0
+            assert cy >= -h && cy <= h * 2.0
+        } else {
+            // Line or quadratic Bezier: ctrl[0..2] = start, end_w[0..2] = end
+            assert_in_box(ctrl[0u64], ctrl[1u64], w, h)
+            assert_in_box(end_w[0u64], end_w[1u64], w, h)
+            if kind == 1u32 {
+                assert_in_box(ctrl[2u64], ctrl[3u64], w, h)
+            }
+        }
+        si += 1u64
+    }
+
+    let ti: u64 = 0u64
+    while ti < fb.tris.len() {
+        let tr = fb.tris[ti]
+        let a = std.simd.f32x2.to_array(tr.a)
+        let b = std.simd.f32x2.to_array(tr.b)
+        let c = std.simd.f32x2.to_array(tr.c)
+        assert_in_box(a[0u64], a[1u64], w, h)
+        assert_in_box(b[0u64], b[1u64], w, h)
+        assert_in_box(c[0u64], c[1u64], w, h)
+        ti += 1u64
+    }
+}
+
+priv struct SingleIconModel {
+    pub icon: graphite.GraphiteIcon
+}
+
+priv fn draw_single_graphite_icon(m: SingleIconModel, mut v: ui.View<SheetMsg>) {
+    v.row("root", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 } }) { mut v =>
+        graphite.action_icon(mut v, "ic", m.icon, 44.0, graphite.c_ink())
+    }
+}
+
+test "all 21 GraphiteIcon vectors render within 44x44 bounds with zero dropped ops" {
+    let icons: [graphite.GraphiteIcon; 21] = [
+        .WiFi, .Bluetooth, .Sleep, .Apps, .Settings, .Power, .CarPlay,
+        .Restart, .ShutDown, .ScreenOff, .ChevronLeft, .ChevronRight,
+        .ArrowRight, .Check, .Volume, .Mute, .Brightness, .Play, .Pause,
+        .Prev, .Next,
+    ]
+    let i: u64 = 0u64
+    while i < 21u64 {
+        let scene = ui.Scene.open<SheetMsg>(64u64, 44.0, 44.0)
+        let sh = ui.Window.headless(.Dark)
+        let txt = core.DashText.new()
+        let m = SingleIconModel { icon: icons[i] }
+        let _ = scene.step_with(m, mut sh, txt, draw_single_graphite_icon)
+        assert scene.slab.v.decl.canvases.len() == 1u64
+        assert scene.slab.v.decl.canvases[0u64].dropped == 0u32
+        assert_fb_geometry_valid(sh.core.fb, 44.0, 44.0)
+        i += 1u64
+    }
+}
+
+test "full icon sprite sheet renders all 63 icons with zero dropped ops and valid geometry" {
+    let scene = ui.Scene.open<SheetMsg>(512u64, 1460.0, 780.0)
+    let sh = ui.Window.headless(.Dark)
+    let txt = core.DashText.new()
+    let m = SheetModel {}
+    let _ = scene.step_with(m, mut sh, txt, draw_sheet)
+
+    let canvases = scene.slab.v.decl.canvases
+    assert canvases.len() == 63u64
+    let ci: u64 = 0u64
+    while ci < canvases.len() {
+        assert canvases[ci].dropped == 0u32
+        ci += 1u64
+    }
+    assert_fb_geometry_valid(sh.core.fb, 1460.0, 780.0)
+}

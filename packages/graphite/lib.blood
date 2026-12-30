@@ -12,37 +12,38 @@ pub fn panel_style(pad: ui.Insets) -> ui.Style {
     }
 }
 
-/// Renders a crisp monochrome icon from the shared symbol set.
-/// Bluetooth is drawn as a crisp vector rune via `v.canvas` because macOS SF Symbols has no
-/// built-in Bluetooth glyph, ensuring visual parity across macOS Metal and Android GLES2.
+/// Renders a crisp monochrome Phosphor vector icon from the shared canonical symbol name.
 pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, name: str, size: f32, color: ui.Color) {
-    if name == ICON_BLUETOOTH {
-        v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
-            let s = size / 24.0
-            let st = ui.canvas.StrokeStyle {
-                width: std.num.max<f32>(1.6, 2.0 * s)
-                ink: color
-                caps: ui.CAP_ROUND
-            }
-            let cx = 12.0 * s
-            c.line(ui.canvas.Pt.new(cx, 3.5 * s), ui.canvas.Pt.new(cx, 20.5 * s), st)
-            c.line(ui.canvas.Pt.new(cx, 3.5 * s), ui.canvas.Pt.new(17.5 * s, 8.2 * s), st)
-            c.line(ui.canvas.Pt.new(17.5 * s, 8.2 * s), ui.canvas.Pt.new(6.5 * s, 16.0 * s), st)
-            c.line(ui.canvas.Pt.new(cx, 20.5 * s), ui.canvas.Pt.new(17.5 * s, 15.8 * s), st)
-            c.line(ui.canvas.Pt.new(17.5 * s, 15.8 * s), ui.canvas.Pt.new(6.5 * s, 8.0 * s), st)
-        }
-        return
+    let ph = if name == ICON_WIFI {
+        PhosphorIcon.WifiHigh
+    } else if name == ICON_BLUETOOTH {
+        PhosphorIcon.Bluetooth
+    } else if name == ICON_MOON {
+        PhosphorIcon.Moon
+    } else if name == ICON_APPS {
+        PhosphorIcon.DotsNine
+    } else if name == ICON_SETTINGS {
+        PhosphorIcon.GearSix
+    } else if name == ICON_POWER {
+        PhosphorIcon.Power
+    } else if name == ICON_PLAY {
+        PhosphorIcon.Play
+    } else if name == ICON_PAUSE {
+        PhosphorIcon.Pause
+    } else if name == ICON_PREV {
+        PhosphorIcon.SkipBack
+    } else if name == ICON_NEXT {
+        PhosphorIcon.SkipForward
+    } else if name == ICON_VOLUME {
+        PhosphorIcon.SpeakerHigh
+    } else if name == ICON_MUTE {
+        PhosphorIcon.SpeakerX
+    } else if name == ICON_ARROW_RIGHT {
+        PhosphorIcon.ArrowRight
+    } else {
+        PhosphorIcon.CaretLeft
     }
-    v.icon(
-        key,
-        name,
-        ui.Size.new(size, size),
-        ui.IconSpec {
-            kind: ui.IconKind.Symbol
-            pt_size: size
-            tint: ui.IconTint.Color { color }
-        },
-    )
+    phosphor_icon(mut v, key, ph, size, color)
 }
 
 /// Top toolbar 56x56 square icon button (`active` uses blue tint, default uses `#202020`).

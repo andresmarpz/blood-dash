@@ -32,19 +32,7 @@ priv fn draw_chevron_down_icon<Msg>(
     size: f32,
     color: ui.Color,
 ) {
-    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
-        let s = size / 24.0
-        let st = ui.canvas.StrokeStyle {
-            width: std.num.max<f32>(1.8, 2.2 * s)
-            ink: color
-            caps: ui.CAP_ROUND
-        }
-        let p0 = ui.canvas.Pt.new(6.0 * s, 9.5 * s)
-        let p1 = ui.canvas.Pt.new(12.0 * s, 15.5 * s)
-        let p2 = ui.canvas.Pt.new(18.0 * s, 9.5 * s)
-        c.line(p0, p1, st)
-        c.line(p1, p2, st)
-    }
+    graphite.phosphor_icon(mut v, key, graphite.PhosphorIcon.CaretDown, size, color)
 }
 
 /// Compact pill button matching `graphite.compact_button` geometry with a trailing down-chevron.

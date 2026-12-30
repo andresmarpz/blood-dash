@@ -44,98 +44,33 @@ priv fn font_power_subtitle() -> ui.Font {
     ui.Font.sized(16.0, ui.FACE_MEDIUM)
 }
 
-// ---------- Local Vector Glyphs (identical on macOS Metal & Mali-400 GLES2) ----------
+// ---------- Local Vector Glyphs (Phosphor Icons) ----------
 priv fn containers_chevron_right<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
     v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
-        let s = size / 24.0
-        let st = ui.canvas.StrokeStyle {
-            width: std.num.max<f32>(1.6, 2.1 * s)
-            ink: color
-            caps: ui.CAP_ROUND
-        }
-        let cx = 12.0 * s
-        let cy = 12.0 * s
-        c.line(ui.canvas.Pt.new(cx - 3.0 * s, cy - 6.0 * s), ui.canvas.Pt.new(cx + 3.5 * s, cy), st)
-        c.line(ui.canvas.Pt.new(cx + 3.5 * s, cy), ui.canvas.Pt.new(cx - 3.0 * s, cy + 6.0 * s), st)
+        draw_phosphor_ctx(mut c, PhosphorIcon.CaretRight, size, color)
     }
 }
 
 priv fn containers_check<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
     v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
-        let s = size / 24.0
-        let st = ui.canvas.StrokeStyle {
-            width: std.num.max<f32>(1.8, 2.4 * s)
-            ink: color
-            caps: ui.CAP_ROUND
-        }
-        c.line(ui.canvas.Pt.new(5.0 * s, 12.5 * s), ui.canvas.Pt.new(10.0 * s, 17.5 * s), st)
-        c.line(ui.canvas.Pt.new(10.0 * s, 17.5 * s), ui.canvas.Pt.new(19.0 * s, 7.0 * s), st)
+        draw_phosphor_ctx(mut c, PhosphorIcon.Check, size, color)
     }
 }
 
-priv fn containers_power_icon<Msg>(
+pub fn containers_power_icon<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     action: PowerAction,
     size: f32,
     color: ui.Color,
 ) {
+    let icon = match action {
+        PowerAction.ScreenOff => GraphiteIcon.ScreenOff
+        PowerAction.RestartSystem => GraphiteIcon.Restart
+        PowerAction.ShutDown => GraphiteIcon.ShutDown
+    }
     v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
-        let s = size / 30.0
-        let st = ui.canvas.StrokeStyle {
-            width: std.num.max<f32>(1.8, 2.3 * s)
-            ink: color
-            caps: ui.CAP_ROUND
-        }
-        match action {
-            PowerAction.ScreenOff => {
-                // Monitor bezel
-                let x0 = 4.5 * s
-                let y0 = 6.5 * s
-                let x1 = 25.5 * s
-                let y1 = 20.5 * s
-                c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), st)
-                c.line(ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), st)
-                c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), st)
-                c.line(ui.canvas.Pt.new(x0, y1), ui.canvas.Pt.new(x0, y0), st)
-                // Stand stem and base
-                c.line(ui.canvas.Pt.new(15.0 * s, y1), ui.canvas.Pt.new(15.0 * s, 24.5 * s), st)
-                c.line(ui.canvas.Pt.new(10.0 * s, 24.5 * s), ui.canvas.Pt.new(20.0 * s, 24.5 * s), st)
-                // Diagonal slash
-                c.line(ui.canvas.Pt.new(5.5 * s, 23.5 * s), ui.canvas.Pt.new(24.5 * s, 4.5 * s), st)
-            }
-            PowerAction.RestartSystem => {
-                let cx = 15.0 * s
-                let cy = 15.0 * s
-                let r = 9.0 * s
-                let a0 = 0.35f32
-                let a1 = 5.05f32
-                c.arc(ui.canvas.Pt.new(cx, cy), r, a0, a1, st)
-                let ca = std.f32.cos(a1)
-                let sa = std.f32.sin(a1)
-                let ex = cx + r * ca
-                let ey = cy + r * sa
-                let wing = 4.8 * s
-                c.line(
-                    ui.canvas.Pt.new(ex, ey),
-                    ui.canvas.Pt.new(ex + wing * (sa + 0.55 * ca), ey + wing * (-ca + 0.55 * sa)),
-                    st,
-                )
-                c.line(
-                    ui.canvas.Pt.new(ex, ey),
-                    ui.canvas.Pt.new(ex + wing * (sa - 0.55 * ca), ey + wing * (-ca - 0.55 * sa)),
-                    st,
-                )
-            }
-            PowerAction.ShutDown => {
-                let cx = 15.0 * s
-                let cy = 15.5 * s
-                let r = 9.2 * s
-                // Open top arc from -55 deg clockwise to 235 deg
-                c.arc(ui.canvas.Pt.new(cx, cy), r, -0.9599f32, 4.1015f32, st)
-                c.line(ui.canvas.Pt.new(cx, 4.5 * s), ui.canvas.Pt.new(cx, 14.0 * s), st)
-            }
-        }
+        draw_graphite_icon(mut c, icon, size, color)
     }
 }
 

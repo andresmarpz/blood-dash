@@ -79,16 +79,7 @@ priv fn draw_search_icon<Msg>(
     size: f32,
     color: ui.Color,
 ) {
-    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
-        let s: f32 = size / 24.0
-        let st = ui.canvas.StrokeStyle {
-            width: 2.0 * s
-            ink: color
-            caps: ui.CAP_ROUND
-        }
-        c.arc(ui.canvas.Pt.new(10.5 * s, 10.5 * s), 6.2 * s, 0.0, 6.2831855, st)
-        c.line(ui.canvas.Pt.new(15.2 * s, 15.2 * s), ui.canvas.Pt.new(19.8 * s, 19.8 * s), st)
-    }
+    graphite.phosphor_icon(mut v, key, graphite.PhosphorIcon.MagnifyingGlass, size, color)
 }
 
 priv fn row_key_for(row: u64) -> str {

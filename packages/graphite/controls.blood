@@ -76,88 +76,19 @@ priv fn drag_to_pct(ev: ui.DragEvent, thumb_size: f32) -> i32 {
 }
 
 priv fn draw_volume_vector(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    let body_a = ui.canvas.Pt.new(3.0 * s, 9.0 * s)
-    let body_b = ui.canvas.Pt.new(7.5 * s, 9.0 * s)
-    let body_c = ui.canvas.Pt.new(7.5 * s, 15.0 * s)
-    let body_d = ui.canvas.Pt.new(3.0 * s, 15.0 * s)
-    c.tri_solid(body_a, body_b, body_c, color, 0u32)
-    c.tri_solid(body_a, body_c, body_d, color, 0u32)
-
-    let cone_a = ui.canvas.Pt.new(7.5 * s, 9.0 * s)
-    let cone_b = ui.canvas.Pt.new(12.5 * s, 5.0 * s)
-    let cone_c = ui.canvas.Pt.new(12.5 * s, 19.0 * s)
-    let cone_d = ui.canvas.Pt.new(7.5 * s, 15.0 * s)
-    c.tri_solid(cone_a, cone_b, cone_c, color, 0u32)
-    c.tri_solid(cone_a, cone_c, cone_d, color, 0u32)
-
-    let st = ui.canvas.StrokeStyle {
-        width: std.num.max<f32>(1.5, 1.9 * s)
-        ink: color
-        caps: ui.CAP_ROUND
-    }
-    let center = ui.canvas.Pt.new(11.5 * s, 12.0 * s)
-    c.arc(center, 4.5 * s, -0.82, 0.82, st)
-    c.arc(center, 8.2 * s, -0.92, 0.92, st)
+    draw_phosphor_ctx(mut c, PhosphorIcon.SpeakerHigh, size, color)
 }
 
 priv fn draw_brightness_vector(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    let center = ui.canvas.Pt.new(12.0 * s, 12.0 * s)
-    let ring_st = ui.canvas.StrokeStyle {
-        width: std.num.max<f32>(1.6, 2.0 * s)
-        ink: color
-        caps: ui.CAP_ROUND
-    }
-    c.arc(center, 4.2 * s, 0.0, 6.283185, ring_st)
-
-    let ray_st = ui.canvas.StrokeStyle {
-        width: std.num.max<f32>(1.5, 1.9 * s)
-        ink: color
-        caps: ui.CAP_ROUND
-    }
-    let r_in = 7.4 * s
-    let r_out = 9.8 * s
-    let i: i32 = 0
-    while i < 8i32 {
-        let ang = i.to_f32() * 0.785398
-        let ca = std.f32.cos(ang)
-        let sa = std.f32.sin(ang)
-        c.line(
-            ui.canvas.Pt.new(center.x + ca * r_in, center.y + sa * r_in),
-            ui.canvas.Pt.new(center.x + ca * r_out, center.y + sa * r_out),
-            ray_st,
-        )
-        i += 1
-    }
+    draw_phosphor_ctx(mut c, PhosphorIcon.Sun, size, color)
 }
 
 priv fn draw_chevron_down(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    let st = ui.canvas.StrokeStyle {
-        width: std.num.max<f32>(1.8, 2.2 * s)
-        ink: color
-        caps: ui.CAP_ROUND
-    }
-    let p0 = ui.canvas.Pt.new(6.0 * s, 9.5 * s)
-    let p1 = ui.canvas.Pt.new(12.0 * s, 15.5 * s)
-    let p2 = ui.canvas.Pt.new(18.0 * s, 9.5 * s)
-    c.line(p0, p1, st)
-    c.line(p1, p2, st)
+    draw_phosphor_ctx(mut c, PhosphorIcon.CaretDown, size, color)
 }
 
 priv fn draw_check_mark(mut c: ui.canvas.Ctx, size: f32, color: ui.Color) {
-    let s = size / 24.0
-    let st = ui.canvas.StrokeStyle {
-        width: std.num.max<f32>(1.8, 2.2 * s)
-        ink: color
-        caps: ui.CAP_ROUND
-    }
-    let p0 = ui.canvas.Pt.new(5.0 * s, 12.5 * s)
-    let p1 = ui.canvas.Pt.new(10.0 * s, 17.5 * s)
-    let p2 = ui.canvas.Pt.new(19.0 * s, 7.5 * s)
-    c.line(p0, p1, st)
-    c.line(p1, p2, st)
+    draw_phosphor_ctx(mut c, PhosphorIcon.Check, size, color)
 }
 
 priv fn slider_track<Msg: std.Clone>(

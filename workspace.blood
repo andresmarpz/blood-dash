@@ -3,5 +3,6 @@ Workspace {
         "packages/graphite",
         "packages/core",
         "packages/preview",
+        "packages/icon_sheet",
     ]
 }
