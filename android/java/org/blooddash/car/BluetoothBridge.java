@@ -67,7 +67,7 @@ public class BluetoothBridge {
     private static final String BT_SERVICE_CLASS = "com.bt.bc03.BTService";
     private static final String PREFS_NAME = "blood_dash_bt";
     private static final String PREF_DEVICE_NAME = "bt_device_name";
-    private static final String PREF_PIN = "bt_pin";
+    private static final String LEGACY_PREF_PIN = "bt_pin";
     private static final String PREF_PREFERRED_MAC = "bt_preferred_mac";
     private static final String PREF_AUTO_ANSWER = "bt_auto_answer";
     private static final String[] BT_FEATURE_STUBS = {
@@ -134,7 +134,7 @@ public class BluetoothBridge {
     private Listener listener;
 
     private boolean started = false;
-    private boolean released = false;
+    private volatile boolean released = false;
     private boolean mockMode = false;
     private boolean serialEnabled = false;
     private boolean btServicePresent = false;
@@ -160,6 +160,8 @@ public class BluetoothBridge {
     private final List<String> discoveredNames = new ArrayList<String>();
     private final List<String> discoveredAddrs = new ArrayList<String>();
     private int mockScanToken = 0;
+    private int scanSessionToken = 0;
+    private int pairSessionToken = 0;
     private boolean androidDiscoveryActive = false;
     private Object btFeature = null;
     private boolean btFeatureBound = false;
@@ -279,9 +281,9 @@ public class BluetoothBridge {
         String storedName = prefs.getString(PREF_DEVICE_NAME, "Lifan 320");
         if (storedName == null || storedName.trim().length() == 0) storedName = "Lifan 320";
         btDeviceName = storedName;
-        String storedPin = prefs.getString(PREF_PIN, "1234");
-        if (storedPin == null || storedPin.length() == 0) storedPin = "1234";
-        btPin = storedPin;
+        // PIN is session/serial-only; remove any legacy plaintext value from older installs.
+        prefs.edit().remove(LEGACY_PREF_PIN).apply();
+        btPin = "1234";
         String storedMac = prefs.getString(PREF_PREFERRED_MAC, "");
         preferredMac = normalizeMac(storedMac);
         autoAnswer = prefs.getBoolean(PREF_AUTO_ANSWER, false);
@@ -449,7 +451,7 @@ public class BluetoothBridge {
 
     private static String cleanDeviceName(String raw) {
         if (raw == null) return "";
-        String trimmed = raw.trim();
+        String trimmed = raw.replace("\r", "").replace("\n", "").trim();
         if (trimmed.length() == 0) return "";
         if (trimmed.getBytes(StandardCharsets.UTF_8).length > 32) return "";
         return trimmed;
@@ -520,7 +522,7 @@ public class BluetoothBridge {
     }
 
     public synchronized boolean isAdapterAvailable() {
-        return isAdapterEnabledSafe();
+        return bluetoothAdapter != null;
     }
 
     public synchronized boolean isServiceAvailable() {
@@ -618,6 +620,7 @@ public class BluetoothBridge {
 
     public synchronized void enterPairMode() {
         manualDisconnect = false;
+        final int pairToken = ++pairSessionToken;
         if (btState != BT_PAIRING) {
             pairingReturnState = btState;
         }
@@ -684,9 +687,11 @@ public class BluetoothBridge {
         mainHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (released || mockMode) return;
-                if (serialAvailable) sendAt("AT#DS0");
-                finishPairingState();
+                synchronized (BluetoothBridge.this) {
+                    if (released || mockMode || pairToken != pairSessionToken) return;
+                    if (serialAvailable) sendAt("AT#DS0");
+                    finishPairingState();
+                }
             }
         }, 60000L);
     }
@@ -1105,14 +1110,12 @@ public class BluetoothBridge {
         }
         if (mockMode) {
             btPin = clean;
-            prefs.edit().putString(PREF_PIN, clean).apply();
             statusToast = "Pairing PIN updated";
             notifyState();
             return;
         }
         if (btFeatureAvailable && invokeBtFeature("setPinCode", new Class<?>[]{String.class}, clean)) {
             btPin = clean;
-            prefs.edit().putString(PREF_PIN, clean).apply();
             statusToast = "Pairing PIN updated";
             notifyState();
             return;
@@ -1120,7 +1123,6 @@ public class BluetoothBridge {
         if (serialAvailable) {
             sendAt("AT#MN" + clean);
             btPin = clean;
-            prefs.edit().putString(PREF_PIN, clean).apply();
             statusToast = "Pairing PIN updated";
             notifyState();
             return;
@@ -1186,18 +1188,8 @@ public class BluetoothBridge {
             notifyState();
             return;
         }
-        if (callState != CALL_NONE && audioManager != null) {
-            try {
-                callAudioOnPhone = !callAudioOnPhone;
-                audioManager.setSpeakerphoneOn(!callAudioOnPhone);
-                statusToast = callAudioOnPhone ? "Call audio on phone" : "Call audio on car";
-                notifyState();
-                return;
-            } catch (Throwable t) {
-                Log.w(TAG, "Call audio route toggle failed: " + t.getMessage());
-            }
-        }
-        reportSerialUnavailable();
+        statusToast = "Requires serial BT control";
+        notifyState();
     }
 
     public synchronized void setPower(boolean on) {
@@ -1205,6 +1197,7 @@ public class BluetoothBridge {
             btEnabled = on;
             if (!on) {
                 mockScanToken++;
+                scanSessionToken++;
                 scanning = false;
                 cancelReconnect();
                 hfpLinked = false;
@@ -1221,6 +1214,7 @@ public class BluetoothBridge {
             btEnabled = on;
             if (!on) {
                 mockScanToken++;
+                scanSessionToken++;
                 scanning = false;
                 cancelReconnect();
                 hfpLinked = false;
@@ -1238,6 +1232,7 @@ public class BluetoothBridge {
                 if (ok) {
                     btEnabled = on;
                     if (!on) {
+                        scanSessionToken++;
                         scanning = false;
                         cancelReconnect();
                         hfpLinked = false;
@@ -1258,6 +1253,7 @@ public class BluetoothBridge {
             if (ok) {
                 btEnabled = on;
                 if (!on) {
+                    scanSessionToken++;
                     scanning = false;
                     cancelReconnect();
                     hfpLinked = false;
@@ -1312,6 +1308,7 @@ public class BluetoothBridge {
 
     public synchronized void startScan() {
         if (scanning) return;
+        final int scanToken = ++scanSessionToken;
         if (mockMode) {
             discoveredNames.clear();
             discoveredAddrs.clear();
@@ -1347,7 +1344,7 @@ public class BluetoothBridge {
                 @Override
                 public void run() {
                     synchronized (BluetoothBridge.this) {
-                        if (released || mockMode) return;
+                        if (released || mockMode || scanToken != scanSessionToken) return;
                         if (scanning && serialAvailable) {
                             sendAt("AT#ST");
                             scanning = false;
@@ -1378,6 +1375,7 @@ public class BluetoothBridge {
     }
 
     public synchronized void stopScan() {
+        scanSessionToken++;
         if (mockMode) {
             mockScanToken++;
             if (scanning) {
@@ -1470,11 +1468,11 @@ public class BluetoothBridge {
             out = new FileOutputStream(dev);
             serialIn = in;
             serialOut = out;
-            serialAvailable = true;
+            updateSerialAvailable(true);
             startSerialReader(in);
         } catch (Exception e) {
             Log.w(TAG, "GOC serial unavailable, using broadcasts: " + e.getMessage());
-            serialAvailable = false;
+            updateSerialAvailable(false);
             closeQuietly(in);
             closeQuietly(out);
             return;
@@ -1491,7 +1489,7 @@ public class BluetoothBridge {
         } catch (Exception e) {
             if (!released) {
                 Log.w(TAG, "GOC serial write failed: " + e.getMessage());
-                serialAvailable = false;
+                updateSerialAvailable(false);
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -1500,7 +1498,7 @@ public class BluetoothBridge {
                 });
             }
         } finally {
-            serialAvailable = false;
+            updateSerialAvailable(false);
             closeQuietly(out);
             closeQuietly(serialIn);
         }
@@ -1555,9 +1553,18 @@ public class BluetoothBridge {
                 Log.w(TAG, "GOC serial read failed: " + e.getMessage());
             }
         } finally {
-            if (!released) {
-                serialAvailable = false;
-            }
+            updateSerialAvailable(false);
+        }
+    }
+
+    private void updateSerialAvailable(boolean available) {
+        boolean changed;
+        synchronized (this) {
+            changed = serialAvailable != available;
+            serialAvailable = available;
+        }
+        if (changed) {
+            postNotifyState();
         }
     }
 
@@ -1985,7 +1992,6 @@ public class BluetoothBridge {
             String pin = rest.trim();
             if (isValidPin(pin) && !pin.equals(btPin)) {
                 btPin = pin;
-                prefs.edit().putString(PREF_PIN, pin).apply();
                 notifyState();
             }
             return;

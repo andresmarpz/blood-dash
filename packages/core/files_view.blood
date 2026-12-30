@@ -694,11 +694,17 @@ priv fn header_icon_btn<Msg: std.Clone>(
 priv fn draw_files_header<Msg: std.Clone + std.Storable>(
     mut v: ui.View<Msg>,
     model: FilesModel,
+    clock: str,
     actions: FilesViewActions<Msg>,
 ) {
     let title_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
         font: graphite.font_heading()
+        text_trim: ui.TextTrim.Cap
+    })
+    let clk_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: graphite.font_mono(20.0)
         text_trim: ui.TextTrim.Cap
     })
     let sel_count = FilesModel.selected_count(model)
@@ -716,6 +722,9 @@ priv fn draw_files_header<Msg: std.Clone + std.Storable>(
         v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
             graphite.back_button(mut v, "back", actions.on_back.clone())
             v.text("title", title, title_st)
+        }
+        if clock.len() > 0u64 {
+            v.text("clock", clock, clk_st)
         }
         v.row("right", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
             if model.select_mode {
@@ -992,6 +1001,19 @@ pub fn draw_files_view<Msg: std.Clone + std.Storable>(
     on_select_root: (StorageRoot) -> Msg,
     on_row_click: (u64) -> Msg,
 ) {
+    draw_files_view_clock(mut v, key, "", model, actions, on_select_root, on_row_click)
+}
+
+/// Files browser with a formatted live clock in the header (plain wrapper preserves legacy callers).
+pub fn draw_files_view_clock<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    clock: str,
+    model: FilesModel,
+    actions: FilesViewActions<Msg>,
+    on_select_root: (StorageRoot) -> Msg,
+    on_row_click: (u64) -> Msg,
+) {
     let root_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
         pad: ui.Insets { left: 24.0, top: 18.0, right: 24.0, bottom: 20.0 }
@@ -1037,7 +1059,7 @@ pub fn draw_files_view<Msg: std.Clone + std.Storable>(
     defer v.end(move stack_g)
 
     let root_g = v.open_col("root", ui.Box { w: .Fill, h: .Fill, gap: 18.0, style: root_st })
-    draw_files_header(mut v, model, actions)
+    draw_files_header(mut v, model, clock.clone(), actions)
 
     let body_g = v.open_row("body", ui.Box { w: .Fill, h: .Fill, gap: 24.0 })
     draw_storage_rail(mut v, model.root, on_select_root)

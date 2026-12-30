@@ -1,0 +1,410 @@
+/// Tests for Date & Time, Units, timezone picker, and OEM clock ABI.
+namespace core
+
+priv fn dtt_write_buffer(handle: u64, text: str) -> u64 needs { std.Unsafe } {
+    let ptr = match std.hot.try_with_box_mut<DashRuntime, u64>(handle, |rt| {
+        rt.last_cmd_payload_ptr
+    }) {
+        .Some(v) => v
+        .None => 0u64
+    }
+    if ptr == 0u64 {
+        return 0u64
+    }
+    let dst = std.ffi.MutPtr.from_raw<u8>(ptr)
+    let i: u64 = 0u64
+    let n = text.len()
+    while i < n {
+        dst.add(i).write(text.byte(i))
+        i += 1u64
+    }
+    ptr
+}
+
+priv fn dtt_step(mut sc: ui.Scene<DashMsg>, m: DashModel, mut sh: ui.FakeShell, txt: DashText) {
+    sc.invalidate()
+    let _ = sc.step_with(m, mut sh, txt, draw)
+}
+
+test "clock formatting supports 12-hour and 24-hour across midnight and noon" {
+    assert format_clock(0, 5, true) == "00:05"
+    assert format_clock(0, 5, false) == "12:05 AM"
+    assert format_clock(12, 30, true) == "12:30"
+    assert format_clock(12, 30, false) == "12:30 PM"
+    assert format_clock(15, 9, true) == "15:09"
+    assert format_clock(15, 9, false) == "3:09 PM"
+    assert format_clock(23, 59, false) == "11:59 PM"
+    assert format_clock(24, 60, true) == "00:00"
+    assert format_clock(24, 60, false) == "12:00 AM"
+    assert format_two_digits(5) == "05"
+    assert format_year4(2026) == "2026"
+    assert format_full_date(2026, 3, 12, 30) == "Wed, Dec 30, 2026"
+}
+
+test "metric and imperial conversions keep canonical SpeedTrip telemetry in metric" {
+    let m = DashModel.new()
+    m.speed_kmh = 100.0
+    m.trip_km = 10.0
+    m.avg_kmh = 50
+
+    assert std.f32.abs(speed_display(100.0, true) - 62.1371) < 0.001
+    assert speed_display(100.0, false) == 100.0
+    assert std.f32.abs(distance_display(10.0, true) - 6.21371) < 0.001
+    assert distance_display(10.0, false) == 10.0
+    assert avg_speed_display(50, true) == 31
+    assert avg_speed_display(50, false) == 50
+    assert speed_unit_label(false) == "km/h"
+    assert speed_unit_label(true) == "mph"
+    assert distance_unit_label(false) == "km"
+    assert distance_unit_label(true) == "mi"
+    assert temperature_unit_label(false) == "°C"
+    assert temperature_unit_label(true) == "°F"
+    assert temperature_display(0, true) == 32
+
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.SetUnitSystem { imperial: 1 }, mut cmds)
+    assert m.unit_imperial
+    assert m.pending_actions[0u64] == 6811
+    assert m.speed_kmh == 100.0
+    assert m.trip_km == 10.0
+    assert m.avg_kmh == 50
+    on(mut m, DashMsg.SetUnitSystem { imperial: 0 }, mut cmds)
+    assert !m.unit_imperial
+    assert m.pending_actions[1u64] == 6810
+}
+
+test "leap year and month-day clamping on manual date steppers" {
+    assert is_leap_year(2024)
+    assert !is_leap_year(2025)
+    assert !is_leap_year(1900)
+    assert is_leap_year(2000)
+    assert days_in_month(2024, 2) == 29
+    assert days_in_month(2025, 2) == 28
+    assert days_in_month(2026, 4) == 30
+    assert days_in_month(2026, 12) == 31
+    assert clamp_day(2024, 2, 31) == 29
+    assert clamp_day(2025, 2, 29) == 28
+    assert weekday_from_date(2024, 2, 29) == 4
+    assert weekday_from_date(2026, 12, 30) == 3
+
+    let m = DashModel.new()
+    m.auto_time = false
+    m.manual_year = 2024
+    m.manual_month = 2
+    m.manual_day = 29
+    m.manual_hour = 23
+    m.manual_minute = 59
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_YEAR, delta: 1 }, mut cmds)
+    assert m.manual_year == 2025
+    assert m.manual_day == 28
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_MONTH, delta: 1 }, mut cmds)
+    assert m.manual_month == 3
+    assert m.manual_day == 28
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_DAY, delta: 1 }, mut cmds)
+    assert m.manual_day == 29
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_MONTH, delta: -1 }, mut cmds)
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_MONTH, delta: -1 }, mut cmds)
+    assert m.manual_month == 1
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_YEAR, delta: 1 }, mut cmds)
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_YEAR, delta: 1 }, mut cmds)
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_YEAR, delta: 1 }, mut cmds)
+    assert m.manual_year == 2028
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_DAY, delta: 1 }, mut cmds)
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_MONTH, delta: 1 }, mut cmds)
+    assert m.manual_month == 2
+    assert m.manual_day == 29
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_HOUR, delta: 1 }, mut cmds)
+    assert m.manual_hour == 0
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_MINUTE, delta: 1 }, mut cmds)
+    assert m.manual_minute == 0
+    on(mut m, DashMsg.StepDateTime { field: DT_FIELD_MINUTE, delta: -1 }, mut cmds)
+    assert m.manual_minute == 59
+}
+
+test "manual date and time apply emits CMD_SET_DATETIME in YYYY-MM-DD HH:MM" {
+    let m = DashModel.new()
+    m.auto_time = false
+    m.manual_year = 2024
+    m.manual_month = 2
+    m.manual_day = 29
+    m.manual_hour = 7
+    m.manual_minute = 5
+    let cmds = ui.Cmds.new<DashMsg>()
+
+    on(mut m, DashMsg.ApplyManualDateTime, mut cmds)
+    assert m.date_year == 2024
+    assert m.date_month == 2
+    assert m.date_day == 29
+    assert m.clock_hour == 7
+    assert m.clock_minute == 5
+    assert m.weekday == 4
+    assert m.gps_rtc_synced_label == "Manual"
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_SET_DATETIME
+    assert CMD_SET_DATETIME == 5301
+    assert m.pending_commands[0u64].payload == "2024-02-29 07:05"
+
+    // Padded year/month/day/hour/minute round-trip.
+    assert format_manual_datetime(2026, 1, 3, 4, 6) == "2026-01-03 04:06"
+
+    // On Android the host clock is authoritative: manual apply waits for host push.
+    let hm = DashModel.new()
+    hm.host_clock_active = true
+    hm.auto_time = false
+    hm.manual_year = 2025
+    hm.manual_month = 6
+    hm.manual_day = 15
+    hm.manual_hour = 8
+    hm.manual_minute = 30
+    let hcmds = ui.Cmds.new<DashMsg>()
+    on(mut hm, DashMsg.ApplyManualDateTime, mut hcmds)
+    assert hm.manual_year == 2025
+    assert hm.date_year == 2026
+    assert hm.date_month == 12
+    assert hm.date_day == 29
+    assert hm.clock_hour == 22
+    assert hm.clock_minute == 45
+    assert hm.gps_rtc_synced_label == "Network"
+    assert hm.pending_commands.len() == 1u64
+    assert hm.pending_commands[0u64].payload == "2025-06-15 08:30"
+}
+
+test "timezone list filters case-insensitively and selection emits CMD_SET_TIMEZONE" {
+    assert timezone_is_valid("America/Montevideo")
+    assert timezone_is_valid("America/Argentina/Buenos_Aires")
+    assert timezone_is_valid("UTC")
+    assert !timezone_is_valid("America/Montevil")
+    assert timezone_matches("America/Montevideo", "monte")
+    assert timezone_matches("America/Montevideo", "MONTEVIDEO")
+    assert timezone_matches("Europe/Madrid", " madrid ")
+    assert !timezone_matches("America/Montevideo", "tokyo")
+
+    let monte = filtered_timezones("monte")
+    assert monte.len() == 1u64
+    assert monte[0u64] == "America/Montevideo"
+    let all = filtered_timezones("")
+    assert all.len() == TIMEZONE_COUNT
+    assert filtered_timezones("zzzz-no-match").len() == 0u64
+
+    let m = DashModel.new()
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.OpenTimezonePicker, mut cmds)
+    assert m.timezone_picker_open
+    on(mut m, DashMsg.OpenTimezoneSearch, mut cmds)
+    assert m.keyboard.open
+    assert m.keyboard.purpose_id == KEY_PURPOSE_TIMEZONE_SEARCH
+    on(mut m, DashMsg.KeyChar { ch: "t" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "o" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "k" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "y" }, mut cmds)
+    on(mut m, DashMsg.KeyChar { ch: "o" }, mut cmds)
+    on(mut m, DashMsg.KeySubmit, mut cmds)
+    assert !m.keyboard.open
+    assert m.timezone_query == "tokyo"
+    assert m.timezone_picker_open
+
+    // Invalid selections are ignored.
+    on(mut m, DashMsg.SelectTimezone { tz: "Not/AZone" }, mut cmds)
+    assert m.timezone_id == "America/Montevideo"
+    assert m.pending_commands.len() == 0u64
+
+    on(mut m, DashMsg.SelectTimezone { tz: "Asia/Tokyo" }, mut cmds)
+    assert m.timezone_id == "Asia/Tokyo"
+    assert !m.timezone_picker_open
+    assert m.timezone_query == ""
+    assert !m.auto_timezone
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == ACTION_AUTO_TIMEZONE_OFF
+    assert ACTION_AUTO_TIMEZONE_OFF == 6840
+    assert m.pending_commands.len() == 1u64
+    assert m.pending_commands[0u64].cmd_id == CMD_SET_TIMEZONE
+    assert CMD_SET_TIMEZONE == 5302
+    assert m.pending_commands[0u64].payload == "Asia/Tokyo"
+}
+
+test "persisted settings round-trip includes all date, time, and unit slots" {
+    let m = DashModel.new()
+    let vals: [i32; 33] = [
+        0, 1, 6, -3, 3, -2, 3,
+        42, 54, 66, 30,
+        86, 28, 1, 0, 52, 48,
+        1, 0, 1, 1, 1,
+        1, 0, 1, 0, 0,
+        0, 1, 1, 0, 1, 0,
+    ]
+    apply_persisted_settings(mut m, vals)
+    assert !m.clock_24h
+    assert m.unit_imperial
+    assert m.temp_fahrenheit
+    assert !m.auto_time
+    assert m.auto_timezone
+    assert !m.gps_rtc_sync
+    assert m.clock_hour == 22
+    assert m.date_year == 2026
+
+    // Toggle messages emit matching hardware persistence actions.
+    let cmds = ui.Cmds.new<DashMsg>()
+    on(mut m, DashMsg.ToggleClock24h, mut cmds)
+    assert m.clock_24h
+    assert m.pending_actions[0u64] == 6801
+    on(mut m, DashMsg.ToggleGpsRtcSync, mut cmds)
+    assert m.gps_rtc_sync
+    assert m.pending_actions[1u64] == 6851
+    on(mut m, DashMsg.ToggleAutoTimezone, mut cmds)
+    assert !m.auto_timezone
+    assert m.pending_actions[2u64] == 6840
+    on(mut m, DashMsg.ToggleAutoTime, mut cmds)
+    assert m.auto_time
+    assert m.pending_actions[3u64] == 6831
+}
+
+test "clock ABI pushes year, date, time, timezone, and sync label into Blood" {
+    let h = dash_init(1024, 600)
+    assert dash_set_datetime(h, 15, 9, 3, 2026, 12, 30) == 1
+    let tz = "America/New_York"
+    let ptr_tz = provide { std.Unsafe } { dtt_write_buffer(h, tz) }
+    assert dash_set_string(h, 24, ptr_tz, tz.len().to_i32()) == 1
+    let lbl = "Synced via GPS"
+    let ptr_lbl = provide { std.Unsafe } { dtt_write_buffer(h, lbl) }
+    assert dash_set_string(h, 25, ptr_lbl, lbl.len().to_i32()) == 1
+
+    let pushed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.clock_hour == 15
+            && rt.model.clock_minute == 9
+            && rt.model.weekday == 3
+            && rt.model.date_year == 2026
+            && rt.model.date_month == 12
+            && rt.model.date_day == 30
+            && rt.model.timezone_id == "America/New_York"
+            && rt.model.gps_rtc_synced_label == "Synced via GPS"
+            && rt.model.manual_year == 2026
+            && rt.model.manual_month == 12
+            && rt.model.manual_day == 30
+            && rt.model.manual_hour == 15
+            && rt.model.manual_minute == 9
+    }) { .Some(v) => v, .None => false }
+    assert pushed
+
+    // Legacy 5-argument ABI stays compatible and preserves the pushed year.
+    assert dash_set_clock(h, 0, 5, 1, 2, 29) == 1
+    let legacy = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.clock_hour == 0
+            && rt.model.clock_minute == 5
+            && rt.model.weekday == 1
+            && rt.model.date_year == 2026
+            && rt.model.date_month == 2
+            && rt.model.date_day == 29
+            && rt.model.manual_hour == 0
+            && rt.model.manual_minute == 5
+    }) { .Some(v) => v, .None => false }
+    assert legacy
+
+    // Runtime clock strings render the 12-hour format instantly from the same fields.
+    let cmds = ui.Cmds.new<DashMsg>()
+    let m = DashModel.new()
+    m.clock_hour = 15
+    m.clock_minute = 9
+    m.clock_24h = true
+    assert format_clock(m.clock_hour, m.clock_minute, m.clock_24h) == "15:09"
+    on(mut m, DashMsg.ToggleClock24h, mut cmds)
+    assert format_clock(m.clock_hour, m.clock_minute, m.clock_24h) == "3:09 PM"
+}
+
+test "Date and Time settings pane and timezone picker render in the live app scene" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.System
+    m.system_tab = SystemTab.DateTime
+
+    dtt_step(mut sc, m, mut sh, txt)
+    let base = ui.key("settings_stack").child("settings_root")
+    let pane = base.child("body").child("pane").child("datetime")
+    assert sc.rect_of(pane.child("clock_units").child("card")) is .Some
+    assert sc.rect_of(pane.child("time_sync").child("card")) is .Some
+    assert sc.rect_of(base.child("hdr").child("trailing").child("stabs").child("tray").child("datetime")) is .Some
+
+    m.timezone_picker_open = true
+    m.timezone_query = "monte"
+    dtt_step(mut sc, m, mut sh, txt)
+    let picker = ui.key("settings_stack").child("timezone_picker")
+    assert sc.rect_of(picker.child("mid").child("card").child("list")) is .Some
+}
+
+test "touch-drag scrolls full Date and Time pane at x=700 and inside timezone picker card at x=200" {
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 0u64)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.System
+        rt.model.system_tab = SystemTab.DateTime
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let apply_id = ui.key("settings_stack").child("settings_root").child("body").child("pane")
+        .child("datetime").child("manual").child("card").child("apply_btn")
+    let y_before: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |mut rt| {
+        match rt.scene.rect_of(apply_id) {
+            .Some(r) => r.y
+            .None => -1.0
+        }
+    }) { .Some(v) => v, .None => -1.0 }
+    assert y_before > 0.0
+
+    // Full-width pane drag at x=700 (previously blocked by x < 500).
+    let _ = dash_touch(h, 0, 700.0, 460.0)
+    let _ = dash_touch(h, 1, 700.0, 420.0)
+    let _ = dash_touch(h, 1, 700.0, 300.0)
+    let _ = dash_touch(h, 1, 700.0, 140.0)
+    let _ = dash_touch(h, 2, 700.0, 140.0)
+    let _ = dash_frame(h, 16_000_000u64)
+    let y_after: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |mut rt| {
+        match rt.scene.rect_of(apply_id) {
+            .Some(r) => r.y
+            .None => -1.0
+        }
+    }) { .Some(v) => v, .None => -1.0 }
+    assert y_after < y_before - 80.0
+
+    // Timezone picker modal drag at x=200 inside centered card bounds.
+    let h2 = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h2, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.System
+        rt.model.system_tab = SystemTab.DateTime
+        rt.model.timezone_picker_open = true
+        rt.model.timezone_query = ""
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h2, 0u64)
+    let row_id = ui.key("settings_stack").child("timezone_picker").child("mid").child("card")
+        .child("list").index(2u64)
+    let ty_before: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h2, |mut rt| {
+        match rt.scene.rect_of(row_id) {
+            .Some(r) => r.y
+            .None => -1.0
+        }
+    }) { .Some(v) => v, .None => -1.0 }
+    assert ty_before > 150.0 && ty_before < 550.0
+
+    let _ = dash_touch(h2, 0, 200.0, 420.0)
+    let _ = dash_touch(h2, 1, 200.0, 380.0)
+    let _ = dash_touch(h2, 1, 200.0, 300.0)
+    let _ = dash_touch(h2, 1, 200.0, 220.0)
+    let _ = dash_touch(h2, 2, 200.0, 220.0)
+    let _ = dash_frame(h2, 16_000_000u64)
+    let ty_after: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h2, |mut rt| {
+        match rt.scene.rect_of(row_id) {
+            .Some(r) => r.y
+            .None => -1.0
+        }
+    }) { .Some(v) => v, .None => -1.0 }
+    assert ty_after < ty_before - 40.0
+}

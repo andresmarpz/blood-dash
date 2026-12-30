@@ -143,8 +143,8 @@ test "call_topbar_banner hidden when None, renders Decline/Answer for Incoming a
     let _ = scene.step_with(state, mut sh, txt, draw_call_scene)
     assert scene.rect_of(decline_id) is .None
     assert scene.rect_of(answer_id) is .None
-    assert scene.rect_of(mute_id) is .Some(mr) && mr.w == 104.0 && mr.h == 56.0
-    assert scene.rect_of(hangup_id) is .Some(hr) && hr.w == 112.0 && hr.h == 56.0
+    assert scene.rect_of(mute_id) is .Some(mr) && mr.w == 78.0 && mr.h == 56.0
+    assert scene.rect_of(hangup_id) is .Some(hr) && hr.w == 84.0 && hr.h == 56.0
 
     scene.input_with(mut state, ui.Input.Activate { id: mute_id }, draw_call_scene, otest_on)
     assert state.last == OTestMsg.Mute

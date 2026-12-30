@@ -14,6 +14,11 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.util.Log;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -23,6 +28,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 
 /**
  * Thin API 25 WifiManager adapter for Blood's in-app Wi-Fi manager.
@@ -225,7 +233,7 @@ public class WifiBridge {
     @SuppressWarnings("deprecation")
     public void connectSaved(String ssid) {
         if (wifiManager == null) return;
-        String target = cleanSsid(ssid);
+        String target = cleanPlainSsid(ssid);
         if (target.length() == 0) return;
         try {
             int netId = findConfiguredNetId(target);
@@ -246,7 +254,7 @@ public class WifiBridge {
     @SuppressWarnings("deprecation")
     public void forgetNetwork(String ssid) {
         if (wifiManager == null) return;
-        String target = cleanSsid(ssid);
+        String target = cleanPlainSsid(ssid);
         if (target.length() == 0) return;
         try {
             int netId = findConfiguredNetId(target);
@@ -298,9 +306,17 @@ public class WifiBridge {
 
     private void connectProtected(String ssid, String password, boolean hidden) {
         if (wifiManager == null) return;
-        String target = cleanSsid(ssid);
+        if (ssid == null || containsLineBreak(ssid)) {
+            notifyMessage("Invalid network name");
+            return;
+        }
+        String target = cleanPlainSsid(ssid);
         if (target.length() == 0) return;
         String pass = password == null ? "" : password;
+        if (containsLineBreak(pass)) {
+            notifyMessage("Invalid password");
+            return;
+        }
         if (pass.length() > 0) {
             boolean hex64 = pass.length() == 64 && isHex64(pass);
             if (!hex64 && (pass.length() < 8 || pass.length() > 63)) {
@@ -316,6 +332,7 @@ public class WifiBridge {
         } catch (Exception e) {
             // Never include payload/password data in logs.
             Log.w(TAG, "connectProtected failed");
+            notifyMessage("Unable to connect to " + target);
         }
         refreshState(true);
     }
@@ -342,7 +359,7 @@ public class WifiBridge {
         if (password.length() == 64 && isHex64(password)) {
             cfg.preSharedKey = password;
         } else {
-            cfg.preSharedKey = quotePassphrase(password);
+            cfg.preSharedKey = quotePassphrase(password, ssid);
         }
         return cfg;
     }
@@ -468,7 +485,7 @@ public class WifiBridge {
                     if (results != null) {
                         for (ScanResult sr : results) {
                             if (sr == null) continue;
-                            String ssid = cleanSsid(sr.SSID);
+                            String ssid = cleanPlainSsid(sr.SSID);
                             if (ssid.length() == 0) continue;
                             boolean sec = isSecured(sr.capabilities);
                             Integer netId = savedIds.get(ssid);
@@ -627,11 +644,32 @@ public class WifiBridge {
         }
     }
 
-    private static String cleanSsid(String raw) {
+    private static boolean containsLineBreak(String s) {
+        return s != null && (s.indexOf('\r') >= 0 || s.indexOf('\n') >= 0);
+    }
+
+    /** Cleans a user/scan SSID without decoding unquoted hex-looking text. */
+    private static String cleanPlainSsid(String raw) {
         if (raw == null) return "";
-        String s = raw.trim();
+        String s = raw.replace("\r", "").replace("\n", "").trim();
         if (s.length() >= 2 && s.charAt(0) == '"' && s.charAt(s.length() - 1) == '"') {
             s = s.substring(1, s.length() - 1);
+        }
+        if (s.length() == 0 || UNKNOWN_SSID.equalsIgnoreCase(s)) {
+            return "";
+        }
+        return s;
+    }
+
+    /** Cleans framework SSID form, decoding Android's unquoted hex SSID representation when needed. */
+    private static String cleanSsid(String raw) {
+        if (raw == null) return "";
+        String s = raw.replace("\r", "").replace("\n", "").trim();
+        if (s.length() >= 2 && s.charAt(0) == '"' && s.charAt(s.length() - 1) == '"') {
+            s = s.substring(1, s.length() - 1);
+        } else if (s.length() >= 4 && (s.length() % 2) == 0 && isHexString(s)) {
+            String decoded = decodeHexUtf8(s);
+            if (decoded != null) s = decoded;
         }
         if (s.length() == 0 || UNKNOWN_SSID.equalsIgnoreCase(s)) {
             return "";
@@ -644,24 +682,96 @@ public class WifiBridge {
         return s.replace('\n', ' ').replace('\r', ' ');
     }
 
-    private static String quoteSsid(String ssid) {
-        String escaped = ssid.replace("\\", "\\\\").replace("\"", "\\\"");
-        return "\"" + escaped + "\"";
-    }
-
-    private static String quotePassphrase(String pass) {
-        String escaped = pass.replace("\\", "\\\\").replace("\"", "\\\"");
-        return "\"" + escaped + "\"";
-    }
-
-    private static boolean isHex64(String s) {
-        if (s == null || s.length() != 64) return false;
+    private static boolean isHexString(String s) {
+        if (s == null || s.length() == 0) return false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
             if (!hex) return false;
         }
         return true;
+    }
+
+    private static String decodeHexUtf8(String hex) {
+        try {
+            int n = hex.length() / 2;
+            byte[] bytes = new byte[n];
+            for (int i = 0; i < n; i++) {
+                int hi = Character.digit(hex.charAt(i * 2), 16);
+                int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+                if (hi < 0 || lo < 0) return null;
+                bytes[i] = (byte) ((hi << 4) | lo);
+            }
+            CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT);
+            String decoded = decoder.decode(ByteBuffer.wrap(bytes)).toString();
+            if (decoded.length() == 0) return null;
+            for (int i = 0; i < decoded.length(); i++) {
+                char c = decoded.charAt(i);
+                if (c < 0x20 || c == 0x7F) return null;
+            }
+            return decoded;
+        } catch (CharacterCodingException e) {
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String bytesToHex(byte[] bytes) {
+        char[] digits = "0123456789abcdef".toCharArray();
+        char[] out = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xFF;
+            out[i * 2] = digits[v >>> 4];
+            out[i * 2 + 1] = digits[v & 0x0F];
+        }
+        return new String(out);
+    }
+
+    private static String quoteSsid(String ssid) {
+        // API 25 wpa_supplicant treats quoted bytes literally, so backslash escaping corrupts
+        // quotes/backslashes. Use Android's unquoted hex form for those bytes instead.
+        if (ssid.indexOf('"') >= 0 || ssid.indexOf('\\') >= 0) {
+            return bytesToHex(ssid.getBytes(StandardCharsets.UTF_8));
+        }
+        return "\"" + ssid + "\"";
+    }
+
+    private static String quotePassphrase(String pass, String ssid) {
+        // API 25 wpa_supplicant treats quoted bytes literally, so a quote/backslash cannot be
+        // escaped in place. Pass the precomputed 64-hex PBKDF2-HMAC-SHA1 PMK instead.
+        if (pass.indexOf('"') >= 0 || pass.indexOf('\\') >= 0) {
+            String pmk = computeWpaPmkHex(pass, ssid);
+            if (pmk.length() != 64) throw new IllegalStateException("Unable to derive WPA PMK");
+            return pmk;
+        }
+        return "\"" + pass + "\"";
+    }
+
+    private static String computeWpaPmkHex(String passphrase, String ssid) {
+        PBEKeySpec spec = null;
+        try {
+            SecretKeyFactory kf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1");
+            spec = new PBEKeySpec(
+                    passphrase.toCharArray(),
+                    ssid.getBytes(StandardCharsets.UTF_8),
+                    4096,
+                    256);
+            byte[] pmk = kf.generateSecret(spec).getEncoded();
+            if (pmk == null || pmk.length != 32) return "";
+            return bytesToHex(pmk);
+        } catch (Exception e) {
+            Log.w(TAG, "WPA PMK derivation failed");
+            return "";
+        } finally {
+            if (spec != null) spec.clearPassword();
+        }
+    }
+
+    private static boolean isHex64(String s) {
+        return s != null && s.length() == 64 && isHexString(s);
     }
 
     private static String formatIpv4(int addr) {

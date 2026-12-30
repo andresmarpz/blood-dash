@@ -17,6 +17,7 @@ pub const ACTION_RESTART_CARPLAY: i32 = 40
 pub const ACTION_RESTART_BT: i32 = 41
 pub const ACTION_REBOOT: i32 = 42
 pub const ACTION_SHUTDOWN: i32 = 43
+pub const ACTION_AUTO_TIMEZONE_OFF: i32 = 6840
 pub const ACTION_TOGGLE_MUTE: i32 = 50
 pub const ACTION_CALL_ANSWER: i32 = 7001
 pub const ACTION_CALL_HANGUP: i32 = 7002
@@ -53,9 +54,23 @@ pub const KEY_PURPOSE_WIFI_WPA: i32 = 5201
 pub const KEY_PURPOSE_WIFI_HIDDEN_SSID: i32 = 5202
 pub const KEY_PURPOSE_WIFI_HIDDEN_PASS: i32 = 5203
 
+// UTF-8 host command queue IDs consumed by DashActivity/HardwareControl.
+pub const CMD_SET_DATETIME: i32 = 5301
+pub const CMD_SET_TIMEZONE: i32 = 5302
+
 // Keyboard purpose IDs for Blood-native Bluetooth identity flows.
 pub const KEY_PURPOSE_BT_NAME: i32 = 5301
 pub const KEY_PURPOSE_BT_PIN: i32 = 5302
+
+// Keyboard purpose ID for the in-Blood timezone search field.
+pub const KEY_PURPOSE_TIMEZONE_SEARCH: i32 = 5303
+
+// Manual date/time stepper field IDs.
+pub const DT_FIELD_YEAR: i32 = 0
+pub const DT_FIELD_MONTH: i32 = 1
+pub const DT_FIELD_DAY: i32 = 2
+pub const DT_FIELD_HOUR: i32 = 3
+pub const DT_FIELD_MINUTE: i32 = 4
 pub const ACTION_FILES_OPEN_ROOT_BASE: i32 = 7200
 pub const ACTION_FILES_NAV_UP: i32 = 7210
 pub const ACTION_FILES_OPEN_ENTRY_BASE: i32 = 7220
@@ -188,6 +203,20 @@ pub enum DashMsg {
     // System settings
     ToggleQuickWake
     ToggleTouchBeep
+    SelectSystemTab { tab: SystemTab }
+    ToggleClock24h
+    SetUnitSystem { imperial: i32 }
+    SetTemperatureUnit { fahrenheit: i32 }
+    ToggleAutoTime
+    ToggleGpsRtcSync
+    ToggleAutoTimezone
+    StepDateTime { field: i32, delta: i32 }
+    ApplyManualDateTime
+    OpenTimezonePicker
+    CloseTimezonePicker
+    OpenTimezoneSearch
+    ClearTimezoneSearch
+    SelectTimezone { tz: str }
 
     // App Library & Dock
     CycleAppCategory
@@ -241,12 +270,32 @@ pub struct DashModel {
     pub confirm_kind: ConfirmKind = ConfirmKind.None
     pub confirm_subject_idx: i32 = 0
 
-    // Live clock
-    pub hour: i32 = 22
-    pub minute: i32 = 45
+    // Live clock, date, timezone & sync status
+    pub clock_hour: i32 = 22
+    pub clock_minute: i32 = 45
     pub weekday: i32 = 2
-    pub month: i32 = 12
-    pub day: i32 = 29
+    pub date_year: i32 = 2026
+    pub date_month: i32 = 12
+    pub date_day: i32 = 29
+    pub timezone_id: str = "America/Montevideo"
+    pub gps_rtc_synced_label: str = "Network"
+
+    // Date, time, timezone & unit preferences
+    pub system_tab: SystemTab = SystemTab.General
+    pub clock_24h: bool = true
+    pub unit_imperial: bool = false
+    pub temp_fahrenheit: bool = false
+    pub auto_time: bool = true
+    pub auto_timezone: bool = true
+    pub gps_rtc_sync: bool = true
+    pub manual_year: i32 = 2026
+    pub manual_month: i32 = 12
+    pub manual_day: i32 = 29
+    pub manual_hour: i32 = 22
+    pub manual_minute: i32 = 45
+    pub timezone_picker_open: bool = false
+    pub timezone_query: str = ""
+    pub host_clock_active: bool = false
 
     // Hardware & connectivity state
     pub wifi_enabled: bool = true
@@ -474,6 +523,9 @@ priv fn bt_seed_demo_discovery(mut s: DashModel) {
     }
 }
 
+pub const KMH_TO_MPH: f32 = 0.621371
+pub const TIMEZONE_COUNT: u64 = 63u64
+
 priv fn fmt_two(v: i32) -> str {
     let n = if v < 0 { 0 } else if v > 99 { 99 } else { v }
     let d0 = n / 10
@@ -481,10 +533,110 @@ priv fn fmt_two(v: i32) -> str {
     "${d0}${d1}"
 }
 
-priv fn fmt_clock(hour: i32, minute: i32) -> str {
+pub fn format_two_digits(v: i32) -> str {
+    fmt_two(v)
+}
+
+pub fn format_year4(year: i32) -> str {
+    let y = clamp_i32(year, 0, 9999)
+    "${fmt_two(y / 100)}${fmt_two(y % 100)}"
+}
+
+/// Formats the live clock string purely in Blood. 24-hour uses `HH:MM`; 12-hour uses `H:MM AM/PM`.
+pub fn format_clock(hour: i32, minute: i32, clock_24h: bool) -> str {
     let h = ((hour % 24) + 24) % 24
     let m = ((minute % 60) + 60) % 60
-    "${fmt_two(h)}:${fmt_two(m)}"
+    if clock_24h {
+        return "${fmt_two(h)}:${fmt_two(m)}"
+    }
+    let suffix = if h < 12 { "AM" } else { "PM" }
+    let h12 = if (h % 12) == 0 { 12 } else { h % 12 }
+    "${h12}:${fmt_two(m)} ${suffix}"
+}
+
+pub fn speed_display(speed_kmh: f32, imperial: bool) -> f32 {
+    let v = if speed_kmh < 0.0 { 0.0 } else { speed_kmh }
+    if imperial { v * KMH_TO_MPH } else { v }
+}
+
+pub fn distance_display(distance_km: f32, imperial: bool) -> f32 {
+    let v = if distance_km < 0.0 { 0.0 } else { distance_km }
+    if imperial { v * KMH_TO_MPH } else { v }
+}
+
+pub fn avg_speed_display(avg_kmh: i32, imperial: bool) -> i32 {
+    let v = if avg_kmh < 0 { 0 } else { avg_kmh }
+    if imperial {
+        std.f32.round(v.to_f32() * KMH_TO_MPH).to_i32()
+    } else {
+        v
+    }
+}
+
+pub fn speed_unit_label(imperial: bool) -> str {
+    if imperial { "mph" } else { "km/h" }
+}
+
+pub fn distance_unit_label(imperial: bool) -> str {
+    if imperial { "mi" } else { "km" }
+}
+
+pub fn temperature_display(temp_c: i32, fahrenheit: bool) -> i32 {
+    if fahrenheit {
+        std.f32.round(temp_c.to_f32() * 1.8 + 32.0).to_i32()
+    } else {
+        temp_c
+    }
+}
+
+pub fn temperature_unit_label(fahrenheit: bool) -> str {
+    if fahrenheit { "°F" } else { "°C" }
+}
+
+pub fn is_leap_year(year: i32) -> bool {
+    (year % 4) == 0 && ((year % 100) != 0 || (year % 400) == 0)
+}
+
+pub fn days_in_month(year: i32, month: i32) -> i32 {
+    let m = clamp_i32(month, 1, 12)
+    if m == 2 {
+        if is_leap_year(year) { 29 } else { 28 }
+    } else if m == 4 || m == 6 || m == 9 || m == 11 {
+        30
+    } else {
+        31
+    }
+}
+
+pub fn clamp_day(year: i32, month: i32, day: i32) -> i32 {
+    clamp_i32(day, 1, days_in_month(year, month))
+}
+
+/// Gregorian day-of-week: 0=Sun, 1=Mon, ... 6=Sat.
+pub fn weekday_from_date(year: i32, month: i32, day: i32) -> i32 {
+    let m = clamp_i32(month, 1, 12)
+    let d = clamp_i32(day, 1, 31)
+    let offsets: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    let y = year
+    if m < 3 {
+        y = y - 1
+    }
+    let w = (y + y / 4 - y / 100 + y / 400 + offsets[(m - 1).to_u64()] + d) % 7
+    if w < 0 { w + 7 } else { w }
+}
+
+pub fn format_manual_datetime(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> str {
+    let h = ((hour % 24) + 24) % 24
+    let mi = ((minute % 60) + 60) % 60
+    "${format_year4(year)}-${fmt_two(month)}-${fmt_two(day)} ${fmt_two(h)}:${fmt_two(mi)}"
+}
+
+pub fn sync_manual_from_live(mut s: DashModel) {
+    s.manual_year = s.date_year
+    s.manual_month = s.date_month
+    s.manual_day = s.date_day
+    s.manual_hour = s.clock_hour
+    s.manual_minute = s.clock_minute
 }
 
 priv fn weekday_short(d: i32) -> str {
@@ -518,11 +670,151 @@ priv fn month_short(m: i32) -> str {
     }
 }
 
-priv fn fmt_date(weekday: i32, month: i32, day: i32) -> str {
+pub fn format_date(weekday: i32, month: i32, day: i32) -> str {
     let wd = weekday_short(weekday)
     let mo = month_short(month)
-    let d = if day < 1 { 1 } else if day > 31 { 31 } else { day }
+    let d = clamp_i32(day, 1, 31)
     "${wd}, ${mo} ${d}"
+}
+
+pub fn format_full_date(year: i32, weekday: i32, month: i32, day: i32) -> str {
+    let wd = weekday_short(weekday)
+    let mo = month_short(month)
+    let d = clamp_i32(day, 1, 31)
+    "${wd}, ${mo} ${d}, ${format_year4(year)}"
+}
+
+pub fn timezone_ids() -> [str; 63] {
+    [
+        "UTC",
+        "Pacific/Honolulu",
+        "America/Anchorage",
+        "America/Los_Angeles",
+        "America/Phoenix",
+        "America/Denver",
+        "America/Chicago",
+        "America/Mexico_City",
+        "America/New_York",
+        "America/Toronto",
+        "America/Halifax",
+        "America/St_Johns",
+        "America/Bogota",
+        "America/Lima",
+        "America/Caracas",
+        "America/Panama",
+        "America/Santiago",
+        "America/Argentina/Buenos_Aires",
+        "America/Montevideo",
+        "America/Sao_Paulo",
+        "America/La_Paz",
+        "America/Asuncion",
+        "America/Guayaquil",
+        "America/Puerto_Rico",
+        "America/Havana",
+        "Europe/London",
+        "Europe/Dublin",
+        "Europe/Lisbon",
+        "Europe/Madrid",
+        "Europe/Paris",
+        "Europe/Brussels",
+        "Europe/Amsterdam",
+        "Europe/Berlin",
+        "Europe/Zurich",
+        "Europe/Rome",
+        "Europe/Vienna",
+        "Europe/Prague",
+        "Europe/Warsaw",
+        "Europe/Stockholm",
+        "Europe/Oslo",
+        "Europe/Copenhagen",
+        "Europe/Helsinki",
+        "Europe/Athens",
+        "Europe/Bucharest",
+        "Europe/Istanbul",
+        "Europe/Kiev",
+        "Europe/Moscow",
+        "Africa/Casablanca",
+        "Africa/Lagos",
+        "Africa/Cairo",
+        "Africa/Johannesburg",
+        "Asia/Jerusalem",
+        "Asia/Dubai",
+        "Asia/Kolkata",
+        "Asia/Bangkok",
+        "Asia/Singapore",
+        "Asia/Hong_Kong",
+        "Asia/Shanghai",
+        "Asia/Seoul",
+        "Asia/Tokyo",
+        "Australia/Sydney",
+        "Australia/Brisbane",
+        "Pacific/Auckland",
+    ]
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+pub fn timezone_is_valid(tz: str) -> bool {
+    let ids = timezone_ids()
+    let i: u64 = 0u64
+    while i < TIMEZONE_COUNT {
+        if ids[i] == tz {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Case-insensitive ASCII substring match over IANA timezone IDs; trims outer spaces from the query.
+pub fn timezone_matches(tz: str, query: str) -> bool {
+    let qs: u64 = 0u64
+    let qe = query.len()
+    while qs < qe && query.byte(qs) == 32u8 {
+        qs += 1u64
+    }
+    while qe > qs && query.byte(qe - 1u64) == 32u8 {
+        qe -= 1u64
+    }
+    let qlen = qe - qs
+    if qlen == 0u64 {
+        return true
+    }
+    let tlen = tz.len()
+    if qlen > tlen {
+        return false
+    }
+    let start = 0u64
+    while start + qlen <= tlen {
+        let ok = true
+        let j = 0u64
+        while j < qlen {
+            if ascii_lower_byte(tz.byte(start + j)) != ascii_lower_byte(query.byte(qs + j)) {
+                ok = false
+            }
+            j += 1u64
+        }
+        if ok {
+            return true
+        }
+        start += 1u64
+    }
+    false
+}
+
+pub fn filtered_timezones(query: str) -> Vec<str> {
+    let ids = timezone_ids()
+    let out: Vec<str> = Vec.with_capacity<str>(TIMEZONE_COUNT)
+    let i: u64 = 0u64
+    while i < TIMEZONE_COUNT {
+        if timezone_matches(ids[i], query) {
+            out.push(ids[i].clone())
+        }
+        i += 1u64
+    }
+    move out
 }
 
 priv fn projection_state_of(cp: i32) -> graphite.ProjectionState {
@@ -611,8 +903,8 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                 } else {
                     v.row("clock_grp", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Baseline }) { mut v =>
                         v.on_click(DashMsg.OpenQuickShade)
-                        v.text("clock", fmt_clock(s.hour, s.minute), clock_st)
-                        v.text("date", fmt_date(s.weekday, s.month, s.day), date_st)
+                        v.text("clock", format_clock(s.clock_hour, s.clock_minute, s.clock_24h), clock_st)
+                        v.text("date", format_date(s.weekday, s.date_month, s.date_day), date_st)
                     }
                 }
                 v.row("tools", ui.Box { w: .Hug, h: .Hug, gap: graphite.SPACE_TOOLBAR, align: .Center }) { mut v =>
@@ -662,10 +954,13 @@ priv fn draw_home(s: DashModel, mut v: ui.View<DashMsg>) {
                     "speed",
                     graphite.SpeedTripProps<DashMsg> {
                         state: s.gps_state
-                        speed_kmh: s.speed_kmh
-                        distance_km: s.trip_km
+                        speed_kmh: speed_display(s.speed_kmh, s.unit_imperial)
+                        distance_km: distance_display(s.trip_km, s.unit_imperial)
                         time_min: s.trip_min
-                        avg_kmh: s.avg_kmh
+                        avg_kmh: avg_speed_display(s.avg_kmh, s.unit_imperial)
+                        speed_unit: speed_unit_label(s.unit_imperial).clone()
+                        distance_unit: distance_unit_label(s.unit_imperial).clone()
+                        scale_max: if s.unit_imperial { 120.0 } else { 200.0 }
                         on_tap: .Some(DashMsg.DemoCycleSpeed)
                     },
                 )
@@ -957,22 +1252,61 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
             )
         }
         graphite.SettingsSection.System => {
-            draw_system_settings(
-                mut v,
-                "system",
-                SystemSettingsProps {
-                    quick_wake: s.quick_wake
-                    touch_beep: s.touch_beep
-                },
-                SystemSettingsCallbacks<DashMsg> {
-                    on_restart_carplay: DashMsg.OpenConfirm { kind: ConfirmKind.RestartCarPlay, subject_idx: 0 }
-                    on_restart_bt: DashMsg.OpenConfirm { kind: ConfirmKind.RestartBluetooth, subject_idx: 0 }
-                    on_restart_unit: DashMsg.OpenConfirm { kind: ConfirmKind.RestartUnit, subject_idx: 0 }
-                    on_toggle_quick_wake: DashMsg.ToggleQuickWake
-                    on_toggle_touch_beep: DashMsg.ToggleTouchBeep
-                    on_open_android_settings: DashMsg.OpenAndroidSettings
-                },
-            )
+            if s.system_tab == SystemTab.General {
+                draw_system_settings(
+                    mut v,
+                    "system",
+                    SystemSettingsProps {
+                        quick_wake: s.quick_wake
+                        touch_beep: s.touch_beep
+                    },
+                    SystemSettingsCallbacks<DashMsg> {
+                        on_restart_carplay: DashMsg.OpenConfirm { kind: ConfirmKind.RestartCarPlay, subject_idx: 0 }
+                        on_restart_bt: DashMsg.OpenConfirm { kind: ConfirmKind.RestartBluetooth, subject_idx: 0 }
+                        on_restart_unit: DashMsg.OpenConfirm { kind: ConfirmKind.RestartUnit, subject_idx: 0 }
+                        on_toggle_quick_wake: DashMsg.ToggleQuickWake
+                        on_toggle_touch_beep: DashMsg.ToggleTouchBeep
+                        on_open_android_settings: DashMsg.OpenAndroidSettings
+                    },
+                )
+            } else {
+                draw_datetime_settings(
+                    mut v,
+                    "datetime",
+                    DateTimeSettingsProps {
+                        clock_24h: s.clock_24h
+                        unit_imperial: s.unit_imperial
+                        temp_fahrenheit: s.temp_fahrenheit
+                        auto_time: s.auto_time
+                        auto_timezone: s.auto_timezone
+                        gps_rtc_sync: s.gps_rtc_sync
+                        date_year: s.date_year
+                        date_month: s.date_month
+                        date_day: s.date_day
+                        weekday: s.weekday
+                        clock_hour: s.clock_hour
+                        clock_minute: s.clock_minute
+                        timezone_id: s.timezone_id.clone()
+                        sync_label: s.gps_rtc_synced_label.clone()
+                        manual_year: s.manual_year
+                        manual_month: s.manual_month
+                        manual_day: s.manual_day
+                        manual_hour: s.manual_hour
+                        manual_minute: s.manual_minute
+                    },
+                    DateTimeSettingsCallbacks<DashMsg> {
+                        on_toggle_clock_24h: DashMsg.ToggleClock24h
+                        on_toggle_auto_time: DashMsg.ToggleAutoTime
+                        on_toggle_gps_rtc: DashMsg.ToggleGpsRtcSync
+                        on_toggle_auto_timezone: DashMsg.ToggleAutoTimezone
+                        on_apply_datetime: DashMsg.ApplyManualDateTime
+                        on_open_timezone: DashMsg.OpenTimezonePicker
+                    },
+                    |i| DashMsg.SetUnitSystem { imperial: i },
+                    |i| DashMsg.SetTemperatureUnit { fahrenheit: i },
+                    |field, delta| DashMsg.StepDateTime { field, delta },
+                )
+            }
         }
         graphite.SettingsSection.About => {
             draw_about_settings(mut v, "about")
@@ -990,16 +1324,18 @@ priv fn draw_settings(s: DashModel, mut v: ui.View<DashMsg>) {
         font: graphite.font_mono(20.0)
         text_trim: ui.TextTrim.Cap
     })
-    let clock_str = fmt_clock(s.hour, s.minute)
+    let clock_str = format_clock(s.clock_hour, s.clock_minute, s.clock_24h)
     let title = graphite.settings_section_label(s.settings_section)
 
     v.stack("settings_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("settings_root", ui.Box { w: .Fill, h: .Fill, gap: 20.0, style: root_st }) { mut v =>
             graphite.settings_header(mut v, "hdr", title, DashMsg.BackNav) { mut v =>
                 if s.settings_section == graphite.SettingsSection.SoundEq {
-                    graphite.sound_tabs(mut v, "stabs", s.sound_tab, clock_str, |tab| DashMsg.SelectSoundTab { tab })
+                    graphite.sound_tabs(mut v, "stabs", s.sound_tab, clock_str.clone(), |tab| DashMsg.SelectSoundTab { tab })
+                } else if s.settings_section == graphite.SettingsSection.System {
+                    system_tabs(mut v, "stabs", s.system_tab, clock_str.clone(), |tab| DashMsg.SelectSystemTab { tab })
                 } else {
-                    v.text("clk", clock_str, clk_st)
+                    v.text("clk", clock_str.clone(), clk_st)
                 }
             }
             v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 24.0 }) { mut v =>
@@ -1023,6 +1359,21 @@ priv fn draw_settings(s: DashModel, mut v: ui.View<DashMsg>) {
             )
         }
 
+        if s.timezone_picker_open {
+            timezone_picker_overlay(
+                mut v,
+                "timezone_picker",
+                TimezonePickerProps {
+                    query: s.timezone_query.clone()
+                    current: s.timezone_id.clone()
+                },
+                |tz| DashMsg.SelectTimezone { tz: tz.clone() },
+                DashMsg.CloseTimezonePicker,
+                DashMsg.OpenTimezoneSearch,
+                DashMsg.ClearTimezoneSearch,
+            )
+        }
+
         draw_global_overlays(s, mut v)
     }
 }
@@ -1033,8 +1384,8 @@ priv fn draw_quick_shade(s: DashModel, mut v: ui.View<DashMsg>) {
         "quick_shade",
         QuickShadeProps {
             open: s.quick_shade_open
-            clock: fmt_clock(s.hour, s.minute)
-            date: fmt_date(s.weekday, s.month, s.day)
+            clock: format_clock(s.clock_hour, s.clock_minute, s.clock_24h)
+            date: format_date(s.weekday, s.date_month, s.date_day)
             wifi_enabled: s.wifi_enabled
             wifi_connected: s.wifi_connected
             wifi_ssid: s.wifi_ssid.clone()
@@ -1236,7 +1587,7 @@ priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
         mut v,
         "wake_shield",
         s.screen_off,
-        fmt_clock(s.hour, s.minute),
+        format_clock(s.clock_hour, s.clock_minute, s.clock_24h),
         DashMsg.WakeScreen,
     )
 }
@@ -1247,9 +1598,10 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
         Screen.Settings => draw_settings(s, mut v)
         Screen.AppLibrary => {
             v.stack("app_lib_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                draw_app_library(
+                draw_app_library_clock(
                     mut v,
                     "app_lib",
+                    format_clock(s.clock_hour, s.clock_minute, s.clock_24h),
                     s.app_category,
                     DashMsg.BackHome,
                     DashMsg.CycleAppCategory,
@@ -1260,9 +1612,10 @@ pub fn draw(s: DashModel, mut v: ui.View<DashMsg>) {
         }
         Screen.Files => {
             v.stack("files_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                draw_files_view(
+                draw_files_view_clock(
                     mut v,
                     "files",
+                    format_clock(s.clock_hour, s.clock_minute, s.clock_24h),
                     s.files,
                     FilesViewActions<DashMsg> {
                         on_back: DashMsg.BackHome
@@ -1359,10 +1712,10 @@ priv fn bt_guard_reset(mut s: DashModel) -> bool {
     false
 }
 
-pub const SETTINGS_COUNT: u64 = 27u64
+pub const SETTINGS_COUNT: u64 = 33u64
 
 /// Applies persisted head-unit settings in ABI slot order with full range clamping.
-pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 27]) {
+pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 33]) {
     m.eq_preset_idx = clamp_i32(vals[0u64], 0, 8)
     m.loudness = vals[1u64] != 0
     m.eq_bass = graphite.clamp_db(vals[2u64])
@@ -1394,6 +1747,16 @@ pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 27]) {
     m.auto_reconnect = vals[24u64] != 0
     m.night_dim = vals[25u64] != 0
     m.volume_hud_pos = clamp_i32(vals[26u64], 0, 2)
+
+    m.clock_24h = vals[27u64] != 0
+    m.unit_imperial = vals[28u64] != 0
+    m.temp_fahrenheit = vals[29u64] != 0
+    m.auto_time = vals[30u64] != 0
+    m.auto_timezone = vals[31u64] != 0
+    m.gps_rtc_sync = vals[32u64] != 0
+    if m.auto_time {
+        sync_manual_from_live(mut m)
+    }
     m.brightness = if m.night_dim { m.night_brightness } else { m.day_brightness }
 }
 
@@ -1432,6 +1795,11 @@ pub fn nav_back(mut s: DashModel) -> bool {
     }
     if s.power_dialog_open {
         s.power_dialog_open = false
+        return true
+    }
+    if s.timezone_picker_open {
+        s.timezone_picker_open = false
+        s.timezone_query = ""
         return true
     }
     if s.eq_presets_open {
@@ -1482,6 +1850,8 @@ pub fn on_home_resume(mut s: DashModel) -> bool {
         || s.quick_shade_open
         || s.power_dialog_open
         || s.eq_presets_open
+        || s.timezone_picker_open
+        || s.timezone_query.len() > 0u64
         || s.confirm_kind != ConfirmKind.None
         || !(s.files.modal is .None)
         || s.files.select_mode
@@ -1497,6 +1867,8 @@ pub fn on_home_resume(mut s: DashModel) -> bool {
     s.quick_shade_open = false
     s.power_dialog_open = false
     s.eq_presets_open = false
+    s.timezone_picker_open = false
+    s.timezone_query = ""
     s.confirm_kind = ConfirmKind.None
     s.confirm_subject_idx = 0
     s.dismiss_keyboard()
@@ -1564,7 +1936,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.connections_sub = ConnectionsSubView.Overview
         }
         DashMsg.BackNav => {
-            if s.screen == Screen.Settings
+            if s.timezone_picker_open {
+                s.timezone_picker_open = false
+                s.timezone_query = ""
+            } else if s.screen == Screen.Settings
                 && s.settings_section == graphite.SettingsSection.Connections
                 && s.connections_sub != ConnectionsSubView.Overview
             {
@@ -1781,6 +2156,8 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.settings_section = section
             s.connections_sub = ConnectionsSubView.Overview
             s.eq_presets_open = false
+            s.timezone_picker_open = false
+            s.timezone_query = ""
         }
         DashMsg.SelectSoundTab { tab } => s.sound_tab = tab
 
@@ -2122,6 +2499,124 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.touch_beep = !s.touch_beep
             s.pending_actions.push(6100 + if s.touch_beep { 1 } else { 0 })
         }
+        DashMsg.SelectSystemTab { tab } => s.system_tab = tab
+        DashMsg.ToggleClock24h => {
+            s.clock_24h = !s.clock_24h
+            s.pending_actions.push(6800 + if s.clock_24h { 1 } else { 0 })
+            if !s.clock_24h {
+                set_toast(mut s, "12-hour clock")
+            } else {
+                set_toast(mut s, "24-hour clock")
+            }
+        }
+        DashMsg.SetUnitSystem { imperial } => {
+            let imp = imperial != 0
+            s.unit_imperial = imp
+            s.pending_actions.push(6810 + if imp { 1 } else { 0 })
+        }
+        DashMsg.SetTemperatureUnit { fahrenheit } => {
+            let f = fahrenheit != 0
+            s.temp_fahrenheit = f
+            s.pending_actions.push(6820 + if f { 1 } else { 0 })
+        }
+        DashMsg.ToggleAutoTime => {
+            s.auto_time = !s.auto_time
+            if !s.auto_time {
+                sync_manual_from_live(mut s)
+                s.gps_rtc_synced_label = "Manual"
+            } else if s.gps_rtc_synced_label == "Manual" {
+                s.gps_rtc_synced_label = "Network"
+            }
+            s.pending_actions.push(6830 + if s.auto_time { 1 } else { 0 })
+        }
+        DashMsg.ToggleGpsRtcSync => {
+            s.gps_rtc_sync = !s.gps_rtc_sync
+            s.pending_actions.push(6850 + if s.gps_rtc_sync { 1 } else { 0 })
+            if s.gps_rtc_sync {
+                set_toast(mut s, "GPS clock sync on")
+            } else {
+                set_toast(mut s, "GPS clock sync off")
+            }
+        }
+        DashMsg.ToggleAutoTimezone => {
+            s.auto_timezone = !s.auto_timezone
+            s.pending_actions.push(6840 + if s.auto_timezone { 1 } else { 0 })
+        }
+        DashMsg.StepDateTime { field, delta } => {
+            let step = if delta < 0 { -1 } else if delta > 0 { 1 } else { 0 }
+            if field == DT_FIELD_YEAR {
+                s.manual_year = clamp_i32(s.manual_year + step, 2000, 2099)
+                s.manual_day = clamp_day(s.manual_year, s.manual_month, s.manual_day)
+            } else if field == DT_FIELD_MONTH {
+                let m = s.manual_month + step
+                while m < 1 { m = m + 12 }
+                while m > 12 { m = m - 12 }
+                s.manual_month = m
+                s.manual_day = clamp_day(s.manual_year, s.manual_month, s.manual_day)
+            } else if field == DT_FIELD_DAY {
+                s.manual_day = clamp_i32(s.manual_day + step, 1, days_in_month(s.manual_year, s.manual_month))
+            } else if field == DT_FIELD_HOUR {
+                s.manual_hour = ((s.manual_hour + step) % 24 + 24) % 24
+            } else if field == DT_FIELD_MINUTE {
+                s.manual_minute = ((s.manual_minute + step) % 60 + 60) % 60
+            }
+        }
+        DashMsg.ApplyManualDateTime => {
+            let y = clamp_i32(s.manual_year, 2000, 2099)
+            let mo = clamp_i32(s.manual_month, 1, 12)
+            let d = clamp_day(y, mo, s.manual_day)
+            let h = ((s.manual_hour % 24) + 24) % 24
+            let mi = ((s.manual_minute % 60) + 60) % 60
+            s.manual_year = y
+            s.manual_month = mo
+            s.manual_day = d
+            s.manual_hour = h
+            s.manual_minute = mi
+            if !s.host_clock_active {
+                s.date_year = y
+                s.date_month = mo
+                s.date_day = d
+                s.clock_hour = h
+                s.clock_minute = mi
+                s.weekday = weekday_from_date(y, mo, d)
+                s.gps_rtc_synced_label = "Manual"
+            }
+            s.push_command(CMD_SET_DATETIME, format_manual_datetime(y, mo, d, h, mi))
+        }
+        DashMsg.OpenTimezonePicker => {
+            s.timezone_picker_open = true
+            s.timezone_query = ""
+        }
+        DashMsg.CloseTimezonePicker => {
+            s.timezone_picker_open = false
+            s.timezone_query = ""
+        }
+        DashMsg.OpenTimezoneSearch => {
+            s.keyboard.open_text(
+                KEY_PURPOSE_TIMEZONE_SEARCH,
+                "Search timezones",
+                "Type a city or region",
+                s.timezone_query.clone(),
+                "e.g. Montevideo",
+                false,
+                0,
+                64,
+                "Search",
+            )
+        }
+        DashMsg.ClearTimezoneSearch => s.timezone_query = ""
+        DashMsg.SelectTimezone { tz } => {
+            if timezone_is_valid(tz) {
+                s.timezone_id = tz.clone()
+                s.timezone_picker_open = false
+                s.timezone_query = ""
+                if s.auto_timezone {
+                    s.auto_timezone = false
+                    s.pending_actions.push(ACTION_AUTO_TIMEZONE_OFF)
+                }
+                s.push_command(CMD_SET_TIMEZONE, tz)
+            }
+        }
 
         // App Library & Dock
         DashMsg.CycleAppCategory => s.app_category = next_app_category(s.app_category)
@@ -2275,6 +2770,10 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
                         set_toast(mut s, "Pairing PIN saved")
                     }
                     s.dismiss_keyboard()
+                } else if purpose == KEY_PURPOSE_TIMEZONE_SEARCH {
+                    let query = s.keyboard.value.clone()
+                    s.keyboard.close()
+                    s.timezone_query = query
                 } else {
                     s.keyboard.close()
                 }

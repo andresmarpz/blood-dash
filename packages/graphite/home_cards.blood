@@ -722,6 +722,9 @@ pub struct SpeedTripProps<Msg> {
     pub distance_km: f32 = 0.0
     pub time_min: i32 = 0
     pub avg_kmh: i32 = 0
+    pub speed_unit: str = "km/h"
+    pub distance_unit: str = "km"
+    pub scale_max: f32 = 200.0
     pub on_tap: Option<Msg> = .None
 }
 
@@ -756,11 +759,16 @@ pub fn speed_trip<Msg: std.Clone>(
     props: SpeedTripProps<Msg>,
 ) {
     let has_fix = props.state == GpsState.Driving || props.state == GpsState.Parked
+    let scale_max = if std.f32.is_finite(props.scale_max) && props.scale_max > 0.0 {
+        props.scale_max
+    } else {
+        SPEED_MAX
+    }
     let target_speed = if has_fix {
         let clamped = if props.speed_kmh < 0.0 {
             0.0
-        } else if props.speed_kmh > SPEED_MAX {
-            SPEED_MAX
+        } else if props.speed_kmh > scale_max {
+            scale_max
         } else {
             props.speed_kmh
         }
@@ -772,17 +780,19 @@ pub fn speed_trip<Msg: std.Clone>(
     let speed_anim = v.spring("${key}_speed_kmh", target_speed, motion.SETTLE)
     let speed_clamped = if speed_anim < 0.0 {
         0.0
-    } else if speed_anim > SPEED_MAX {
-        SPEED_MAX
+    } else if speed_anim > scale_max {
+        scale_max
     } else {
         speed_anim
     }
     let speed_int = std.f32.round(speed_clamped).to_i32()
-    let frac = ui.clamp01(speed_clamped / SPEED_MAX)
+    let frac = ui.clamp01(speed_clamped / scale_max)
+    let speed_unit = props.speed_unit.clone()
+    let distance_unit = props.distance_unit.clone()
 
     let (readout_val, readout_sub, readout_sub_col) = match props.state {
-        GpsState.Driving => ("${speed_int}", "km/h", c_active())
-        GpsState.Parked => ("${speed_int}", "km/h", c_active())
+        GpsState.Driving => ("${speed_int}", speed_unit.clone(), c_active())
+        GpsState.Parked => ("${speed_int}", speed_unit.clone(), c_active())
         GpsState.Acquiring => ("—", "Acquiring GPS", c_sky_blue())
         GpsState.SignalLost => ("—", "Signal lost", c_danger())
         GpsState.GpsOff => ("—", "GPS off", c_quiet())
@@ -923,13 +933,13 @@ pub fn speed_trip<Msg: std.Clone>(
                 }
             }
 
-            // Crisp scale numerals around the 220-deg arc (0, 40, 80, 120, 160, 200).
+            // Crisp scale numerals around the 220-deg arc scaled to the active unit gauge.
             v.stack("scale", ui.Box { w: .Fixed { pt: DIAL_W }, h: .Fixed { pt: DIAL_H } }) { mut v =>
-                let labels: [str; 6] = ["0", "40", "80", "120", "160", "200"]
                 let j: i32 = 0
                 while j < 6i32 {
                     let deg = -110.0 + (j.to_f32() / 5.0) * 220.0
                     let (lx, ly) = dial_label_pos(deg, 112.0)
+                    let tick_val = std.f32.round(scale_max * (j.to_f32() / 5.0)).to_i32()
                     v.row(
                         "s_${j}",
                         ui.Box {
@@ -947,7 +957,7 @@ pub fn speed_trip<Msg: std.Clone>(
                                 justify: .Center
                             },
                         ) { mut v =>
-                            v.text("t", labels[j.to_u64()], scale_st)
+                            v.text("t", "${tick_val}", scale_st)
                         }
                     }
                     j += 1
@@ -978,9 +988,9 @@ pub fn speed_trip<Msg: std.Clone>(
                 "stats_row",
                 ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, style: stats_row_st },
             ) { mut v =>
-                draw_trip_stat(mut v, "dist", "Distance", dist_txt, "km", stat_lbl_st, stat_val_st, stat_unit_st)
+                draw_trip_stat(mut v, "dist", "Distance", dist_txt, distance_unit.clone(), stat_lbl_st, stat_val_st, stat_unit_st)
                 draw_trip_stat(mut v, "time", "Time", time_txt, "min", stat_lbl_st, stat_val_st, stat_unit_st)
-                draw_trip_stat(mut v, "avg", "Avg. speed", avg_txt, "km/h", stat_lbl_st, stat_val_st, stat_unit_st)
+                draw_trip_stat(mut v, "avg", "Avg. speed", avg_txt, speed_unit.clone(), stat_lbl_st, stat_val_st, stat_unit_st)
             }
         }
     }

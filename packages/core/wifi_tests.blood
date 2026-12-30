@@ -240,11 +240,28 @@ test "wifi connected details card renders IP/GW/DNS summary and quick actions" {
 
     let connected = wft_wifi_root().child("connected_grp").child("card")
     assert sc.rect_of(connected.child("row").child("info").child("ssid")) is .Some
-    assert sc.rect_of(connected.child("row").child("info").child("detail")) is .Some
+    assert sc.rect_of(connected.child("detail_row").child("detail")) is .Some
     let disc_btn = connected.child("row").child("actions").child("disconnect_btn")
     let forget_btn = connected.child("row").child("actions").child("forget_btn")
     assert sc.rect_of(disc_btn) is .Some
     assert sc.rect_of(forget_btn) is .Some
+
+    // Detail line sits on its own full-width row beneath the SSID/actions row.
+    let detail_r = match sc.rect_of(connected.child("detail_row").child("detail")) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let disc_r = match sc.rect_of(disc_btn) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let row_r = match sc.rect_of(connected.child("row")) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    assert detail_r.y >= row_r.y + row_r.h - 0.5
+    assert detail_r.x + detail_r.w <= 1024.0
+    assert detail_r.w > disc_r.w * 2.0
 
     wft_dispatch(mut sc, mut m, ui.Input.Activate { id: disc_btn })
     assert m.pending_commands.len() == 1u64

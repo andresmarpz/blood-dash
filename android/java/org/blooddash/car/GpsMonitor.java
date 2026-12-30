@@ -37,6 +37,7 @@ public class GpsMonitor {
     private static final long WATCHDOG_INTERVAL_MS = 2000L;
     private static final long MIN_UPDATE_INTERVAL_MS = 1000L;
     private static final long AVG_SPEED_MIN_ELAPSED_MS = 10000L;
+    private static final long FRESH_FIX_MAX_AGE_MS = 2000L;
 
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -60,6 +61,9 @@ public class GpsMonitor {
     private volatile int altitudeM = 0;
     private volatile int satelliteCount = 0;
     private volatile long utcEpochSec = 0L;
+    private volatile long utcEpochMs = 0L;
+    private volatile float accuracyM = Float.POSITIVE_INFINITY;
+    private boolean freshFixPending = false;
 
     private final GnssStatus.Callback gnssCallback = new GnssStatus.Callback() {
         @Override
@@ -91,6 +95,7 @@ public class GpsMonitor {
                     && (now - lastFixElapsedMs) > SIGNAL_LOSS_TIMEOUT_MS) {
                 state = STATE_SIGNAL_LOST;
                 speedKmh = 0f;
+                clearFixTimestamp();
                 notifyUpdated();
             }
             mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS);
@@ -122,6 +127,7 @@ public class GpsMonitor {
             if (!LocationManager.GPS_PROVIDER.equals(provider) || released) return;
             state = STATE_GPS_OFF;
             speedKmh = 0f;
+            clearFixTimestamp();
             notifyUpdated();
         }
     };
@@ -145,6 +151,7 @@ public class GpsMonitor {
         if (!hasFineLocationPermission()) {
             state = STATE_GPS_OFF;
             speedKmh = 0f;
+            clearFixTimestamp();
             notifyUpdated();
             return;
         }
@@ -155,6 +162,7 @@ public class GpsMonitor {
         if (locationManager == null) {
             state = STATE_GPS_OFF;
             speedKmh = 0f;
+            clearFixTimestamp();
             notifyUpdated();
             return;
         }
@@ -169,6 +177,7 @@ public class GpsMonitor {
             if (!providerEnabled && state != STATE_GPS_OFF) {
                 state = STATE_GPS_OFF;
                 speedKmh = 0f;
+                clearFixTimestamp();
                 notifyUpdated();
             } else if (providerEnabled && state == STATE_GPS_OFF) {
                 state = STATE_ACQUIRING;
@@ -187,6 +196,9 @@ public class GpsMonitor {
 
         state = gpsEnabled ? STATE_ACQUIRING : STATE_GPS_OFF;
         speedKmh = 0f;
+        if (!gpsEnabled) {
+            clearFixTimestamp();
+        }
         try {
             locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
@@ -203,11 +215,13 @@ public class GpsMonitor {
             }
         } catch (SecurityException e) {
             state = STATE_GPS_OFF;
+            clearFixTimestamp();
             Log.w(TAG, "GPS permission denied: " + e.getMessage());
             notifyUpdated();
             return;
         } catch (Exception e) {
             state = STATE_GPS_OFF;
+            clearFixTimestamp();
             Log.w(TAG, "Unable to request GPS updates: " + e.getMessage());
             notifyUpdated();
             return;
@@ -261,15 +275,19 @@ public class GpsMonitor {
             bearingDeg = bearingDeg % 360f;
         }
         altitudeM = location.hasAltitude() ? (int) Math.round(location.getAltitude()) : 0;
+        accuracyM = location.hasAccuracy() ? location.getAccuracy() : Float.POSITIVE_INFINITY;
         Bundle extras = location.getExtras();
         int extraSatellites = extras != null ? extras.getInt("satellites", 0) : 0;
         if (extraSatellites > 0) {
             satelliteCount = extraSatellites;
         }
-        utcEpochSec = location.getTime() / 1000L;
+        utcEpochMs = location.getTime();
+        utcEpochSec = utcEpochMs / 1000L;
+        freshFixPending = true;
 
         lastLocation = location;
         notifyUpdated();
+        freshFixPending = false;
     }
 
     public void resetTrip() {
@@ -351,6 +369,29 @@ public class GpsMonitor {
 
     public long getUtcEpochSec() {
         return utcEpochSec;
+    }
+
+    public long getUtcEpochMs() {
+        return utcEpochMs;
+    }
+
+    /** True only during a freshly received location fix callback, never on GNSS status or watchdog ticks. */
+    public boolean isFreshFix() {
+        if (!freshFixPending) return false;
+        if (state != STATE_DRIVING && state != STATE_PARKED) return false;
+        if (lastFixElapsedMs < 0L) return false;
+        return (SystemClock.elapsedRealtime() - lastFixElapsedMs) < FRESH_FIX_MAX_AGE_MS;
+    }
+
+    private void clearFixTimestamp() {
+        accuracyM = Float.POSITIVE_INFINITY;
+        utcEpochSec = 0L;
+        utcEpochMs = 0L;
+        freshFixPending = false;
+    }
+
+    public float getAccuracyM() {
+        return accuracyM;
     }
 
     public boolean isGpsProviderEnabled() {

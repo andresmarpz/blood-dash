@@ -3,8 +3,11 @@ package org.blooddash.car;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -31,6 +34,7 @@ import android.view.View;
 import android.view.WindowManager;
 
 import java.util.Calendar;
+import java.util.TimeZone;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -147,7 +151,9 @@ public class DashActivity extends Activity {
     private String statusToast = "";
     private String lastBridgeToast = null;
     private boolean activityResumed = false;
-    private int lastClockKey = -1;
+    private long lastClockKey = -1L;
+    private String lastClockTimeZone = "";
+    private String lastClockSyncLabel = "";
     private int lastCallState = -1;
     private int lastCallElapsed = -1;
     private int lastCallMuted = -1;
@@ -166,10 +172,31 @@ public class DashActivity extends Activity {
         }
     };
 
+    private final BroadcastReceiver timeChangeReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || intent.getAction() == null) return;
+            String action = intent.getAction();
+            if (Intent.ACTION_TIMEZONE_CHANGED.equals(action) && hardwareControl != null) {
+                hardwareControl.onSystemTimezoneChanged();
+            }
+            boolean changed = pushClock();
+            if (pushClockInfo()) {
+                changed = true;
+            }
+            if (changed && glView != null && surfaceReady) {
+                glView.requestRender();
+            }
+        }
+    };
+
     private final Runnable clockTicker = new Runnable() {
         @Override
         public void run() {
             boolean needsRender = pushClock();
+            if (pushClockInfo()) {
+                needsRender = true;
+            }
             boolean active = false;
             if (surfaceReady && bluetoothBridge != null) {
                 int cs = bluetoothBridge.getCallState();
@@ -228,6 +255,9 @@ public class DashActivity extends Activity {
     private static native String nativePopCommand(int[] outCmdId);
 
     private native void nativeSetClock(int hour, int minute, int weekday, int month, int day);
+
+    private native void nativeSetDateTime(
+            int hour, int minute, int weekday, int year, int month, int day);
 
     private native void nativeSetGps(int gpsState, float speedKmh, float tripKm, int tripMin, int avgKmh);
 
@@ -306,6 +336,15 @@ public class DashActivity extends Activity {
         buildFontAtlases();
         buildIconAtlas();
         initControllers();
+        IntentFilter timeFilter = new IntentFilter();
+        timeFilter.addAction(Intent.ACTION_TIME_TICK);
+        timeFilter.addAction(Intent.ACTION_TIME_CHANGED);
+        timeFilter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        try {
+            registerReceiver(timeChangeReceiver, timeFilter);
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to register time receiver: " + e.getMessage());
+        }
 
         glView = new GLSurfaceView(this);
         glView.setEGLContextClientVersion(2);
@@ -339,6 +378,7 @@ public class DashActivity extends Activity {
                     public void run() {
                         if (destroyed || !surfaceReady) return;
                         pushClock();
+                        pushClockInfo();
                         pushState();
                         pushGpsState();
                     }
@@ -436,6 +476,18 @@ public class DashActivity extends Activity {
         if (payload == null) return;
         // Never log payload: Wi-Fi and Bluetooth payloads may contain credentials or PINs.
         if (cmdId == 0) return;
+        if (hardwareControl != null) {
+            if (cmdId == HardwareControl.CMD_SET_DATETIME) {
+                hardwareControl.setManualDateTime(payload);
+                refreshClockFromHost();
+                return;
+            }
+            if (cmdId == HardwareControl.CMD_SET_TIMEZONE) {
+                hardwareControl.setTimezoneId(payload);
+                refreshClockFromHost();
+                return;
+            }
+        }
         if (wifiBridge != null) {
             if (cmdId == WifiBridge.CMD_WIFI_CONNECT_WPA || cmdId == WifiBridge.CMD_WIFI_CONNECT_HIDDEN) {
                 int sep = payload.indexOf('\n');
@@ -489,17 +541,52 @@ public class DashActivity extends Activity {
 
     private boolean pushClock() {
         if (!surfaceReady) return false;
-        calendar.setTimeInMillis(System.currentTimeMillis());
-        int hour = calendar.get(Calendar.HOUR_OF_DAY);
-        int minute = calendar.get(Calendar.MINUTE);
-        int weekday = calendar.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY; // 0=Sun..6=Sat
-        int month = calendar.get(Calendar.MONTH) + 1;                       // 1..12
-        int day = calendar.get(Calendar.DAY_OF_MONTH);
-        int key = ((((month * 32) + day) * 8 + weekday) * 24 + hour) * 60 + minute;
+        Calendar cal = hardwareControl != null
+                ? Calendar.getInstance(hardwareControl.getDisplayTimeZone())
+                : calendar;
+        cal.setTimeInMillis(System.currentTimeMillis());
+        int hour = cal.get(Calendar.HOUR_OF_DAY);
+        int minute = cal.get(Calendar.MINUTE);
+        int weekday = cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY; // 0=Sun..6=Sat
+        int year = cal.get(Calendar.YEAR);
+        int month = cal.get(Calendar.MONTH) + 1;                       // 1..12
+        int day = cal.get(Calendar.DAY_OF_MONTH);
+        long key = (((((year * 16L + month) * 32L + day) * 8L + weekday) * 24L + hour) * 60L) + minute;
         if (key == lastClockKey) return false;
         lastClockKey = key;
-        nativeSetClock(hour, minute, weekday, month, day);
+        nativeSetDateTime(hour, minute, weekday, year, month, day);
         return true;
+    }
+
+    /** Drops cached clock/label keys so the real host clock is always re-sent to Blood. */
+    private void refreshClockFromHost() {
+        lastClockKey = -1L;
+        lastClockSyncLabel = "";
+        boolean changed = pushClock();
+        if (pushClockInfo()) changed = true;
+        if (changed && glView != null && surfaceReady) glView.requestRender();
+    }
+
+    private boolean pushClockInfo() {
+        if (!surfaceReady) return false;
+        String tzId = hardwareControl != null
+                ? hardwareControl.getDisplayTimeZoneId()
+                : TimeZone.getDefault().getID();
+        String label = hardwareControl != null
+                ? hardwareControl.getClockSyncLabel()
+                : "Network";
+        boolean changed = false;
+        if (!tzId.equals(lastClockTimeZone)) {
+            lastClockTimeZone = tzId;
+            nativeSetString(24, tzId);
+            changed = true;
+        }
+        if (!label.equals(lastClockSyncLabel)) {
+            lastClockSyncLabel = label;
+            nativeSetString(25, label);
+            changed = true;
+        }
+        return changed;
     }
 
     private void initControllers() {
@@ -606,6 +693,10 @@ public class DashActivity extends Activity {
                     glView.requestRender();
                 }
             }
+            @Override
+            public void onClockStateChanged() {
+                refreshClockFromHost();
+            }
         });
 
         bluetoothBridge.start();
@@ -615,6 +706,12 @@ public class DashActivity extends Activity {
         gpsMonitor.setListener(new GpsMonitor.Listener() {
             @Override
             public void onGpsUpdated() {
+                if (hardwareControl != null && gpsMonitor != null && gpsMonitor.isFreshFix()) {
+                    long utcMs = gpsMonitor.getUtcEpochMs();
+                    if (utcMs > 0L) {
+                        hardwareControl.maybeSyncClockFromGps(utcMs, gpsMonitor.getAccuracyM());
+                    }
+                }
                 pushGpsState();
             }
         });
@@ -977,6 +1074,10 @@ public class DashActivity extends Activity {
         surfaceReady = false;
         mainHandler.removeCallbacks(clockTicker);
         mainHandler.removeCallbacks(clearToastRunnable);
+        try {
+            unregisterReceiver(timeChangeReceiver);
+        } catch (Exception ignored) {
+        }
         if (bluetoothBridge != null) bluetoothBridge.release();
         if (carPlayWatchdog != null) carPlayWatchdog.release();
         if (hardwareControl != null) hardwareControl.release();
@@ -1101,6 +1202,22 @@ public class DashActivity extends Activity {
                 boolean enabled = code == 6701;
                 if (hardwareControl != null) hardwareControl.setAutoReconnect(enabled);
                 if (bluetoothBridge != null) bluetoothBridge.setAutoReconnect(enabled);
+            } else if (code == 6800 || code == 6801) {
+                if (hardwareControl != null) hardwareControl.setClock24h(code == 6801);
+            } else if (code == 6810 || code == 6811) {
+                if (hardwareControl != null) hardwareControl.setImperialUnits(code == 6811);
+            } else if (code == 6820 || code == 6821) {
+                if (hardwareControl != null) hardwareControl.setTemperatureFahrenheit(code == 6821);
+            } else if (code == 6830 || code == 6831) {
+                if (hardwareControl != null) hardwareControl.setAutoTime(code == 6831);
+                pushClock();
+                if (pushClockInfo() && glView != null) glView.requestRender();
+            } else if (code == 6840 || code == 6841) {
+                if (hardwareControl != null) hardwareControl.setAutoTimezone(code == 6841);
+                pushClock();
+                if (pushClockInfo() && glView != null) glView.requestRender();
+            } else if (code == 6850 || code == 6851) {
+                if (hardwareControl != null) hardwareControl.setGpsRtcSync(code == 6851);
             } else if (code == 7001) {
                 if (bluetoothBridge != null) bluetoothBridge.answerCall();
             } else if (code == 7002) {

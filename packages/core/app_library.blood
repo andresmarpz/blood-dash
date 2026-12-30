@@ -99,6 +99,19 @@ pub fn draw_app_library<Msg: std.Clone>(
     on_cycle_filter: Msg,
     on_launch: |graphite.AppId| -> Msg,
 ) {
+    draw_app_library_clock(mut v, key, "", category, on_back, on_cycle_filter, on_launch)
+}
+
+/// App library with a formatted live clock in the header (plain wrapper preserves legacy callers).
+pub fn draw_app_library_clock<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    clock: str,
+    category: AppCategory,
+    on_back: Msg,
+    on_cycle_filter: Msg,
+    on_launch: |graphite.AppId| -> Msg,
+) {
     let root_st = v.style(ui.Style {
         bg: .Some(graphite.c_base())
         pad: ui.Insets {
@@ -136,6 +149,11 @@ pub fn draw_app_library<Msg: std.Clone>(
         font: graphite.font_heading()
         text_trim: ui.TextTrim.Cap
     })
+    let clk_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: graphite.font_mono(20.0)
+        text_trim: ui.TextTrim.Cap
+    })
     let apps = apps_for_category(category)
     let count = apps.len()
     let row_count = (count + APP_LIB_COLS - 1u64) / APP_LIB_COLS
@@ -153,6 +171,9 @@ pub fn draw_app_library<Msg: std.Clone>(
             v.row("left", ui.Box { w: .Hug, h: .Hug, gap: graphite.SPACE_GAP, align: .Center }) { mut v =>
                 graphite.back_button(mut v, "back", on_back.clone())
                 v.text("title", "App library", title_st)
+            }
+            if clock.len() > 0u64 {
+                v.text("clock", clock.clone(), clk_st)
             }
             v.row(
                 "filter",

@@ -51,6 +51,152 @@ priv fn font_call_subtitle() -> ui.Font {
     ui.Font.sized(14.0, ui.FACE_MEDIUM)
 }
 
+const CALL_CALLER_MAX_W: f32 = 196.0;
+const CALL_ELLIPSIS_W: f32 = 14.0;
+
+priv fn call_char_width_px(lead: u32) -> f32 {
+    if lead >= 0x80u32 {
+        return 14.0
+    }
+    if lead == 87u32 || lead == 77u32 || lead == 119u32 || lead == 109u32 {
+        return 18.0
+    }
+    if lead == 73u32 || lead == 108u32 || lead == 105u32 || lead == 46u32 || lead == 44u32
+        || lead == 39u32 || lead == 33u32 || lead == 124u32 || lead == 49u32 {
+        return 7.0
+    }
+    if lead >= 65u32 && lead <= 90u32 {
+        return 14.0
+    }
+    if lead == 32u32 {
+        return 6.0
+    }
+    return 12.0
+}
+
+priv fn call_text_width_px(text: str) -> f32 {
+    let total = 0.0f32
+    let i = 0u64
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i).to_u32()
+        total = total + call_char_width_px(b)
+        if b < 0x80u32 {
+            i = i + 1u64
+        } else if (b & 0xE0u32) == 0xC0u32 {
+            i = i + 2u64
+        } else if (b & 0xF0u32) == 0xE0u32 {
+            i = i + 3u64
+        } else if (b & 0xF8u32) == 0xF0u32 {
+            i = i + 4u64
+        } else {
+            i = i + 1u64
+        }
+    }
+    total
+}
+
+/// Truncates a caller name with an ellipsis so it fits the banner info column.
+pub fn fit_call_caller(caller: str) -> str {
+    let n = caller.len()
+    if n == 0u64 {
+        return ""
+    }
+    if call_text_width_px(caller) <= CALL_CALLER_MAX_W {
+        return caller.clone()
+    }
+    let budget = CALL_CALLER_MAX_W - CALL_ELLIPSIS_W
+    let acc = 0.0f32
+    let cut = 0u64
+    let i = 0u64
+    while i < n {
+        let b = caller.byte(i).to_u32()
+        let clen: u64 = if b < 0x80u32 {
+            1u64
+        } else if (b & 0xE0u32) == 0xC0u32 {
+            2u64
+        } else if (b & 0xF0u32) == 0xE0u32 {
+            3u64
+        } else if (b & 0xF8u32) == 0xF0u32 {
+            4u64
+        } else {
+            1u64
+        }
+        let end = std.num.min<u64>(i + clen, n)
+        let w = call_char_width_px(b)
+        if acc + w > budget {
+            break
+        }
+        acc = acc + w
+        cut = end
+        i = end
+    }
+    if cut == 0u64 {
+        return "…"
+    }
+    let prefix = caller[0..cut].clone()
+    "${prefix}…"
+}
+
+priv fn call_pill_bg(tone: graphite.CompactTone, pressed: bool) -> ui.Color {
+    if tone is .Primary {
+        return if pressed { graphite.c_white_pressed() } else { graphite.c_ink() }
+    }
+    if tone is .Danger {
+        return if pressed {
+            ui.Color.srgb(0x88u8, 0x3Bu8, 0x3Cu8, 1.0)
+        } else {
+            ui.Color.srgb(0x70u8, 0x2Fu8, 0x30u8, 1.0)
+        }
+    }
+    return if pressed { graphite.c_line() } else { graphite.c_raised() }
+}
+
+priv fn call_pill_fg(tone: graphite.CompactTone) -> ui.Color {
+    if tone is .Primary {
+        return graphite.c_base()
+    }
+    if tone is .Danger {
+        return ui.Color.srgb(0xFFu8, 0xFFu8, 0xFFu8, 1.0)
+    }
+    return graphite.c_ink()
+}
+
+/// Compact 56px automotive call action pill with 16px label and fixed width.
+priv fn call_pill_text<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    tone: graphite.CompactTone,
+    width: f32,
+    msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(call_pill_bg(tone, false))
+        pressed_bg: .Some(call_pill_bg(tone, true))
+        radius: 12.0
+        pad: ui.Insets.xy(6.0, 0.0)
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(call_pill_fg(tone))
+        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed { pt: width }
+            h: .Fixed { pt: 56.0 }
+            align: .Center
+            justify: .Center
+            style: st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        v.text("lbl", label, txt_st)
+    }
+}
+
 /// Top-bar Bluetooth call banner (`56px` height) occupying the left portion of the Home top bar.
 /// Renders nothing when `props.state` is `CallState.None`.
 pub fn call_topbar_banner<Msg: std.Clone>(
@@ -69,6 +215,9 @@ pub fn call_topbar_banner<Msg: std.Clone>(
         border: .Some(graphite.c_line_subtle())
         radius: 16.0
         pad: ui.Insets.xy(16.0, 0.0)
+    })
+    let info_st = v.style(ui.Style {
+        clip_children: true
     })
     let caller_st = v.style(ui.Style {
         color: .Some(graphite.c_ink())
@@ -92,11 +241,11 @@ pub fn call_topbar_banner<Msg: std.Clone>(
             style: bar_st
         },
     ) { mut v =>
-        v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            v.text("caller", props.caller, caller_st)
+        v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: info_st }) { mut v =>
+            v.text("caller", fit_call_caller(props.caller), caller_st)
             v.text("sub", call_subtitle(props.state, props.elapsed_s), sub_st)
         }
-        v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             if is_incoming {
                 graphite.compact_button(
                     mut v,
@@ -127,16 +276,7 @@ pub fn call_topbar_banner<Msg: std.Clone>(
                         } else {
                             graphite.CompactTone.Normal
                         }
-                        graphite.compact_button(
-                            mut v,
-                            "route",
-                            route_lbl,
-                            route_tone,
-                            true,
-                            88.0,
-                            false,
-                            route_msg,
-                        )
+                        call_pill_text(mut v, "route", route_lbl, route_tone, 68.0, route_msg)
                     }
                     .None => {}
                 }
@@ -147,38 +287,25 @@ pub fn call_topbar_banner<Msg: std.Clone>(
                         } else {
                             graphite.CompactTone.Normal
                         }
-                        graphite.compact_button(
-                            mut v,
-                            "keypad",
-                            "Keypad",
-                            kp_tone,
-                            true,
-                            96.0,
-                            false,
-                            kp_msg,
-                        )
+                        call_pill_text(mut v, "keypad", "#", kp_tone, 52.0, kp_msg)
                     }
                     .None => {}
                 }
                 let mute_lbl = if props.call_muted { "Unmute" } else { "Mute" }
-                graphite.compact_button(
+                call_pill_text(
                     mut v,
                     "mute",
                     mute_lbl,
                     graphite.CompactTone.Normal,
-                    true,
-                    104.0,
-                    false,
+                    78.0,
                     props.on_mute.clone(),
                 )
-                graphite.compact_button(
+                call_pill_text(
                     mut v,
                     "hangup",
                     "Hang up",
                     graphite.CompactTone.Danger,
-                    true,
-                    112.0,
-                    false,
+                    84.0,
                     props.on_hangup.clone(),
                 )
             }
@@ -996,6 +1123,172 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
     v.end(move band)
 
     overlay_scrim_band(mut v, "scrim_bottom", cb.on_close.clone())
+}
+
+// ---------- 5B. Timezone Picker Modal ----------
+
+pub struct TimezonePickerProps {
+    pub query: str = ""
+    pub current: str = ""
+}
+
+/// Modal IANA timezone picker with live Blood-side filtering and Graphite search keyboard trigger.
+pub fn timezone_picker_overlay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: TimezonePickerProps,
+    on_select: |str| -> Msg,
+    on_close: Msg,
+    on_search: Msg,
+    on_clear: Msg,
+) {
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(c_overlay_backdrop())
+        overlay: true
+        blocks_input: true
+        fade_enter: true
+        fade_exit: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        border_w: 1.0
+        border: .Some(c_overlay_border())
+        radius: graphite.RADIUS_PANEL
+        pad: ui.Insets.all(20.0)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: font_overlay_dialog_title()
+        text_trim: ui.TextTrim.Cap
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let query_box_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        border_w: 1.0
+        border: .Some(graphite.c_line())
+        radius: 10.0
+        pad: ui.Insets.xy(14.0, 0.0)
+    })
+    let query_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let row_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        pressed_bg: .Some(graphite.c_raised())
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: 10.0
+        pad: ui.Insets.xy(14.0, 0.0)
+    })
+    let row_sel_st = v.style(ui.Style {
+        bg: .Some(graphite.c_active_tint())
+        pressed_bg: .Some(graphite.c_active_tint_pressed())
+        border_w: 1.0
+        border: .Some(graphite.c_active())
+        radius: 10.0
+        pad: ui.Insets.xy(14.0, 0.0)
+    })
+    let row_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let cur_st = v.style(ui.Style {
+        color: .Some(graphite.c_active())
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    defer v.end(move root)
+
+    overlay_scrim_band(mut v, "scrim_top", on_close.clone())
+
+    let mid_g = v.open_row("mid", ui.Box { w: .Fill, h: .Hug, align: .Center })
+    overlay_scrim_band(mut v, "scrim_left", on_close.clone())
+
+    let card = v.open_col(
+        "card",
+        ui.Box {
+            w: .Fixed { pt: 760.0 }
+            h: .Fixed { pt: 472.0 }
+            gap: 14.0
+            style: card_st
+        },
+    )
+
+    let hdr = v.open_row("header", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, justify: .SpaceBetween })
+    v.text("title", "Timezone", title_st)
+    graphite.compact_button(mut v, "close_btn", "Close", graphite.CompactTone.Normal, false, 0.0, false, on_close.clone())
+    v.end(move hdr)
+
+    let search_row = v.open_row("search_row", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, gap: 10.0, align: .Center })
+
+    let q_label = if props.query.len() > 0u64 { props.query.clone() } else { "All timezones" }
+    let q_g = v.open_row(
+        "query",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 44.0 }
+            align: .Center
+            style: query_box_st
+        },
+    )
+    v.text("lbl", q_label, query_st)
+    v.end(move q_g)
+
+    graphite.compact_button(mut v, "search_btn", "Search", graphite.CompactTone.Primary, false, 0.0, false, on_search.clone())
+    if props.query.len() > 0u64 {
+        graphite.compact_button(mut v, "clear_btn", "Clear", graphite.CompactTone.Normal, false, 0.0, false, on_clear.clone())
+    }
+    v.end(move search_row)
+
+    let list_g = v.open_scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 6.0 })
+    let matched = filtered_timezones(props.query.clone())
+    if matched.len() == 0u64 {
+        v.row("empty", ui.Box { w: .Fill, h: .Fixed { pt: 80.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.text("lbl", "No matching timezones", meta_st)
+        }
+    } else {
+        let i: u64 = 0u64
+        while i < matched.len() {
+            let tz = matched[i].clone()
+            let is_cur = tz == props.current
+            let st = if is_cur { row_sel_st } else { row_st }
+            let msg = on_select(tz.clone())
+            let row = v.open_row_ix(
+                i,
+                ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 46.0 }
+                    align: .Center
+                    justify: .SpaceBetween
+                    style: st
+                },
+            )
+            v.on_click(msg.clone())
+            v.text("name", tz.clone(), row_txt_st)
+            if is_cur {
+                v.text("cur", "Current", cur_st)
+            }
+            v.end(move row)
+            i += 1u64
+        }
+    }
+    v.end(move list_g)
+
+    v.end(move card)
+
+    overlay_scrim_band(mut v, "scrim_right", on_close.clone())
+    v.end(move mid_g)
+
+    overlay_scrim_band(mut v, "scrim_bottom", on_close.clone())
 }
 
 // ---------- 6. Safe Screen-Off Wake Shield ----------

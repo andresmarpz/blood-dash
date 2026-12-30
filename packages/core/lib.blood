@@ -19,7 +19,6 @@ pub struct DashRuntime {
     pub scroll_start_x: f32 = 0.0
     pub scroll_start_y: f32 = 0.0
     pub scroll_last_y: f32 = 0.0
-    pub last_cmd_payload: Vec<u8> = []
     pub last_cmd_payload_ptr: u64 = 0u64
     pub last_cmd_payload_len: i32 = 0
 }
@@ -51,7 +50,6 @@ priv fn write_payload_bytes(ptr: u64, payload: str, n: u64) needs { std.Unsafe }
 priv fn clear_payload(mut rt: DashRuntime) needs { std.Unsafe } {
     zero_payload_bytes(rt.last_cmd_payload_ptr, rt.last_cmd_payload_len)
     rt.last_cmd_payload_len = 0
-    rt.last_cmd_payload.zeroize()
 }
 
 @export("dash_init")
@@ -317,6 +315,8 @@ pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
                 || rt.model.keyboard.value.len() > 0u64
                 || rt.model.call_dtmf_open
                 || rt.model.call_dtmf_sent.len() > 0u64
+                || rt.model.timezone_picker_open
+                || rt.model.timezone_query.len() > 0u64
             {
                 rt.model.volume_hud_visible = false
                 rt.model.volume_hud_remaining_ns = 0u64
@@ -325,6 +325,8 @@ pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
                 rt.model.quick_shade_open = false
                 rt.model.call_dtmf_open = false
                 rt.model.call_dtmf_sent = ""
+                rt.model.timezone_picker_open = false
+                rt.model.timezone_query = ""
                 rt.model.dismiss_keyboard()
                 rt.scene.invalidate()
             }
@@ -615,7 +617,7 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
     }
     provide { std.Unsafe } {
         match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-            let vals: [i32; 27] = [
+            let vals: [i32; 33] = [
                 rt.model.eq_preset_idx,
                 if rt.model.loudness { 1 } else { 0 },
                 rt.model.eq_bass,
@@ -643,6 +645,12 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
                 if rt.model.auto_reconnect { 1 } else { 0 },
                 if rt.model.night_dim { 1 } else { 0 },
                 rt.model.volume_hud_pos,
+                if rt.model.clock_24h { 1 } else { 0 },
+                if rt.model.unit_imperial { 1 } else { 0 },
+                if rt.model.temp_fahrenheit { 1 } else { 0 },
+                if rt.model.auto_time { 1 } else { 0 },
+                if rt.model.auto_timezone { 1 } else { 0 },
+                if rt.model.gps_rtc_sync { 1 } else { 0 },
             ]
             let n = std.num.min<u64>(count.to_u64(), SETTINGS_COUNT)
             let src: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw<i32>(vals_ptr)
@@ -716,20 +724,76 @@ pub fn dash_set_gps_extra(
     }
 }
 
+priv fn clamp_clock_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
 @export("dash_set_clock")
 pub fn dash_set_clock(handle: u64, hour: i32, minute: i32, weekday: i32, month: i32, day: i32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-        if rt.model.hour != hour
-            || rt.model.minute != minute
-            || rt.model.weekday != weekday
-            || rt.model.month != month
-            || rt.model.day != day
+        let h = ((hour % 24) + 24) % 24
+        let mi = ((minute % 60) + 60) % 60
+        let wd = clamp_clock_i32(weekday, 0, 6)
+        let mo = clamp_clock_i32(month, 1, 12)
+        let d = clamp_clock_i32(day, 1, 31)
+        rt.model.host_clock_active = true
+        if rt.model.clock_hour != h
+            || rt.model.clock_minute != mi
+            || rt.model.weekday != wd
+            || rt.model.date_month != mo
+            || rt.model.date_day != d
         {
-            rt.model.hour = hour
-            rt.model.minute = minute
-            rt.model.weekday = weekday
-            rt.model.month = month
-            rt.model.day = day
+            rt.model.clock_hour = h
+            rt.model.clock_minute = mi
+            rt.model.weekday = wd
+            rt.model.date_month = mo
+            rt.model.date_day = d
+            if rt.model.auto_time {
+                sync_manual_from_live(mut rt.model)
+            }
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+@export("dash_set_datetime")
+pub fn dash_set_datetime(
+    handle: u64,
+    hour: i32,
+    minute: i32,
+    weekday: i32,
+    year: i32,
+    month: i32,
+    day: i32,
+) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let h = ((hour % 24) + 24) % 24
+        let mi = ((minute % 60) + 60) % 60
+        let wd = clamp_clock_i32(weekday, 0, 6)
+        let y = clamp_clock_i32(year, 1970, 9999)
+        let mo = clamp_clock_i32(month, 1, 12)
+        let d = clamp_clock_i32(day, 1, days_in_month(y, mo))
+        rt.model.host_clock_active = true
+        if rt.model.clock_hour != h
+            || rt.model.clock_minute != mi
+            || rt.model.weekday != wd
+            || rt.model.date_year != y
+            || rt.model.date_month != mo
+            || rt.model.date_day != d
+        {
+            rt.model.clock_hour = h
+            rt.model.clock_minute = mi
+            rt.model.weekday = wd
+            rt.model.date_year = y
+            rt.model.date_month = mo
+            rt.model.date_day = d
+            if rt.model.auto_time {
+                sync_manual_from_live(mut rt.model)
+            }
             rt.scene.invalidate()
         }
         1
@@ -848,6 +912,16 @@ pub fn dash_set_string(handle: u64, slot: i32, ptr: u64, len: i32) -> i32 {
                     bt_sync_preferred_idx(mut rt.model)
                     rt.scene.invalidate()
                 }
+            } else if slot == 24 {
+                if s.len() > 0u64 && rt.model.timezone_id != s {
+                    rt.model.timezone_id = s
+                    rt.scene.invalidate()
+                }
+            } else if slot == 25 {
+                if s.len() > 0u64 && rt.model.gps_rtc_synced_label != s {
+                    rt.model.gps_rtc_synced_label = s
+                    rt.scene.invalidate()
+                }
             }
             1
         }) {
@@ -964,8 +1038,11 @@ priv fn parse_saved_ssids(s: str) -> Vec<str> {
 }
 
 priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
-    if m.screen_off || m.quick_shade_open || m.power_dialog_open || m.eq_presets_open || !(m.confirm_kind is .None) || m.keyboard.open {
+    if m.screen_off || m.quick_shade_open || m.power_dialog_open || m.eq_presets_open || !(m.confirm_kind is .None) || m.keyboard.open || m.call_dtmf_open {
         return false
+    }
+    if m.timezone_picker_open {
+        return x >= 132.0 && x <= 892.0 && y >= 150.0 && y <= 550.0
     }
     if y < 92.0 || x < 280.0 {
         return false
@@ -973,8 +1050,12 @@ priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
     match m.screen {
         Screen.Files => m.files.modal is .None
         Screen.Settings => (m.settings_section == graphite.SettingsSection.Display && x < 500.0)
+            || (m.settings_section == graphite.SettingsSection.System
+                && m.system_tab == SystemTab.DateTime)
             || (m.settings_section == graphite.SettingsSection.Connections
-                && (m.connections_sub == ConnectionsSubView.Wifi || m.connections_sub == ConnectionsSubView.Overview))
+                && (m.connections_sub == ConnectionsSubView.Wifi
+                    || m.connections_sub == ConnectionsSubView.Overview
+                    || m.connections_sub is .PhoneDetails))
         _ => false
     }
 }
@@ -988,7 +1069,9 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
             let modal_blocked = rt.model.power_dialog_open
                 || rt.model.confirm_kind != ConfirmKind.None
                 || rt.model.eq_presets_open
+                || rt.model.timezone_picker_open
                 || rt.model.keyboard.open
+                || rt.model.call_dtmf_open
                 || (rt.model.screen == Screen.Files && !(rt.model.files.modal is .None))
             if !rt.model.screen_off && !rt.model.quick_shade_open && !modal_blocked && y <= 36.0 {
                 rt.shade_drag_active = true
@@ -1076,7 +1159,7 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
 @export("dash_scroll")
 pub fn dash_scroll(handle: u64, x: f32, y: f32, dx: f32, dy: f32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-        if rt.model.screen_off || rt.model.keyboard.open {
+        if rt.model.screen_off || rt.model.keyboard.open || rt.model.call_dtmf_open {
             return 0
         }
         let inp = ui.Input.Wheel { x, y, dy, dx, precise: true }
@@ -1117,22 +1200,24 @@ pub fn dash_pop_command(handle: u64) -> i32 {
     provide { std.Unsafe } {
         match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
             clear_payload(mut rt)
-            if rt.model.pending_commands.len() == 0u64 {
-                return 0
+            while rt.model.pending_commands.len() > 0u64 {
+                let cmd = match rt.model.pending_commands.try_remove(0u64) {
+                    .Some(c) => c,
+                    .None => return 0,
+                }
+                let cmd_id = cmd.cmd_id
+                let n = cmd.payload.len()
+                if n > MAX_CMD_PAYLOAD_BYTES || rt.last_cmd_payload_ptr == 0u64 {
+                    // Drop oversized payloads instead of returning an empty command.
+                    std.text.zeroize(mut cmd.payload)
+                } else {
+                    write_payload_bytes(rt.last_cmd_payload_ptr, cmd.payload, n)
+                    rt.last_cmd_payload_len = n.to_i32()
+                    std.text.zeroize(mut cmd.payload)
+                    return cmd_id
+                }
             }
-            let cmd = match rt.model.pending_commands.try_remove(0u64) {
-                .Some(c) => c,
-                .None => return 0,
-            }
-            let cmd_id = cmd.cmd_id
-            let n = cmd.payload.len()
-            if rt.last_cmd_payload_ptr != 0u64 && n <= MAX_CMD_PAYLOAD_BYTES {
-                write_payload_bytes(rt.last_cmd_payload_ptr, cmd.payload, n)
-                rt.last_cmd_payload.push_str(cmd.payload)
-                rt.last_cmd_payload_len = n.to_i32()
-            }
-            std.text.zeroize(mut cmd.payload)
-            cmd_id
+            0
         }) {
             .Some(v) => v
             .None => 0
@@ -1591,14 +1676,15 @@ test "dock handle supports tap, swipe up to open, and outside tap to dismiss" {
     assert !m.dock_open
 }
 
-test "apply_persisted_settings populates and clamps all 27 slots" {
+test "apply_persisted_settings populates and clamps all 33 slots" {
     let m = DashModel.new()
-    let vals: [i32; 27] = [
+    let vals: [i32; 33] = [
         4, 0, -9, 2, 11, -5, 6,
         35, 60, 75, 20,
         90, 15, 0, 2, 70, 65,
         0, 1, 2, 0, 0,
         0, 1, 0, 1, 2,
+        0, 1, 1, 0, 0, 1,
     ]
     apply_persisted_settings(mut m, vals)
     assert m.eq_preset_idx == 4
@@ -1628,15 +1714,22 @@ test "apply_persisted_settings populates and clamps all 27 slots" {
     assert !m.auto_reconnect
     assert m.night_dim
     assert m.volume_hud_pos == 2
+    assert !m.clock_24h
+    assert m.unit_imperial
+    assert m.temp_fahrenheit
+    assert !m.auto_time
+    assert !m.auto_timezone
+    assert m.gps_rtc_sync
     assert m.brightness == 15
 
     // Out-of-range clamping and night_dim=0 picking day_brightness
-    let clamped: [i32; 27] = [
+    let clamped: [i32; 33] = [
         99, 7, -40, 40, -13, -20, 20,
         -5, 140, 200, -1,
         150, -10, 5, 9, -20, 120,
         3, 0, 7, 1, 2,
         1, 0, 1, 0, 9,
+        2, 0, 3, 1, 1, 0,
     ]
     apply_persisted_settings(mut m, clamped)
     assert m.eq_preset_idx == 8
@@ -1666,17 +1759,30 @@ test "apply_persisted_settings populates and clamps all 27 slots" {
     assert m.auto_reconnect
     assert !m.night_dim
     assert m.volume_hud_pos == 2
+    assert m.clock_24h
+    assert !m.unit_imperial
+    assert m.temp_fahrenheit
+    assert m.auto_time
+    assert m.auto_timezone
+    assert !m.gps_rtc_sync
     assert m.brightness == 100
 
-    let clamped_lo: [i32; 27] = [
+    let clamped_lo: [i32; 33] = [
         0, 1, 0, 0, 0, 0, 0,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
         1, 0, 1, 1, 1,
         1, 0, 1, 0, -4,
+        0, 0, 0, 0, 0, 0,
     ]
     apply_persisted_settings(mut m, clamped_lo)
     assert m.volume_hud_pos == 0
+    assert !m.clock_24h
+    assert !m.unit_imperial
+    assert !m.temp_fahrenheit
+    assert !m.auto_time
+    assert !m.auto_timezone
+    assert !m.gps_rtc_sync
 }
 
 test "dash_set_settings ABI rejects null pointer and non-positive count" {

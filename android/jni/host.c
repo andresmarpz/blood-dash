@@ -1388,29 +1388,92 @@ static void upload_font_metrics_to_blood(int slot) {
         (u64)ptr, GLYPH_COUNT);
 }
 
+static void wipe_bytes(void* ptr, size_t len) {
+    if (!ptr || len == 0) return;
+    volatile uint8_t* vp = (volatile uint8_t*)ptr;
+    while (len > 0) {
+        *vp++ = 0;
+        len--;
+    }
+}
+
+/* Encodes UTF-16 to standard UTF-8 (surrogate pairs -> 4 bytes, lone surrogates -> U+FFFD),
+   stopping before any multi-byte sequence that would cross max_len. */
+static size_t encode_utf16_to_utf8(const jchar* chars, jsize len, uint8_t* out, size_t max_len) {
+    size_t o = 0;
+    jsize i = 0;
+    while (i < len && chars && out) {
+        uint32_t cp = (uint32_t)chars[i++];
+        if (cp >= 0xD800u && cp <= 0xDBFFu) {
+            if (i < len) {
+                uint32_t lo = (uint32_t)chars[i];
+                if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                    i++;
+                    cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
+                } else {
+                    cp = 0xFFFDu;
+                }
+            } else {
+                cp = 0xFFFDu;
+            }
+        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            cp = 0xFFFDu;
+        }
+        uint8_t tmp[4];
+        size_t n = 0;
+        if (cp < 0x80u) {
+            tmp[0] = (uint8_t)cp;
+            n = 1;
+        } else if (cp < 0x800u) {
+            tmp[0] = (uint8_t)(0xC0u | (cp >> 6));
+            tmp[1] = (uint8_t)(0x80u | (cp & 0x3Fu));
+            n = 2;
+        } else if (cp < 0x10000u) {
+            tmp[0] = (uint8_t)(0xE0u | (cp >> 12));
+            tmp[1] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
+            tmp[2] = (uint8_t)(0x80u | (cp & 0x3Fu));
+            n = 3;
+        } else {
+            tmp[0] = (uint8_t)(0xF0u | (cp >> 18));
+            tmp[1] = (uint8_t)(0x80u | ((cp >> 12) & 0x3Fu));
+            tmp[2] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
+            tmp[3] = (uint8_t)(0x80u | (cp & 0x3Fu));
+            n = 4;
+        }
+        if (o + n > max_len) break;
+        memcpy(out + o, tmp, n);
+        o += n;
+    }
+    return o;
+}
+
+static size_t jstring_to_utf8_bounded(JNIEnv* env, jstring value, uint8_t* out, size_t max_len) {
+    if (!env || !value || !out || max_len == 0) return 0;
+    const jchar* chars = (*env)->GetStringChars(env, value, NULL);
+    if (!chars) return 0;
+    jsize len = (*env)->GetStringLength(env, value);
+    size_t n = encode_utf16_to_utf8(chars, len, out, max_len);
+    (*env)->ReleaseStringChars(env, value, chars);
+    return n;
+}
+
 static void push_jstring_slot(JNIEnv* env, int slot, jstring value) {
     if (!g_wasm_ready || !g_handle) return;
     if (!value) {
         w2c_blood__dash_dash_set_string(&g_inst, g_handle, (u32)slot, 0u, 0u);
         return;
     }
-    jsize len = (*env)->GetStringUTFLength(env, value);
-    if (len <= 0) {
-        w2c_blood__dash_dash_set_string(&g_inst, g_handle, (u32)slot, 0u, 0u);
-        return;
-    }
-    jsize max_len = 256;
-    if (slot == 15 || slot == 20) max_len = 1024;
-    if (len > max_len) len = max_len;
-    const char* chars = (*env)->GetStringUTFChars(env, value, NULL);
-    if (!chars) return;
-    u32 ptr = ensure_wasm_buf(&g_wb_str, (u32)len, 4u);
+    size_t max_len = 256u;
+    if (slot == 15 || slot == 20) max_len = 1024u;
+    u32 ptr = ensure_wasm_buf(&g_wb_str, (u32)max_len, 4u);
     wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
-    if (ptr && mem && mem->data) {
-        memcpy(mem->data + ptr, chars, (size_t)len);
+    if (!ptr || !mem || !mem->data) return;
+    size_t len = jstring_to_utf8_bounded(env, value, mem->data + ptr, max_len);
+    if (len > 0) {
         w2c_blood__dash_dash_set_string(&g_inst, g_handle, (u32)slot, (u64)ptr, (u32)len);
+    } else {
+        w2c_blood__dash_dash_set_string(&g_inst, g_handle, (u32)slot, 0u, 0u);
     }
-    (*env)->ReleaseStringUTFChars(env, value, chars);
 }
 
 /* ---------- JNI Exports ---------- */
@@ -1603,16 +1666,17 @@ static jstring utf8_payload_to_jstring(JNIEnv* env, const uint8_t* bytes, size_t
         }
     }
     jstring result = (*env)->NewString(env, out, (jsize)n);
-    memset(out, 0, len * sizeof(jchar));
+    wipe_bytes(out, len * sizeof(jchar));
     free(out);
     return result;
 }
 
 JNIEXPORT jstring JNICALL
-Java_org_blooddash_car_DashActivity_nativePopCommand(JNIEnv* env, jobject thiz, jintArray outCmdId) {
-    (void)thiz;
+Java_org_blooddash_car_DashActivity_nativePopCommand(JNIEnv* env, jclass clazz, jintArray outCmdId) {
+    (void)clazz;
     if (!env) return NULL;
     jstring result = NULL;
+    int alloc_failed = 0;
     pthread_mutex_lock(&g_lock);
     if (!g_wasm_ready || !g_handle) {
         pthread_mutex_unlock(&g_lock);
@@ -1629,23 +1693,33 @@ Java_org_blooddash_car_DashActivity_nativePopCommand(JNIEnv* env, jobject thiz, 
     wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
     uint8_t* copy = NULL;
     size_t copy_len = 0;
-    if (len > 0u && ptr != 0u && mem && mem->data && ((u64)ptr + (u64)len) <= (u64)mem->size) {
-        copy = (uint8_t*)malloc((size_t)len);
-        if (copy) {
-            memcpy(copy, mem->data + ptr, (size_t)len);
-            copy_len = (size_t)len;
+    if (len > 0u) {
+        size_t requested = (size_t)len;
+        if (ptr != 0u && mem && mem->data && ((u64)ptr + (u64)len) <= (u64)mem->size) {
+            copy = (uint8_t*)malloc(requested);
+            if (copy) {
+                memcpy(copy, mem->data + ptr, requested);
+                copy_len = requested;
+            } else {
+                alloc_failed = 1;
+            }
+        } else {
+            alloc_failed = 1;
         }
     }
     w2c_blood__dash_dash_clear_command_payload(&g_inst, g_handle);
     pthread_mutex_unlock(&g_lock);
 
+    if (alloc_failed) {
+        return NULL;
+    }
     if (outCmdId && (*env)->GetArrayLength(env, outCmdId) >= 1) {
         jint id = (jint)cmd_id;
         (*env)->SetIntArrayRegion(env, outCmdId, 0, 1, &id);
     }
     result = utf8_payload_to_jstring(env, copy, copy_len);
     if (copy) {
-        memset(copy, 0, copy_len);
+        wipe_bytes(copy, copy_len);
         free(copy);
     }
     return result;
@@ -1784,6 +1858,21 @@ Java_org_blooddash_car_DashActivity_nativeSetClock(
     if (g_wasm_ready && g_handle) {
         w2c_blood__dash_dash_set_clock(&g_inst, g_handle,
             (u32)hour, (u32)minute, (u32)weekday, (u32)month, (u32)day);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetDateTime(
+        JNIEnv* env, jobject thiz,
+        jint hour, jint minute, jint weekday,
+        jint year, jint month, jint day) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_datetime(&g_inst, g_handle,
+            (u32)hour, (u32)minute, (u32)weekday,
+            (u32)year, (u32)month, (u32)day);
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -1934,21 +2023,13 @@ Java_org_blooddash_car_DashActivity_nativeSetWifiExtra(
 
 static u32 copy_jstring_to_wb(JNIEnv* env, WasmBuf* wb, jstring value, jsize max_len, jsize* out_len) {
     *out_len = 0;
-    if (!value) return 0u;
-    jsize len = (*env)->GetStringUTFLength(env, value);
-    if (len <= 0) return 0u;
-    if (len > max_len) len = max_len;
-    const char* chars = (*env)->GetStringUTFChars(env, value, NULL);
-    if (!chars) return 0u;
-    u32 ptr = ensure_wasm_buf(wb, (u32)len, 4u);
+    if (!value || max_len <= 0) return 0u;
+    u32 ptr = ensure_wasm_buf(wb, (u32)max_len, 4u);
     wasm_rt_memory_t* mem = w2c_blood__dash_memory(&g_inst);
-    if (ptr && mem && mem->data) {
-        memcpy(mem->data + ptr, chars, (size_t)len);
-        *out_len = len;
-    } else {
-        ptr = 0u;
-    }
-    (*env)->ReleaseStringUTFChars(env, value, chars);
+    if (!ptr || !mem || !mem->data) return 0u;
+    size_t len = jstring_to_utf8_bounded(env, value, mem->data + ptr, (size_t)max_len);
+    if (len == 0) return 0u;
+    *out_len = (jsize)len;
     return ptr;
 }
 

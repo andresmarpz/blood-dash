@@ -1,6 +1,7 @@
 package org.blooddash.car;
 
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -16,6 +17,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Window;
@@ -23,6 +25,9 @@ import android.view.WindowManager;
 
 import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.util.Calendar;
+import java.util.Locale;
+import java.util.TimeZone;
 
 /**
  * NWD hardware integration: MCU audio/EQ, LCD backlight & picture controls,
@@ -45,10 +50,14 @@ public class HardwareControl {
         void onVolumeChanged(int pct, boolean muted);
         void onScreenOffChanged(boolean off);
         void onBrightnessChanged(int pct);
+        void onClockStateChanged();
     }
 
     private static final String TAG = "BloodDash";
     private static final String PREFS_NAME = "blood_dash_hardware";
+
+    public static final int CMD_SET_DATETIME = 5301;
+    public static final int CMD_SET_TIMEZONE = 5302;
 
     public static final String ACTION_SET_DISPLAY = "com.nwd.ACTION_SET_DISYPLAY";
     public static final String ACTION_SET_BACKLIGHT_SWITCH = "com.nwd.action.ACTION_SET_BACKLIGHT_SWITCH";
@@ -111,6 +120,19 @@ public class HardwareControl {
     private static final String PREF_REVERSE_MIRROR = "reverse_mirror";
     private static final String PREF_REVERSE_AUTO_SWITCH = "reverse_auto_switch";
     private static final String PREF_VOLUME_HUD_POS = "volume_hud_pos";
+    private static final String PREF_CLOCK_24H = "clock_24h";
+    private static final String PREF_UNIT_IMPERIAL = "unit_imperial";
+    private static final String PREF_TEMP_FAHRENHEIT = "temp_fahrenheit";
+    private static final String PREF_AUTO_TIME = "auto_time";
+    private static final String PREF_AUTO_TIMEZONE = "auto_timezone";
+    private static final String PREF_GPS_RTC_SYNC = "gps_rtc_sync";
+    private static final String PREF_TIMEZONE_OVERRIDE = "timezone_override";
+
+    private static final float GPS_SYNC_MAX_ACCURACY_M = 50f;
+    private static final long GPS_SYNC_MIN_VALID_UTC_MS = 1700000000000L;
+    private static final long GPS_SYNC_MIN_DRIFT_MS = 5000L;
+    private static final long GPS_SYNC_RETRY_INTERVAL_MS = 30L * 60L * 1000L;
+    private static final String TIMEZONE_ID_PATTERN = "^[A-Za-z0-9_+/-]+$";
 
     private static final int KEY_MUTE = 2;
     private static final int KEY_NEXT = 5;
@@ -169,6 +191,10 @@ public class HardwareControl {
     private Runnable volumeClampRunnable;
     private int lastSyncedVolumePct = -1;
     private boolean lastSyncedMuted = false;
+    private boolean manualTimeSet = false;
+    private boolean gpsSyncInFlight = false;
+    private boolean gpsSyncSucceeded = false;
+    private long lastGpsSyncAttemptElapsed = -1L;
     private ContentObserver headlightObserver;
 
     private Object settingFeature = null;
@@ -1184,6 +1210,68 @@ public class HardwareControl {
         return prefs.getBoolean(PREF_TOUCH_KEY_BEEP, false);
     }
 
+    /** Persists 24-hour clock preference. */
+    public void setClock24h(boolean enabled) {
+        prefs.edit().putBoolean(PREF_CLOCK_24H, enabled).apply();
+    }
+
+    public boolean isClock24hEnabled() {
+        return prefs.getBoolean(PREF_CLOCK_24H, true);
+    }
+
+    /** Persists metric (false) vs imperial (true) speed/distance units. */
+    public void setImperialUnits(boolean imperial) {
+        prefs.edit().putBoolean(PREF_UNIT_IMPERIAL, imperial).apply();
+    }
+
+    public boolean isImperialUnitsEnabled() {
+        return prefs.getBoolean(PREF_UNIT_IMPERIAL, false);
+    }
+
+    /** Persists Celsius (false) vs Fahrenheit (true) temperature units. */
+    public void setTemperatureFahrenheit(boolean fahrenheit) {
+        prefs.edit().putBoolean(PREF_TEMP_FAHRENHEIT, fahrenheit).apply();
+    }
+
+    public boolean isTemperatureFahrenheitEnabled() {
+        return prefs.getBoolean(PREF_TEMP_FAHRENHEIT, false);
+    }
+
+    /** Persists automatic network/GPS time mode. */
+    public void setAutoTime(boolean enabled) {
+        prefs.edit().putBoolean(PREF_AUTO_TIME, enabled).apply();
+        manualTimeSet = !enabled;
+    }
+
+    public boolean isAutoTimeEnabled() {
+        return prefs.getBoolean(PREF_AUTO_TIME, true);
+    }
+
+    /** Persists automatic network timezone mode. */
+    public void setAutoTimezone(boolean enabled) {
+        prefs.edit().putBoolean(PREF_AUTO_TIMEZONE, enabled).apply();
+        if (enabled) {
+            prefs.edit().remove(PREF_TIMEZONE_OVERRIDE).apply();
+            try {
+                TimeZone.setDefault(null);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public boolean isAutoTimezoneEnabled() {
+        return prefs.getBoolean(PREF_AUTO_TIMEZONE, true);
+    }
+
+    /** Persists offline GPS-to-RTC clock sync preference. */
+    public void setGpsRtcSync(boolean enabled) {
+        prefs.edit().putBoolean(PREF_GPS_RTC_SYNC, enabled).apply();
+    }
+
+    public boolean isGpsRtcSyncEnabled() {
+        return prefs.getBoolean(PREF_GPS_RTC_SYNC, true);
+    }
+
     /** Enables or disables ACC quick-wake (persist.nwd.autowakeup). */
     public void setQuickWake(boolean enabled) {
         prefs.edit().putBoolean(PREF_QUICK_WAKE, enabled).apply();
@@ -1232,7 +1320,7 @@ public class HardwareControl {
         return clamp(prefs.getInt(PREF_VOLUME_HUD_POS, VOLUME_HUD_TOP), VOLUME_HUD_TOP, VOLUME_HUD_RIGHT);
     }
 
-    /** Returns all 27 persisted settings in Blood `apply_persisted_settings` slot order. */
+    /** Returns all 33 persisted settings in Blood `apply_persisted_settings` slot order. */
     public int[] snapshotSettings() {
         return new int[]{
                 getEqPreset(),
@@ -1261,7 +1349,13 @@ public class HardwareControl {
                 isTouchKeyBeepEnabled() ? 1 : 0,
                 isAutoReconnectEnabled() ? 1 : 0,
                 isNightDimEnabled() ? 1 : 0,
-                getVolumeHudPos()
+                getVolumeHudPos(),
+                isClock24hEnabled() ? 1 : 0,
+                isImperialUnitsEnabled() ? 1 : 0,
+                isTemperatureFahrenheitEnabled() ? 1 : 0,
+                isAutoTimeEnabled() ? 1 : 0,
+                isAutoTimezoneEnabled() ? 1 : 0,
+                isGpsRtcSyncEnabled() ? 1 : 0
         };
     }
 
@@ -1308,9 +1402,347 @@ public class HardwareControl {
             setReverseAudioMode(getReverseAudioMode());
             setReverseAutoSwitch(isReverseAutoSwitchEnabled());
             setReverseMirror(isReverseMirrorEnabled());
+
+            manualTimeSet = !isAutoTimeEnabled();
+            if (!isAutoTimezoneEnabled()) {
+                String overrideId = prefs.getString(PREF_TIMEZONE_OVERRIDE, "");
+                if (isValidTimeZoneId(overrideId)) {
+                    TimeZone.setDefault(TimeZone.getTimeZone(overrideId));
+                }
+            }
         } catch (Throwable t) {
             Log.w(TAG, "Unable to apply persisted settings: " + t.getMessage());
         }
+    }
+
+    // ---------------------------------------------------------------- clock, timezone & offline GPS sync
+
+    public static final class ClockResult {
+        public final boolean ok;
+        public final String message;
+
+        ClockResult(boolean ok, String message) {
+            this.ok = ok;
+            this.message = message;
+        }
+    }
+
+    private static boolean isValidTimeZoneId(String tzId) {
+        if (tzId == null || tzId.length() == 0) return false;
+        if (!tzId.matches(TIMEZONE_ID_PATTERN)) return false;
+        TimeZone tz = TimeZone.getTimeZone(tzId);
+        return tz != null && tzId.equals(tz.getID());
+    }
+
+    private static int daysInMonth(int year, int month) {
+        switch (month) {
+            case 2:
+                boolean leap = (year % 4 == 0) && ((year % 100 != 0) || (year % 400 == 0));
+                return leap ? 29 : 28;
+            case 4:
+            case 6:
+            case 9:
+            case 11:
+                return 30;
+            default:
+                return 31;
+        }
+    }
+
+    public String getDisplayTimeZoneId() {
+        if (!isAutoTimezoneEnabled()) {
+            String overrideId = prefs.getString(PREF_TIMEZONE_OVERRIDE, "");
+            if (isValidTimeZoneId(overrideId)) return overrideId;
+        }
+        return TimeZone.getDefault().getID();
+    }
+
+    public TimeZone getDisplayTimeZone() {
+        return TimeZone.getTimeZone(getDisplayTimeZoneId());
+    }
+
+    public String getClockSyncLabel() {
+        if (gpsSyncSucceeded) return "Synced via GPS";
+        if (!isAutoTimeEnabled() || manualTimeSet) return "Manual";
+        return "Network";
+    }
+
+    public void onSystemTimezoneChanged() {
+        if (isAutoTimezoneEnabled()) {
+            String overrideId = prefs.getString(PREF_TIMEZONE_OVERRIDE, "");
+            if (overrideId != null && overrideId.length() > 0) {
+                prefs.edit().remove(PREF_TIMEZONE_OVERRIDE).apply();
+            }
+        }
+    }
+
+    private void notifyClockStateChanged() {
+        if (released) return;
+        Listener l = listener;
+        if (l != null) l.onClockStateChanged();
+    }
+
+    /** Applies a validated IANA timezone off the UI thread, posting result and refresh back to main. */
+    public void setTimezoneId(final String rawTzId) {
+        final String tzId = rawTzId == null ? "" : rawTzId.trim();
+        if (!isValidTimeZoneId(tzId)) {
+            postClockResult(new ClockResult(false, "Invalid timezone"));
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final ClockResult result = applyTimezoneIdBlocking(tzId);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (released) return;
+                        if (result.message != null && result.message.length() > 0) {
+                            notifyStatus(result.message);
+                        }
+                        notifyClockStateChanged();
+                    }
+                });
+            }
+        }, "set-timezone").start();
+    }
+
+    private ClockResult applyTimezoneIdBlocking(String tzId) {
+        TimeZone tz = TimeZone.getTimeZone(tzId);
+        boolean applied = false;
+        try {
+            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (am != null) {
+                am.setTimeZone(tzId);
+                applied = true;
+            }
+        } catch (SecurityException e) {
+            Log.w(TAG, "SET_TIME_ZONE denied: " + e.getMessage());
+        } catch (Throwable t) {
+            Log.w(TAG, "Unable to set system timezone: " + t.getMessage());
+        }
+        if (!applied && tzId.matches(TIMEZONE_ID_PATTERN)) {
+            if (runSuCommand("setprop persist.sys.timezone " + tzId)) {
+                applied = true;
+            }
+        }
+        try {
+            TimeZone.setDefault(tz);
+        } catch (Throwable ignored) {
+        }
+        if (applied) {
+            prefs.edit().remove(PREF_TIMEZONE_OVERRIDE).apply();
+            return new ClockResult(true, "");
+        }
+        // Keep an honest app-local display fallback when the OS refuses the change.
+        prefs.edit().putString(PREF_TIMEZONE_OVERRIDE, tzId).apply();
+        return new ClockResult(false, "Timezone requires system permission");
+    }
+
+    private void postClockResult(final ClockResult result) {
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (released) return;
+                if (result.message != null && result.message.length() > 0) {
+                    notifyStatus(result.message);
+                }
+                notifyClockStateChanged();
+            }
+        });
+    }
+
+    private static boolean clockNear(long targetMillis) {
+        return Math.abs(System.currentTimeMillis() - targetMillis) < 10000L;
+    }
+
+    private boolean runRootSetTime(long targetMillis) {
+        Calendar utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US);
+        utc.setTimeInMillis(targetMillis);
+        int year = utc.get(Calendar.YEAR);
+        int month = utc.get(Calendar.MONTH) + 1;
+        int day = utc.get(Calendar.DAY_OF_MONTH);
+        int hour = utc.get(Calendar.HOUR_OF_DAY);
+        int minute = utc.get(Calendar.MINUTE);
+        int second = utc.get(Calendar.SECOND);
+        // Android 7.1 toybox date syntax: MMDDhhmmCCYY.ss
+        String toyboxArgs = String.format(Locale.US, "%02d%02d%02d%02d%04d.%02d",
+                month, day, hour, minute, year, second);
+        if (runSuCommand("date -u " + toyboxArgs) && clockNear(targetMillis)) {
+            return true;
+        }
+        // Legacy toolbox fallback: YYYYMMDD.HHmmss
+        String toolboxArgs = String.format(Locale.US, "%04d%02d%02d.%02d%02d%02d",
+                year, month, day, hour, minute, second);
+        return runSuCommand("TZ=UTC date -s " + toolboxArgs) && clockNear(targetMillis);
+    }
+
+    private boolean trySetSystemTime(long targetMillis) {
+        try {
+            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (am != null) {
+                am.setTime(targetMillis);
+            }
+            if (Math.abs(System.currentTimeMillis() - targetMillis) < 3000L) {
+                return true;
+            }
+        } catch (SecurityException e) {
+            Log.w(TAG, "SET_TIME denied: " + e.getMessage());
+        } catch (Throwable t) {
+            Log.w(TAG, "AlarmManager.setTime failed: " + t.getMessage());
+        }
+        try {
+            if (SystemClock.setCurrentTimeMillis(targetMillis)
+                    && Math.abs(System.currentTimeMillis() - targetMillis) < 5000L) {
+                return true;
+            }
+        } catch (SecurityException e) {
+            Log.w(TAG, "SystemClock.setCurrentTimeMillis denied: " + e.getMessage());
+        } catch (Throwable t) {
+            Log.w(TAG, "SystemClock.setCurrentTimeMillis failed: " + t.getMessage());
+        }
+        return runRootSetTime(targetMillis);
+    }
+
+    private static boolean runSuCommand(String command) {
+        Process process = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder("su", "-c", command);
+            pb.redirectErrorStream(true);
+            process = pb.start();
+            InputStream is = process.getInputStream();
+            StringBuilder out = new StringBuilder();
+            byte[] buf = new byte[256];
+            long deadline = SystemClock.elapsedRealtime() + 2500L;
+            while (SystemClock.elapsedRealtime() < deadline) {
+                while (is.available() > 0) {
+                    int n = is.read(buf);
+                    if (n > 0 && out.length() < 1024) {
+                        out.append(new String(buf, 0, n, "UTF-8"));
+                    }
+                }
+                try {
+                    int exit = process.exitValue();
+                    String lower = out.toString().toLowerCase(Locale.US);
+                    return exit == 0
+                            && !lower.contains("permission denied")
+                            && !lower.contains("operation not permitted")
+                            && !lower.contains("not found")
+                            && !lower.contains("failed");
+                } catch (IllegalThreadStateException e) {
+                    try {
+                        Thread.sleep(40L);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (process != null) {
+                try {
+                    process.destroy();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    /** Parses "YYYY-MM-DD HH:MM" and applies the manual clock off the UI thread. */
+    public void setManualDateTime(String payload) {
+        String text = payload == null ? "" : payload.trim();
+        if (!text.matches("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$")) {
+            postClockResult(new ClockResult(false, "Invalid date or time"));
+            return;
+        }
+        int year;
+        int month;
+        int day;
+        int hour;
+        int minute;
+        try {
+            year = Integer.parseInt(text.substring(0, 4));
+            month = Integer.parseInt(text.substring(5, 7));
+            day = Integer.parseInt(text.substring(8, 10));
+            hour = Integer.parseInt(text.substring(11, 13));
+            minute = Integer.parseInt(text.substring(14, 16));
+        } catch (NumberFormatException e) {
+            postClockResult(new ClockResult(false, "Invalid date or time"));
+            return;
+        }
+        if (year < 1970 || year > 2100 || month < 1 || month > 12
+                || day < 1 || day > daysInMonth(year, month)
+                || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            postClockResult(new ClockResult(false, "Invalid date or time"));
+            return;
+        }
+        Calendar cal = Calendar.getInstance(getDisplayTimeZone(), Locale.US);
+        cal.clear();
+        cal.set(year, month - 1, day, hour, minute, 0);
+        final long targetMillis = cal.getTimeInMillis();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = trySetSystemTime(targetMillis);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (released) return;
+                        if (ok) {
+                            manualTimeSet = true;
+                            gpsSyncSucceeded = false;
+                        } else {
+                            notifyStatus("Manual clock requires system permission");
+                        }
+                        notifyClockStateChanged();
+                    }
+                });
+            }
+        }, "manual-clock-set").start();
+    }
+
+    /**
+     * Attempts offline GPS-to-RTC clock sync when enabled and the GNSS fix is trustworthy.
+     * Rate-limited to at most once every 30 minutes, and once per boot after success.
+     */
+    public boolean maybeSyncClockFromGps(long gpsUtcMillis, float accuracyM) {
+        if (released || !isAutoTimeEnabled() || manualTimeSet || !isGpsRtcSyncEnabled()) {
+            return false;
+        }
+        if (!(accuracyM >= 0f) || accuracyM > GPS_SYNC_MAX_ACCURACY_M) return false;
+        if (gpsUtcMillis < GPS_SYNC_MIN_VALID_UTC_MS) return false;
+        if (gpsSyncSucceeded || gpsSyncInFlight) return false;
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (lastGpsSyncAttemptElapsed >= 0L
+                && (nowElapsed - lastGpsSyncAttemptElapsed) < GPS_SYNC_RETRY_INTERVAL_MS) {
+            return false;
+        }
+        long drift = Math.abs(gpsUtcMillis - System.currentTimeMillis());
+        if (drift <= GPS_SYNC_MIN_DRIFT_MS) return false;
+
+        lastGpsSyncAttemptElapsed = nowElapsed;
+        gpsSyncInFlight = true;
+        final long target = gpsUtcMillis;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean success = trySetSystemTime(target);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        gpsSyncInFlight = false;
+                        if (released) return;
+                        if (success) {
+                            gpsSyncSucceeded = true;
+                            manualTimeSet = false;
+                            notifyClockStateChanged();
+                        }
+                    }
+                });
+            }
+        }, "gps-clock-sync").start();
+        return true;
     }
 
     // ---------------------------------------------------------------- video apps

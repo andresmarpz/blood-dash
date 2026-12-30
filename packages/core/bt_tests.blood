@@ -443,17 +443,90 @@ test "dash_set_bt, string slots, and call route sync hardware state into Blood" 
     assert synced
 }
 
-test "reverse camera closes the in-call DTMF keypad and clears sent digits" {
+test "reverse camera closes the in-call DTMF keypad and timezone picker and clears transient state" {
     let h = dash_init(1024, 600)
     let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
         rt.model.call_state = CallState.Active
         rt.model.call_dtmf_open = true
         rt.model.call_dtmf_sent = "12"
+        rt.model.timezone_picker_open = true
+        rt.model.timezone_query = "monte"
         1
     })
     assert dash_set_reverse_active(h, 1) == 1
     let closed = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
-        !rt.model.call_dtmf_open && rt.model.call_dtmf_sent.len() == 0u64
+        !rt.model.call_dtmf_open
+            && rt.model.call_dtmf_sent.len() == 0u64
+            && !rt.model.timezone_picker_open
+            && rt.model.timezone_query.len() == 0u64
     }) { .Some(v) => v, .None => false }
     assert closed
+}
+
+test "active call banner at 1024x600 uses compact pills and keeps long caller text clear of actions" {
+    let sc = ui.Scene.open<DashMsg>(256u64, 1024.0, 600.0)
+    defer sc.close()
+    let sh = ui.FakeShell {}
+    let txt = DashText.new()
+    let m = DashModel.new()
+    m.screen = Screen.Home
+    m.call_state = CallState.Active
+    m.call_caller = "Alexander Maximilian von Habsburg-Lothringen"
+    m.call_elapsed_s = 3725
+    m.call_muted = false
+    btt_step(mut sc, mut m, mut sh, txt)
+
+    let banner = ui.key("home_stack").child("root").child("topbar").child("call_banner")
+    let info = banner.child("info")
+    let actions = banner.child("actions")
+    let route = actions.child("route")
+    let keypad = actions.child("keypad")
+    let mute = actions.child("mute")
+    let hangup = actions.child("hangup")
+
+    let info_r = match sc.rect_of(info) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let actions_r = match sc.rect_of(actions) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let caller_r = match sc.rect_of(info.child("caller")) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let sub_r = match sc.rect_of(info.child("sub")) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    assert info_r.x + info_r.w <= actions_r.x + 0.5
+    assert caller_r.x + caller_r.w <= actions_r.x + 0.5
+    assert sub_r.x + sub_r.w <= actions_r.x + 0.5
+
+    let route_r = match sc.rect_of(route) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let keypad_r = match sc.rect_of(keypad) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let mute_r = match sc.rect_of(mute) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let hangup_r = match sc.rect_of(hangup) {
+        .Some(r) => r
+        .None => ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    assert route_r.w == 68.0
+    assert keypad_r.w == 52.0
+    assert mute_r.w == 78.0
+    assert hangup_r.w == 84.0
+
+    let fitted = fit_call_caller("Alexander Maximilian von Habsburg-Lothringen")
+    assert fitted.len() < "Alexander Maximilian von Habsburg-Lothringen".len()
+    assert std.text.contains(fitted, "…")
+    assert fit_call_caller("Sofía") == "Sofía"
 }

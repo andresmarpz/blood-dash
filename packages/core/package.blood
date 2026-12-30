@@ -11,6 +11,7 @@ Package {
             "dash_set_gps",
             "dash_set_gps_extra",
             "dash_set_clock",
+            "dash_set_datetime",
             "dash_set_string",
             "dash_set_call",
             "dash_set_call_route",
