@@ -91,6 +91,36 @@ pub fn dash_set_state(
     }
 }
 
+@export("dash_set_gps")
+pub fn dash_set_gps(
+    handle: u64,
+    gps_state: i32,
+    speed_kmh: f32,
+    trip_km: f32,
+    trip_min: i32,
+    avg_kmh: i32,
+) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let st = match gps_state {
+            0 => graphite.GpsState.Driving
+            1 => graphite.GpsState.Parked
+            2 => graphite.GpsState.Acquiring
+            3 => graphite.GpsState.SignalLost
+            _ => graphite.GpsState.GpsOff
+        }
+        rt.model.gps_state = st
+        rt.model.speed_kmh = if speed_kmh < 0.0 { 0.0 } else { speed_kmh }
+        rt.model.trip_km = if trip_km < 0.0 { 0.0 } else { trip_km }
+        rt.model.trip_min = if trip_min < 0 { 0 } else { trip_min }
+        rt.model.avg_kmh = if avg_kmh < 0 { 0 } else { avg_kmh }
+        rt.scene.invalidate()
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
 @export("dash_set_clock")
 pub fn dash_set_clock(handle: u64, hour: i32, minute: i32, weekday: i32, month: i32, day: i32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
@@ -411,7 +441,7 @@ test "home renders graphite primitives and dispatches media play pause" {
     assert m.pending_actions.len() == 1u64
     assert m.pending_actions[0u64] == ACTION_MEDIA_PLAY_PAUSE
 
-    // Verify Settings navigation + EQ / Balance / Connections screens render cleanly
+    // Verify Settings, AppLibrary, and Files views render cleanly
     m.screen = Screen.Settings
     m.settings_section = graphite.SettingsSection.SoundEq
     m.sound_tab = graphite.SoundTab.Eq
@@ -421,6 +451,12 @@ test "home renders graphite primitives and dispatches media play pause" {
     scene.invalidate()
     let _ = scene.step_with(m, mut sh, txt, draw)
     m.settings_section = graphite.SettingsSection.Connections
+    scene.invalidate()
+    let _ = scene.step_with(m, mut sh, txt, draw)
+    m.screen = Screen.AppLibrary
+    scene.invalidate()
+    let _ = scene.step_with(m, mut sh, txt, draw)
+    m.screen = Screen.Files
     scene.invalidate()
     let _ = scene.step_with(m, mut sh, txt, draw)
 

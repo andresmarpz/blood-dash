@@ -1,0 +1,323 @@
+/// Unit and interaction tests for the Files & USB Drive Browser.
+namespace core
+
+@derive(Copy, Eq)
+priv enum FilesMsg {
+    Back
+    Search
+    ToggleSort
+    ToggleSelect
+    OpenCopy
+    OpenDelete
+    DoneSelect
+    SelectRoot { root: StorageRoot }
+    RowClick { idx: u64 }
+    PickCopyTarget { root: StorageRoot }
+    ConfirmCopy
+    ConfirmDelete
+    CancelModal
+}
+
+priv struct FilesTestState {
+    pub files: FilesModel
+    pub backed_out: bool = false
+    pub searches: i32 = 0
+    pub copied_count: i32 = 0
+    pub last_opened_idx: i32 = -1
+    pub last_copy_dest: StorageRoot = .UsbDrive
+}
+
+priv fn make_test_state() -> FilesTestState {
+    FilesTestState { files: FilesModel.demo() }
+}
+
+priv fn make_actions() -> FilesViewActions<FilesMsg> {
+    FilesViewActions<FilesMsg> {
+        on_back: .Back
+        on_search: .Search
+        on_toggle_sort: .ToggleSort
+        on_toggle_select: .ToggleSelect
+        on_open_copy: .OpenCopy
+        on_open_delete: .OpenDelete
+        on_done_select: .DoneSelect
+        on_pick_copy_internal: .PickCopyTarget { root: .Internal }
+        on_pick_copy_usb: .PickCopyTarget { root: .UsbDrive }
+        on_pick_copy_downloads: .PickCopyTarget { root: .Downloads }
+        on_confirm_copy: .ConfirmCopy
+        on_confirm_delete: .ConfirmDelete
+        on_cancel_modal: .CancelModal
+    }
+}
+
+priv fn draw_test_files(s: FilesTestState, mut v: ui.View<FilesMsg>) {
+    draw_files_view(
+        mut v,
+        "files_screen",
+        s.files,
+        make_actions(),
+        |root| FilesMsg.SelectRoot { root },
+        |idx| FilesMsg.RowClick { idx },
+    )
+}
+
+priv fn on_test_files(
+    mut s: FilesTestState,
+    move msg: FilesMsg,
+    move cmds: ui.Cmds<FilesMsg>,
+) -> ui.Cmds<FilesMsg> {
+    match move msg {
+        .Back => s.backed_out = true
+        .Search => s.searches = s.searches + 1
+        .ToggleSort => FilesModel.toggle_sort(mut s.files)
+        .ToggleSelect => FilesModel.toggle_select_mode(mut s.files)
+        .OpenCopy => FilesModel.open_copy_modal(mut s.files)
+        .OpenDelete => FilesModel.open_delete_modal(mut s.files)
+        .DoneSelect => {
+            s.files.select_mode = false
+            s.files.modal = .None
+            FilesModel.clear_selection(mut s.files)
+        }
+        .SelectRoot { root } => FilesModel.switch_root(mut s.files, root)
+        .RowClick { idx } => {
+            if s.files.select_mode {
+                FilesModel.toggle_entry_selected(mut s.files, idx)
+            } else {
+                s.last_opened_idx = idx.to_i32()
+            }
+        }
+        .PickCopyTarget { root } => s.files.copy_target = root
+        .ConfirmCopy => {
+            s.copied_count = FilesModel.selected_count(s.files)
+            s.last_copy_dest = s.files.copy_target
+            s.files.modal = .None
+            s.files.select_mode = false
+            FilesModel.clear_selection(mut s.files)
+        }
+        .ConfirmDelete => {
+            let _ = FilesModel.delete_selected(mut s.files)
+        }
+        .CancelModal => FilesModel.close_modal(mut s.files)
+    }
+    cmds
+}
+
+priv fn fnode_ix<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> u64 {
+    (w.slab.v.decl.find(id) ?? 0u32).to_u64()
+}
+
+priv fn fnode_style<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> ui.Style {
+    let ix = fnode_ix(w, id)
+    let sid = w.slab.v.decl.style[ix]
+    w.slab.v.decl.styles[sid.to_u64()]
+}
+
+priv fn fclick(mut w: ui.Scene<FilesMsg>, mut s: FilesTestState, id: ui.Id) {
+    assert w.slab.v.decl.find(id) is .Some(_)
+    let ix = fnode_ix(w, id)
+    let r = w.slab.laid.target[ix]
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    w.input_with(mut s, ui.Input.Down { x: cx, y: cy }, draw_test_files, on_test_files)
+    w.input_with(mut s, ui.Input.Up { x: cx, y: cy }, draw_test_files, on_test_files)
+}
+
+priv fn settle_modal(
+    mut w: ui.Scene<FilesMsg>,
+    mut s: FilesTestState,
+    mut sh: ui.FakeShell,
+    now_ns: u64,
+) {
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    w.input_with(mut s, ui.Input.Tick { now_ns }, draw_test_files, on_test_files)
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+}
+
+test "files demo model populates internal and usb entries spec" {
+    let m = FilesModel.demo()
+    assert m.root == .Internal
+    assert FilesModel.breadcrumb(m) == "Internal storage"
+    assert m.free_space == "12.6 GB free"
+    assert m.entries.len() == 6u64
+    assert m.entries[0u64].name == "DCIM"
+    assert m.entries[0u64].meta == "18 items"
+    assert m.entries[0u64].kind == .Folder
+    assert m.entries[5u64].name == "Recordings"
+    assert !m.select_mode
+    assert m.sort_asc
+    assert m.modal == .None
+
+    FilesModel.switch_root(mut m, .UsbDrive)
+    assert m.root == .UsbDrive
+    assert FilesModel.breadcrumb(m) == "USB drive / Music"
+    assert m.entries.len() == 6u64
+    assert m.entries[0u64].name == "Albums"
+    assert m.entries[1u64].name == "Night drive.mp3"
+    assert m.entries[1u64].meta == "8.2 MB"
+    assert m.entries[1u64].kind == .Audio
+    assert m.entries[2u64].name == "Rambla.flac"
+    assert m.entries[3u64].kind == .Playlist
+    assert m.entries[5u64].name == "Weekend mix.mp3"
+    assert m.copy_target == .Internal
+}
+
+test "files view renders 1024x600 layout, switches roots, and sorts entries" {
+    let s = make_test_state()
+    let w = ui.Scene.open<FilesMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+
+    let root = ui.key("files_screen").child("root")
+    let hdr = root.child("hdr")
+    let body = root.child("body")
+    let rail = body.child("rail")
+    let pane = body.child("pane")
+    let list = pane.child("list")
+
+    assert w.slab.laid.target[fnode_ix(w, hdr)].h == FILES_HEADER_H
+    assert w.slab.laid.target[fnode_ix(w, rail)].w == FILES_RAIL_W
+    assert w.slab.laid.target[fnode_ix(w, rail.child("internal"))].h == FILES_RAIL_ITEM_H
+    assert w.slab.laid.target[fnode_ix(w, list.index(0u64))].h == FILES_ROW_H
+    assert fnode_style(w, rail.child("internal")).bg == .Some(graphite.c_raised())
+
+    // Normal mode shows Search, Sort, Select icon buttons at 52x52.
+    let search_btn = hdr.child("right").child("search")
+    let sr = w.slab.laid.target[fnode_ix(w, search_btn)]
+    assert sr.w == FILES_ICON_BTN_SZ && sr.h == FILES_ICON_BTN_SZ
+
+    // No dropped canvas primitives anywhere in the initial render.
+    let canvases = w.slab.v.decl.canvases
+    let ci: i32 = 0
+    let ctotal: i32 = canvases.len().to_i32()
+    while ci < ctotal {
+        assert canvases[ci.to_u64()].dropped == 0u32
+        ci = ci + 1
+    }
+
+    // Switch to USB drive via rail click.
+    fclick(mut w, mut s, rail.child("usb_drive"))
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    assert s.files.root == .UsbDrive
+    assert fnode_style(w, rail.child("usb_drive")).bg == .Some(graphite.c_raised())
+
+    // Click row 1 in normal mode opens it rather than selecting it.
+    fclick(mut w, mut s, list.index(1u64))
+    assert s.last_opened_idx == 1
+    assert FilesModel.selected_count(s.files) == 0
+
+    // Toggle sort reverses order deterministically.
+    fclick(mut w, mut s, hdr.child("right").child("sort"))
+    assert !s.files.sort_asc
+    assert s.files.entries[0u64].name == "Weekend mix.mp3"
+    assert s.files.entries[5u64].name == "Albums"
+
+    // Search & back buttons dispatch.
+    fclick(mut w, mut s, hdr.child("right").child("search"))
+    assert s.searches == 1
+    fclick(mut w, mut s, hdr.child("left").child("back"))
+    assert s.backed_out
+}
+
+test "files select mode highlights selected rows and drives Copy modal" {
+    let s = make_test_state()
+    FilesModel.switch_root(mut s.files, .UsbDrive)
+    let w = ui.Scene.open<FilesMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+
+    let root = ui.key("files_screen").child("root")
+    let right = root.child("hdr").child("right")
+    let list = root.child("body").child("pane").child("list")
+
+    // Enter select mode.
+    fclick(mut w, mut s, right.child("select"))
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    assert s.files.select_mode
+    assert w.slab.v.decl.find(right.child("copy")) is .Some(_)
+    assert w.slab.v.decl.find(right.child("delete")) is .Some(_)
+    assert w.slab.v.decl.find(right.child("done")) is .Some(_)
+
+    // Opening Copy with 0 selected does nothing.
+    fclick(mut w, mut s, right.child("copy"))
+    assert s.files.modal == .None
+
+    // Select two entries (indices 1 and 2).
+    fclick(mut w, mut s, list.index(1u64))
+    fclick(mut w, mut s, list.index(2u64))
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    assert FilesModel.selected_count(s.files) == 2
+
+    let row1_st = fnode_style(w, list.index(1u64))
+    assert row1_st.bg == .Some(ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0))
+    assert row1_st.border == .Some(graphite.c_active())
+    assert w.slab.v.decl.find(list.index(1u64).child("chk")) is .Some(_)
+
+    // Open Copy destination modal, pick Downloads, and confirm.
+    fclick(mut w, mut s, right.child("copy"))
+    settle_modal(mut w, mut s, mut sh, 500_000_000u64)
+    assert s.files.modal == .CopyDest
+
+    let copy_dlg = ui.key("files_screen").child("copy_dlg").child("mid").child("card")
+    let dl_dest = copy_dlg.child("body").child("downloads")
+    fclick(mut w, mut s, dl_dest)
+    assert s.files.copy_target == .Downloads
+
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    fclick(mut w, mut s, copy_dlg.child("footer").child("confirm"))
+    assert s.copied_count == 2
+    assert s.last_copy_dest == .Downloads
+    assert s.files.modal == .None
+    assert !s.files.select_mode
+    assert FilesModel.selected_count(s.files) == 0
+}
+
+test "files Delete modal cancels cleanly and removes selected entries on confirm" {
+    let s = make_test_state()
+    FilesModel.switch_root(mut s.files, .UsbDrive)
+    let w = ui.Scene.open<FilesMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+
+    let root = ui.key("files_screen").child("root")
+    let right = root.child("hdr").child("right")
+    let list = root.child("body").child("pane").child("list")
+
+    // Enter select mode and pick 2 items.
+    fclick(mut w, mut s, right.child("select"))
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    fclick(mut w, mut s, list.index(0u64))
+    fclick(mut w, mut s, list.index(4u64))
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    assert FilesModel.selected_count(s.files) == 2
+
+    // Open Delete modal and cancel — entries stay intact.
+    fclick(mut w, mut s, right.child("delete"))
+    settle_modal(mut w, mut s, mut sh, 500_000_000u64)
+    assert s.files.modal == .DeleteConfirm
+    let del_dlg = ui.key("files_screen").child("delete_dlg").child("mid").child("card")
+    fclick(mut w, mut s, del_dlg.child("footer").child("cancel"))
+    assert s.files.modal == .None
+    assert s.files.entries.len() == 6u64
+    assert FilesModel.selected_count(s.files) == 2
+
+    // Re-open Delete modal and confirm — 2 items removed, selection cleared.
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    fclick(mut w, mut s, right.child("delete"))
+    settle_modal(mut w, mut s, mut sh, 1_000_000_000u64)
+    fclick(mut w, mut s, del_dlg.child("footer").child("confirm"))
+    assert s.files.modal == .None
+    assert !s.files.select_mode
+    assert s.files.entries.len() == 4u64
+    assert s.files.entries[0u64].name == "Night drive.mp3"
+    assert FilesModel.selected_count(s.files) == 0
+
+    // Exiting select mode via Done clears any active selection.
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    fclick(mut w, mut s, right.child("select"))
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    fclick(mut w, mut s, list.index(0u64))
+    assert FilesModel.selected_count(s.files) == 1
+    let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
+    fclick(mut w, mut s, right.child("done"))
+    assert !s.files.select_mode
+    assert FilesModel.selected_count(s.files) == 0
+}

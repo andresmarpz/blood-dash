@@ -1,0 +1,1083 @@
+/// Files & USB Drive Browser.
+/// Built over `pkg/ui` and `packages/graphite` using pure `v.canvas_static` vector
+/// artwork for identical rendering on macOS Metal and Mali-400 MP2 GLES2.
+namespace core
+
+const FILES_TAU: f32 = 6.283_185_3
+const FILES_TRI_SHARP: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+
+pub const FILES_RAIL_W: f32 = 244.0
+pub const FILES_RAIL_ITEM_H: f32 = 56.0
+pub const FILES_HEADER_H: f32 = 56.0
+pub const FILES_ICON_BTN_SZ: f32 = 52.0
+pub const FILES_ROW_H: f32 = 62.0
+
+// ---------- Local Palette Helpers ----------
+priv fn files_c_selected_bg() -> ui.Color { ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0) }
+priv fn files_c_rail_pressed() -> ui.Color { ui.Color.srgb(0x25u8, 0x25u8, 0x25u8, 1.0) }
+priv fn files_c_folder() -> ui.Color { ui.Color.srgb(0xFFu8, 0xD2u8, 0x72u8, 1.0) }
+priv fn files_c_folder_tab() -> ui.Color { ui.Color.srgb(0xDEu8, 0x9Fu8, 0x3Eu8, 1.0) }
+priv fn files_c_audio() -> ui.Color { ui.Color.srgb(0x73u8, 0xA7u8, 0xF0u8, 1.0) }
+priv fn files_c_video() -> ui.Color { ui.Color.srgb(0xFFu8, 0x97u8, 0xA7u8, 1.0) }
+priv fn files_c_image() -> ui.Color { ui.Color.srgb(0x9Eu8, 0xD5u8, 0xB0u8, 1.0) }
+priv fn files_c_white() -> ui.Color { ui.Color.srgb(0xFFu8, 0xFFu8, 0xFFu8, 1.0) }
+
+// ---------- Typography Helpers ----------
+priv fn files_font_rail(active: bool) -> ui.Font {
+    ui.Font.sized(18.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+}
+
+priv fn files_font_breadcrumb() -> ui.Font {
+    ui.Font {
+        scale: 22.0 / 13.0
+        size_pt: 22.0
+        face: ui.FACE_SEMIBOLD
+        explicit_face: true
+        letter_spacing: -0.02 * 22.0
+    }
+}
+
+priv fn files_font_row_name() -> ui.Font {
+    ui.Font.sized(18.0, ui.FACE_MEDIUM)
+}
+
+priv fn files_font_meta() -> ui.Font {
+    ui.Font.sized(16.0, ui.FACE_MEDIUM)
+}
+
+priv fn files_font_dialog_body() -> ui.Font {
+    ui.Font.sized(17.0, ui.FACE_MEDIUM)
+}
+
+// ---------- Public Types ----------
+
+@derive(Copy, Eq, Hash, Show)
+pub enum StorageRoot {
+    Internal
+    UsbDrive
+    Downloads
+    Audio
+    Videos
+    Images
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum FileKind {
+    Folder
+    Audio
+    Video
+    Image
+    Playlist
+    Other
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum FilesModal {
+    None
+    CopyDest
+    DeleteConfirm
+}
+
+pub struct FileEntry {
+    pub name: str
+    pub meta: str
+    pub kind: FileKind
+    pub selected: bool
+}
+
+pub struct FilesModel {
+    pub root: StorageRoot
+    pub subpath: str
+    pub free_space: str
+    pub select_mode: bool
+    pub sort_asc: bool
+    pub modal: FilesModal
+    pub copy_target: StorageRoot
+    pub entries: Vec<FileEntry>
+}
+
+pub struct FilesViewActions<Msg> {
+    pub on_back: Msg
+    pub on_search: Msg
+    pub on_toggle_sort: Msg
+    pub on_toggle_select: Msg
+    pub on_open_copy: Msg
+    pub on_open_delete: Msg
+    pub on_done_select: Msg
+    pub on_pick_copy_internal: Msg
+    pub on_pick_copy_usb: Msg
+    pub on_pick_copy_downloads: Msg
+    pub on_confirm_copy: Msg
+    pub on_confirm_delete: Msg
+    pub on_cancel_modal: Msg
+}
+
+// ---------- Metadata & Sample Data ----------
+
+pub fn storage_roots() -> [StorageRoot; 6] {
+    [
+        StorageRoot.Internal,
+        StorageRoot.UsbDrive,
+        StorageRoot.Downloads,
+        StorageRoot.Audio,
+        StorageRoot.Videos,
+        StorageRoot.Images,
+    ]
+}
+
+pub fn copy_destinations() -> [StorageRoot; 3] {
+    [StorageRoot.Internal, StorageRoot.UsbDrive, StorageRoot.Downloads]
+}
+
+pub fn storage_root_label(root: StorageRoot) -> str {
+    match root {
+        .Internal => "Internal storage"
+        .UsbDrive => "USB drive"
+        .Downloads => "Downloads"
+        .Audio => "Audio"
+        .Videos => "Videos"
+        .Images => "Images"
+    }
+}
+
+pub fn storage_root_key(root: StorageRoot) -> str {
+    match root {
+        .Internal => "internal"
+        .UsbDrive => "usb_drive"
+        .Downloads => "downloads"
+        .Audio => "audio"
+        .Videos => "videos"
+        .Images => "images"
+    }
+}
+
+pub fn storage_root_free_space(root: StorageRoot) -> str {
+    match root {
+        .Internal => "12.6 GB free"
+        .UsbDrive => "48.2 GB free"
+        .Downloads => "12.6 GB free"
+        .Audio => "12.6 GB free"
+        .Videos => "12.6 GB free"
+        .Images => "12.6 GB free"
+    }
+}
+
+pub fn storage_root_subpath(root: StorageRoot) -> str {
+    match root {
+        .UsbDrive => "Music"
+        _ => ""
+    }
+}
+
+priv fn make_entry(name: str, meta: str, kind: FileKind) -> FileEntry {
+    FileEntry { name: name.clone(), meta: meta.clone(), kind, selected: false }
+}
+
+priv fn demo_entries_for(root: StorageRoot) -> Vec<FileEntry> {
+    let list: Vec<FileEntry> = []
+    match root {
+        .Internal => {
+            list.push(make_entry("DCIM", "18 items", .Folder))
+            list.push(make_entry("Download", "6 items", .Folder))
+            list.push(make_entry("Movies", "4 items", .Folder))
+            list.push(make_entry("Music", "142 items", .Folder))
+            list.push(make_entry("Podcasts", "12 items", .Folder))
+            list.push(make_entry("Recordings", "3 items", .Folder))
+        }
+        .UsbDrive => {
+            list.push(make_entry("Albums", "9 items", .Folder))
+            list.push(make_entry("Night drive.mp3", "8.2 MB", .Audio))
+            list.push(make_entry("Rambla.flac", "31 MB", .Audio))
+            list.push(make_entry("Road trip.m3u", "2 KB", .Playlist))
+            list.push(make_entry("Sunset.mp3", "6.4 MB", .Audio))
+            list.push(make_entry("Weekend mix.mp3", "11.8 MB", .Audio))
+        }
+        .Downloads => {
+            list.push(make_entry("Barcelona map.pdf", "4.1 MB", .Other))
+            list.push(make_entry("Dashcam_0142.mp4", "184 MB", .Video))
+            list.push(make_entry("Road trip.m3u", "2 KB", .Playlist))
+            list.push(make_entry("Wallpaper_dark.png", "3.4 MB", .Image))
+        }
+        .Audio => {
+            list.push(make_entry("Night drive.mp3", "8.2 MB", .Audio))
+            list.push(make_entry("Rambla.flac", "31 MB", .Audio))
+            list.push(make_entry("Sunset.mp3", "6.4 MB", .Audio))
+            list.push(make_entry("Weekend mix.mp3", "11.8 MB", .Audio))
+        }
+        .Videos => {
+            list.push(make_entry("Coastal highway.mp4", "312 MB", .Video))
+            list.push(make_entry("Dashcam_0142.mp4", "184 MB", .Video))
+            list.push(make_entry("Garage timelapse.mp4", "96 MB", .Video))
+        }
+        .Images => {
+            list.push(make_entry("IMG_2041.jpg", "4.2 MB", .Image))
+            list.push(make_entry("IMG_2048.jpg", "3.8 MB", .Image))
+            list.push(make_entry("Lifan_320.png", "2.6 MB", .Image))
+            list.push(make_entry("Wallpaper_dark.png", "3.4 MB", .Image))
+        }
+    }
+    move list
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn name_comes_before(a: str, b: str, asc: bool) -> bool {
+    let al = a.len()
+    let bl = b.len()
+    let n = if al < bl { al } else { bl }
+    let i: u64 = 0u64
+    while i < n {
+        let ca = ascii_lower(a.byte(i))
+        let cb = ascii_lower(b.byte(i))
+        if ca != cb {
+            return if asc { ca < cb } else { ca > cb }
+        }
+        i = i + 1u64
+    }
+    if asc { al < bl } else { al > bl }
+}
+
+priv fn sort_entries(entries: Vec<FileEntry>, asc: bool) -> Vec<FileEntry> {
+    let out: Vec<FileEntry> = []
+    let i: i32 = 0
+    let count: i32 = entries.len().to_i32()
+    while i < count {
+        let src = entries[i.to_u64()]
+        let item = FileEntry {
+            name: src.name.clone()
+            meta: src.meta.clone()
+            kind: src.kind
+            selected: src.selected
+        }
+        out.push(move item)
+        i = i + 1
+    }
+    // Simple insertion sort over cloned entries keeps sorting pure and deterministic.
+    let len: i32 = out.len().to_i32()
+    let pos: i32 = 1
+    while pos < len {
+        let j: i32 = pos
+        while j > 0 {
+            let prev = out[(j - 1).to_u64()]
+            let curr = out[j.to_u64()]
+            if name_comes_before(curr.name, prev.name, asc) {
+                let tmp_prev = FileEntry {
+                    name: prev.name.clone()
+                    meta: prev.meta.clone()
+                    kind: prev.kind
+                    selected: prev.selected
+                }
+                let tmp_curr = FileEntry {
+                    name: curr.name.clone()
+                    meta: curr.meta.clone()
+                    kind: curr.kind
+                    selected: curr.selected
+                }
+                out[(j - 1).to_u64()] = move tmp_curr
+                out[j.to_u64()] = move tmp_prev
+                j = j - 1
+            } else {
+                j = 0
+            }
+        }
+        pos = pos + 1
+    }
+    move out
+}
+
+// ---------- Model Constructors & Pure Reducers ----------
+
+pub fn FilesModel.demo() -> FilesModel {
+    FilesModel {
+        root: .Internal
+        subpath: ""
+        free_space: storage_root_free_space(.Internal)
+        select_mode: false
+        sort_asc: true
+        modal: .None
+        copy_target: .UsbDrive
+        entries: demo_entries_for(.Internal)
+    }
+}
+
+pub fn FilesModel.switch_root(mut m: FilesModel, root: StorageRoot) {
+    m.root = root
+    m.subpath = storage_root_subpath(root)
+    m.free_space = storage_root_free_space(root)
+    m.select_mode = false
+    m.modal = .None
+    m.copy_target = match root {
+        .UsbDrive => .Internal
+        _ => .UsbDrive
+    }
+    m.entries = sort_entries(demo_entries_for(root), m.sort_asc)
+}
+
+pub fn FilesModel.breadcrumb(m: FilesModel) -> str {
+    let base = storage_root_label(m.root)
+    if m.subpath.len() > 0u64 {
+        "${base} / ${m.subpath}"
+    } else {
+        base
+    }
+}
+
+pub fn FilesModel.selected_count(m: FilesModel) -> i32 {
+    let count: i32 = 0
+    let i: i32 = 0
+    let total: i32 = m.entries.len().to_i32()
+    while i < total {
+        if m.entries[i.to_u64()].selected {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    count
+}
+
+pub fn FilesModel.clear_selection(mut m: FilesModel) {
+    let i: i32 = 0
+    let total: i32 = m.entries.len().to_i32()
+    while i < total {
+        m.entries[i.to_u64()].selected = false
+        i = i + 1
+    }
+}
+
+pub fn FilesModel.toggle_select_mode(mut m: FilesModel) {
+    if m.select_mode {
+        m.select_mode = false
+        m.modal = .None
+        FilesModel.clear_selection(mut m)
+    } else {
+        m.select_mode = true
+    }
+}
+
+pub fn FilesModel.toggle_entry_selected(mut m: FilesModel, idx: u64) {
+    if idx < m.entries.len() {
+        m.entries[idx].selected = !m.entries[idx].selected
+    }
+}
+
+pub fn FilesModel.toggle_sort(mut m: FilesModel) {
+    m.sort_asc = !m.sort_asc
+    m.entries = sort_entries(m.entries, m.sort_asc)
+}
+
+pub fn FilesModel.open_copy_modal(mut m: FilesModel) {
+    if FilesModel.selected_count(m) > 0 {
+        m.modal = .CopyDest
+    }
+}
+
+pub fn FilesModel.open_delete_modal(mut m: FilesModel) {
+    if FilesModel.selected_count(m) > 0 {
+        m.modal = .DeleteConfirm
+    }
+}
+
+pub fn FilesModel.close_modal(mut m: FilesModel) {
+    m.modal = .None
+}
+
+pub fn FilesModel.delete_selected(mut m: FilesModel) -> i32 {
+    let kept: Vec<FileEntry> = []
+    let removed: i32 = 0
+    let i: i32 = 0
+    let total: i32 = m.entries.len().to_i32()
+    while i < total {
+        let e = m.entries[i.to_u64()]
+        if e.selected {
+            removed = removed + 1
+        } else {
+            let copy = FileEntry {
+                name: e.name.clone()
+                meta: e.meta.clone()
+                kind: e.kind
+                selected: false
+            }
+            kept.push(move copy)
+        }
+        i = i + 1
+    }
+    m.entries = move kept
+    m.select_mode = false
+    m.modal = .None
+    removed
+}
+
+// ---------- Vector Icon Helpers (canvas_static for Metal/GLES2 parity) ----------
+
+priv fn fpt(x: f32, y: f32, s: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * s, y * s)
+}
+
+priv fn files_fill_rect(
+    mut c: ui.canvas.Ctx,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    s: f32,
+    ink: ui.Color,
+) {
+    let tl = fpt(x0, y0, s)
+    let tr = fpt(x1, y0, s)
+    let br = fpt(x1, y1, s)
+    let bl = fpt(x0, y1, s)
+    c.tri_solid(tl, tr, br, ink, FILES_TRI_SHARP)
+    c.tri_solid(tl, br, bl, ink, FILES_TRI_SHARP)
+}
+
+priv fn files_stroke_rect(
+    mut c: ui.canvas.Ctx,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    s: f32,
+    st: ui.canvas.StrokeStyle,
+) {
+    let tl = fpt(x0, y0, s)
+    let tr = fpt(x1, y0, s)
+    let br = fpt(x1, y1, s)
+    let bl = fpt(x0, y1, s)
+    c.line(tl, tr, st)
+    c.line(tr, br, st)
+    c.line(br, bl, st)
+    c.line(bl, tl, st)
+}
+
+priv fn files_dot(mut c: ui.canvas.Ctx, x: f32, y: f32, diameter: f32, s: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle {
+        width: diameter * s
+        ink
+        caps: ui.CAP_ROUND
+    }
+    c.line(fpt(x - 0.01, y, s), fpt(x + 0.01, y, s), st)
+}
+
+priv fn draw_root_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    root: StorageRoot,
+    size: f32,
+    color: ui.Color,
+) {
+    v.canvas_static(key, ui.Size.new(size, size)) { mut c =>
+        let s: f32 = size / 24.0
+        let st = ui.canvas.StrokeStyle {
+            width: std.num.max<f32>(1.6, 1.9 * s)
+            ink: color
+            caps: ui.CAP_ROUND
+        }
+        match root {
+            .Internal => {
+                // Storage drive body with bottom tray divider and activity LED dot.
+                files_stroke_rect(mut c, 4.0, 4.5, 20.0, 19.5, s, st)
+                c.line(fpt(4.0, 14.2, s), fpt(20.0, 14.2, s), st)
+                files_dot(mut c, 8.0, 16.9, 2.0, s, color)
+                c.line(fpt(12.2, 16.9, s), fpt(16.8, 16.9, s), st)
+            }
+            .UsbDrive => {
+                // USB flash stick silhouette: connector cap, body, and dual pins.
+                files_stroke_rect(mut c, 7.2, 8.6, 16.8, 20.0, s, st)
+                files_stroke_rect(mut c, 9.0, 4.0, 15.0, 8.6, s, st)
+                c.line(fpt(10.8, 5.8, s), fpt(10.8, 7.1, s), st)
+                c.line(fpt(13.2, 5.8, s), fpt(13.2, 7.1, s), st)
+                c.line(fpt(10.2, 13.4, s), fpt(13.8, 13.4, s), st)
+            }
+            .Downloads => {
+                // Downward arrow into open tray.
+                c.line(fpt(12.0, 4.2, s), fpt(12.0, 14.6, s), st)
+                c.line(fpt(7.8, 10.6, s), fpt(12.0, 14.8, s), st)
+                c.line(fpt(16.2, 10.6, s), fpt(12.0, 14.8, s), st)
+                c.line(fpt(4.5, 16.5, s), fpt(4.5, 19.5, s), st)
+                c.line(fpt(4.5, 19.5, s), fpt(19.5, 19.5, s), st)
+                c.line(fpt(19.5, 19.5, s), fpt(19.5, 16.5, s), st)
+            }
+            .Audio => {
+                // Beamed eighth note.
+                c.line(fpt(9.2, 16.8, s), fpt(9.2, 6.4, s), st)
+                c.line(fpt(17.8, 14.8, s), fpt(17.8, 4.8, s), st)
+                c.line(fpt(9.2, 6.4, s), fpt(17.8, 4.8, s), st)
+                files_dot(mut c, 7.2, 17.6, 4.8, s, color)
+                files_dot(mut c, 15.8, 15.6, 4.8, s, color)
+            }
+            .Videos => {
+                // Video frame with play triangle.
+                files_stroke_rect(mut c, 3.6, 5.2, 20.4, 18.8, s, st)
+                c.tri_solid(fpt(10.0, 8.8, s), fpt(16.2, 12.0, s), fpt(10.0, 15.2, s), color, FILES_TRI_SHARP)
+            }
+            .Images => {
+                // Photo frame with sun and mountain peak.
+                files_stroke_rect(mut c, 3.8, 4.8, 20.2, 19.2, s, st)
+                files_dot(mut c, 9.0, 9.2, 2.6, s, color)
+                c.line(fpt(4.8, 17.6, s), fpt(10.2, 12.4, s), st)
+                c.line(fpt(10.2, 12.4, s), fpt(13.6, 15.6, s), st)
+                c.line(fpt(13.6, 15.6, s), fpt(16.4, 12.8, s), st)
+                c.line(fpt(16.4, 12.8, s), fpt(19.6, 17.6, s), st)
+            }
+        }
+    }
+}
+
+priv fn draw_file_kind_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    kind: FileKind,
+    size: f32,
+) {
+    v.canvas_static(key, ui.Size.new(size, size)) { mut c =>
+        let s: f32 = size / 24.0
+        match kind {
+            .Folder => {
+                let tab_st = ui.canvas.StrokeStyle {
+                    width: 2.2 * s
+                    ink: files_c_folder_tab()
+                    caps: ui.CAP_ROUND
+                }
+                c.line(fpt(3.8, 6.2, s), fpt(9.6, 6.2, s), tab_st)
+                files_fill_rect(mut c, 2.8, 6.2, 21.2, 16.4, s, files_c_folder_tab())
+                files_fill_rect(mut c, 2.8, 8.8, 21.2, 18.8, s, files_c_folder())
+            }
+            .Audio => {
+                let col = files_c_audio()
+                let st = ui.canvas.StrokeStyle { width: 1.9 * s, ink: col, caps: ui.CAP_ROUND }
+                c.line(fpt(9.2, 16.8, s), fpt(9.2, 6.2, s), st)
+                c.line(fpt(17.8, 14.8, s), fpt(17.8, 4.8, s), st)
+                c.line(fpt(9.2, 6.2, s), fpt(17.8, 4.8, s), st)
+                files_dot(mut c, 7.2, 17.6, 4.6, s, col)
+                files_dot(mut c, 15.8, 15.6, 4.6, s, col)
+            }
+            .Video => {
+                let col = files_c_video()
+                let st = ui.canvas.StrokeStyle { width: 1.8 * s, ink: col, caps: ui.CAP_ROUND }
+                files_stroke_rect(mut c, 3.6, 5.2, 20.4, 18.8, s, st)
+                c.tri_solid(fpt(10.0, 8.8, s), fpt(16.0, 12.0, s), fpt(10.0, 15.2, s), col, FILES_TRI_SHARP)
+            }
+            .Image => {
+                let col = files_c_image()
+                let st = ui.canvas.StrokeStyle { width: 1.8 * s, ink: col, caps: ui.CAP_ROUND }
+                files_stroke_rect(mut c, 3.8, 4.8, 20.2, 19.2, s, st)
+                files_dot(mut c, 9.0, 9.2, 2.5, s, col)
+                c.line(fpt(5.0, 17.5, s), fpt(10.2, 12.4, s), st)
+                c.line(fpt(10.2, 12.4, s), fpt(13.6, 15.4, s), st)
+                c.line(fpt(13.6, 15.4, s), fpt(16.2, 12.8, s), st)
+                c.line(fpt(16.2, 12.8, s), fpt(19.4, 17.5, s), st)
+            }
+            .Playlist => {
+                let col = graphite.c_silver()
+                let st = ui.canvas.StrokeStyle { width: 1.9 * s, ink: col, caps: ui.CAP_ROUND }
+                c.line(fpt(4.0, 7.0, s), fpt(15.0, 7.0, s), st)
+                c.line(fpt(4.0, 12.0, s), fpt(15.0, 12.0, s), st)
+                c.line(fpt(4.0, 17.0, s), fpt(11.0, 17.0, s), st)
+                c.tri_solid(fpt(15.2, 13.8, s), fpt(20.4, 16.8, s), fpt(15.2, 19.8, s), files_c_audio(), FILES_TRI_SHARP)
+            }
+            .Other => {
+                let col = graphite.c_quiet()
+                let st = ui.canvas.StrokeStyle { width: 1.8 * s, ink: col, caps: ui.CAP_ROUND }
+                c.line(fpt(5.8, 3.8, s), fpt(14.0, 3.8, s), st)
+                c.line(fpt(14.0, 3.8, s), fpt(18.6, 8.4, s), st)
+                c.line(fpt(18.6, 8.4, s), fpt(18.6, 20.2, s), st)
+                c.line(fpt(18.6, 20.2, s), fpt(5.8, 20.2, s), st)
+                c.line(fpt(5.8, 20.2, s), fpt(5.8, 3.8, s), st)
+                c.line(fpt(14.0, 3.8, s), fpt(14.0, 8.4, s), st)
+                c.line(fpt(14.0, 8.4, s), fpt(18.6, 8.4, s), st)
+            }
+        }
+    }
+}
+
+priv fn draw_files_search_icon<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    v.canvas_static(key, ui.Size.new(22.0, 22.0)) { mut c =>
+        let s: f32 = 22.0 / 24.0
+        let st = ui.canvas.StrokeStyle { width: 2.0 * s, ink: color, caps: ui.CAP_ROUND }
+        c.arc(fpt(10.5, 10.5, s), 6.2 * s, 0.0, FILES_TAU, st)
+        c.line(fpt(15.2, 15.2, s), fpt(19.8, 19.8, s), st)
+    }
+}
+
+priv fn draw_sort_icon<Msg>(mut v: ui.View<Msg>, key: str, asc: bool, color: ui.Color) {
+    v.canvas_static(key, ui.Size.new(22.0, 22.0)) { mut c =>
+        let s: f32 = 22.0 / 24.0
+        let st = ui.canvas.StrokeStyle { width: 2.0 * s, ink: color, caps: ui.CAP_ROUND }
+        let active_st = ui.canvas.StrokeStyle { width: 2.2 * s, ink: files_c_audio(), caps: ui.CAP_ROUND }
+        let up_st = if asc { active_st } else { st }
+        let dn_st = if asc { st } else { active_st }
+        // Up arrow (left)
+        c.line(fpt(7.8, 18.8, s), fpt(7.8, 5.4, s), up_st)
+        c.line(fpt(4.6, 8.6, s), fpt(7.8, 5.2, s), up_st)
+        c.line(fpt(11.0, 8.6, s), fpt(7.8, 5.2, s), up_st)
+        // Down arrow (right)
+        c.line(fpt(16.2, 5.2, s), fpt(16.2, 18.6, s), dn_st)
+        c.line(fpt(13.0, 15.4, s), fpt(16.2, 18.8, s), dn_st)
+        c.line(fpt(19.4, 15.4, s), fpt(16.2, 18.8, s), dn_st)
+    }
+}
+
+priv fn draw_select_icon<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    v.canvas_static(key, ui.Size.new(22.0, 22.0)) { mut c =>
+        let s: f32 = 22.0 / 24.0
+        let st = ui.canvas.StrokeStyle { width: 1.9 * s, ink: color, caps: ui.CAP_ROUND }
+        files_stroke_rect(mut c, 4.2, 4.2, 19.8, 19.8, s, st)
+        c.line(fpt(7.8, 12.2, s), fpt(10.8, 15.2, s), st)
+        c.line(fpt(10.8, 15.2, s), fpt(16.4, 9.0, s), st)
+    }
+}
+
+priv fn draw_row_checkbox<Msg>(mut v: ui.View<Msg>, key: str, checked: bool) {
+    v.canvas_static(key, ui.Size.new(22.0, 22.0)) { mut c =>
+        let s: f32 = 22.0 / 24.0
+        if checked {
+            files_fill_rect(mut c, 2.5, 2.5, 21.5, 21.5, s, graphite.c_active())
+            let chk_st = ui.canvas.StrokeStyle {
+                width: 2.3 * s
+                ink: files_c_white()
+                caps: ui.CAP_ROUND
+            }
+            c.line(fpt(6.8, 12.2, s), fpt(10.4, 15.8, s), chk_st)
+            c.line(fpt(10.4, 15.8, s), fpt(17.4, 8.4, s), chk_st)
+        } else {
+            let box_st = ui.canvas.StrokeStyle {
+                width: 1.8 * s
+                ink: graphite.c_muted()
+                caps: ui.CAP_ROUND
+            }
+            files_stroke_rect(mut c, 3.0, 3.0, 21.0, 21.0, s, box_st)
+        }
+    }
+}
+
+priv fn draw_check_mark<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    v.canvas_static(key, ui.Size.new(20.0, 20.0)) { mut c =>
+        let s: f32 = 20.0 / 24.0
+        let st = ui.canvas.StrokeStyle { width: 2.3 * s, ink: color, caps: ui.CAP_ROUND }
+        c.line(fpt(5.2, 12.5, s), fpt(10.0, 17.2, s), st)
+        c.line(fpt(10.0, 17.2, s), fpt(18.8, 7.6, s), st)
+    }
+}
+
+// ---------- Sub-views ----------
+
+priv fn header_icon_btn<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    msg: Msg,
+    draw_icon: (mut ui.View<Msg>) -> (),
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        pressed_bg: .Some(graphite.c_raised())
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: 14.0
+    })
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed { pt: FILES_ICON_BTN_SZ }
+            h: .Fixed { pt: FILES_ICON_BTN_SZ }
+            align: .Center
+            justify: .Center
+            style: st
+        },
+    ) { mut v =>
+        v.on_click(msg.clone())
+        draw_icon(mut v)
+    }
+}
+
+priv fn draw_files_header<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    model: FilesModel,
+    actions: FilesViewActions<Msg>,
+) {
+    let title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: graphite.font_heading()
+        text_trim: ui.TextTrim.Cap
+    })
+    let sel_count = FilesModel.selected_count(model)
+    let title = if model.select_mode { "${sel_count} selected" } else { "Files" }
+
+    v.row(
+        "hdr",
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: FILES_HEADER_H }
+            align: .Center
+            justify: .SpaceBetween
+        },
+    ) { mut v =>
+        v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            graphite.back_button(mut v, "back", actions.on_back.clone())
+            v.text("title", title, title_st)
+        }
+        v.row("right", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            if model.select_mode {
+                graphite.compact_button(
+                    mut v,
+                    "copy",
+                    "Copy",
+                    .Normal,
+                    false,
+                    0.0,
+                    false,
+                    actions.on_open_copy.clone(),
+                )
+                graphite.compact_button(
+                    mut v,
+                    "delete",
+                    "Delete",
+                    .Danger,
+                    false,
+                    0.0,
+                    false,
+                    actions.on_open_delete.clone(),
+                )
+                graphite.compact_button(
+                    mut v,
+                    "done",
+                    "Done",
+                    .Primary,
+                    false,
+                    0.0,
+                    false,
+                    actions.on_done_select.clone(),
+                )
+            } else {
+                header_icon_btn(mut v, "search", actions.on_search.clone()) { mut v =>
+                    draw_files_search_icon(mut v, "ic", graphite.c_ink())
+                }
+                header_icon_btn(mut v, "sort", actions.on_toggle_sort.clone()) { mut v =>
+                    draw_sort_icon(mut v, "ic", model.sort_asc, graphite.c_ink())
+                }
+                header_icon_btn(mut v, "select", actions.on_toggle_select.clone()) { mut v =>
+                    draw_select_icon(mut v, "ic", graphite.c_ink())
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_storage_rail<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    active_root: StorageRoot,
+    on_select_root: (StorageRoot) -> Msg,
+) {
+    let active_st = v.style(ui.Style {
+        bg: .Some(graphite.c_raised())
+        radius: 15.0
+        pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 }
+    })
+    let inactive_st = v.style(ui.Style {
+        pressed_bg: .Some(files_c_rail_pressed())
+        radius: 15.0
+        pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 }
+    })
+    let active_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: files_font_rail(true)
+        text_trim: ui.TextTrim.Cap
+    })
+    let inactive_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: files_font_rail(false)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let roots = storage_roots()
+    v.col("rail", ui.Box { w: .Fixed { pt: FILES_RAIL_W }, h: .Hug, gap: 6.0 }) { mut v =>
+        let i: i32 = 0
+        while i < 6 {
+            let root = roots[i.to_u64()]
+            let is_active = root == active_root
+            let row_st = if is_active { active_st } else { inactive_st }
+            let fg = if is_active { graphite.c_ink() } else { graphite.c_quiet() }
+            let txt_st = if is_active { active_txt_st } else { inactive_txt_st }
+            let msg = on_select_root(root)
+            v.row(
+                storage_root_key(root),
+                ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: FILES_RAIL_ITEM_H }
+                    gap: 12.0
+                    align: .Center
+                    style: row_st
+                },
+            ) { mut v =>
+                v.on_click(msg.clone())
+                draw_root_icon(mut v, "ic", root, 24.0, fg)
+                v.text("lbl", storage_root_label(root), txt_st)
+            }
+            i = i + 1
+        }
+    }
+}
+
+priv fn draw_copy_dest_row<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    dest: StorageRoot,
+    picked_target: StorageRoot,
+    dest_active_st: ui.StyleId,
+    dest_idle_st: ui.StyleId,
+    lbl_st: ui.StyleId,
+    meta_st: ui.StyleId,
+    pick_msg: Msg,
+) {
+    let is_picked = dest == picked_target
+    let row_st = if is_picked { dest_active_st } else { dest_idle_st }
+    let fg = if is_picked { graphite.c_ink() } else { graphite.c_quiet() }
+    let r = v.open_row(
+        storage_root_key(dest),
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 56.0 }
+            gap: 12.0
+            align: .Center
+            style: row_st
+        },
+    )
+    v.on_click(pick_msg.clone())
+    draw_root_icon(mut v, "ic", dest, 22.0, fg)
+    v.text_box("lbl", storage_root_label(dest), .Fill, .Hug, lbl_st)
+    v.text("free", storage_root_free_space(dest), meta_st)
+    if is_picked {
+        draw_check_mark(mut v, "chk", graphite.c_active())
+    }
+    v.end(move r)
+}
+
+priv fn draw_files_modals<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    model: FilesModel,
+    actions: FilesViewActions<Msg>,
+) {
+    match model.modal {
+        .None => {}
+        .CopyDest => {
+            graphite.dialog(
+                mut v,
+                "copy_dlg",
+                "Copy to...",
+                560.0,
+                22.0,
+                .Some(actions.on_cancel_modal.clone()),
+                |mut v| {
+                    let dest_active_st = v.style(ui.Style {
+                        bg: .Some(files_c_selected_bg())
+                        pressed_bg: .Some(graphite.c_active_tint_pressed())
+                        border_w: 1.0
+                        border: .Some(graphite.c_active())
+                        radius: 14.0
+                        pad: ui.Insets.xy(16.0, 0.0)
+                    })
+                    let dest_idle_st = v.style(ui.Style {
+                        bg: .Some(graphite.c_raised())
+                        pressed_bg: .Some(graphite.c_raised_pressed())
+                        border_w: 1.0
+                        border: .Some(graphite.c_line_subtle())
+                        radius: 14.0
+                        pad: ui.Insets.xy(16.0, 0.0)
+                    })
+                    let lbl_st = v.style(ui.Style {
+                        color: .Some(graphite.c_ink())
+                        font: files_font_row_name()
+                        text_trim: ui.TextTrim.Cap
+                    })
+                    let meta_st = v.style(ui.Style {
+                        color: .Some(graphite.c_quiet())
+                        font: files_font_meta()
+                        text_trim: ui.TextTrim.Cap
+                    })
+                    draw_copy_dest_row(mut v, .Internal, model.copy_target, dest_active_st, dest_idle_st, lbl_st, meta_st, actions.on_pick_copy_internal.clone())
+                    draw_copy_dest_row(mut v, .UsbDrive, model.copy_target, dest_active_st, dest_idle_st, lbl_st, meta_st, actions.on_pick_copy_usb.clone())
+                    draw_copy_dest_row(mut v, .Downloads, model.copy_target, dest_active_st, dest_idle_st, lbl_st, meta_st, actions.on_pick_copy_downloads.clone())
+                },
+                |mut v| {
+                    graphite.compact_button(
+                        mut v,
+                        "cancel",
+                        "Cancel",
+                        .Normal,
+                        true,
+                        112.0,
+                        false,
+                        actions.on_cancel_modal.clone(),
+                    )
+                    graphite.compact_button(
+                        mut v,
+                        "confirm",
+                        "Copy here",
+                        .Primary,
+                        true,
+                        136.0,
+                        false,
+                        actions.on_confirm_copy.clone(),
+                    )
+                },
+            )
+        }
+        .DeleteConfirm => {
+            let n = FilesModel.selected_count(model)
+            let title = if n == 1 { "Delete 1 item?" } else { "Delete ${n} items?" }
+            graphite.dialog(
+                mut v,
+                "delete_dlg",
+                title,
+                560.0,
+                22.0,
+                .Some(actions.on_cancel_modal.clone()),
+                |mut v| {
+                    let body_st = v.style(ui.Style {
+                        color: .Some(graphite.c_quiet())
+                        font: files_font_dialog_body()
+                    })
+                    let warn = "Selected files will be permanently removed from ${storage_root_label(model.root)}. This action cannot be undone."
+                    v.text_box("msg", warn, .Fill, .Hug, body_st)
+                },
+                |mut v| {
+                    graphite.compact_button(
+                        mut v,
+                        "cancel",
+                        "Cancel",
+                        .Normal,
+                        true,
+                        112.0,
+                        false,
+                        actions.on_cancel_modal.clone(),
+                    )
+                    graphite.compact_button(
+                        mut v,
+                        "confirm",
+                        "Delete",
+                        .Danger,
+                        true,
+                        116.0,
+                        false,
+                        actions.on_confirm_delete.clone(),
+                    )
+                },
+            )
+        }
+    }
+}
+
+// ---------- Public Entry View ----------
+
+/// Renders the full-screen `1024×600` Files & USB Drive Browser.
+pub fn draw_files_view<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    model: FilesModel,
+    actions: FilesViewActions<Msg>,
+    on_select_root: (StorageRoot) -> Msg,
+    on_row_click: (u64) -> Msg,
+) {
+    let root_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        pad: ui.Insets { left: 24.0, top: 18.0, right: 24.0, bottom: 20.0 }
+    })
+    let crumb_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: files_font_breadcrumb()
+        text_trim: ui.TextTrim.Cap
+    })
+    let free_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: files_font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+    let row_normal_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        pressed_bg: .Some(graphite.c_raised())
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: 14.0
+        pad: ui.Insets.xy(18.0, 0.0)
+    })
+    let row_selected_st = v.style(ui.Style {
+        bg: .Some(files_c_selected_bg())
+        pressed_bg: .Some(graphite.c_active_tint_pressed())
+        border_w: 1.0
+        border: .Some(graphite.c_active())
+        radius: 14.0
+        pad: ui.Insets.xy(18.0, 0.0)
+    })
+    let name_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: files_font_row_name()
+        text_trim: ui.TextTrim.Cap
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: files_font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let stack_g = v.open_stack(key, ui.Box { w: .Fill, h: .Fill })
+    defer v.end(move stack_g)
+
+    let root_g = v.open_col("root", ui.Box { w: .Fill, h: .Fill, gap: 18.0, style: root_st })
+    draw_files_header(mut v, model, actions)
+
+    let body_g = v.open_row("body", ui.Box { w: .Fill, h: .Fill, gap: 24.0 })
+    draw_storage_rail(mut v, model.root, on_select_root)
+
+    let pane_g = v.open_col("pane", ui.Box { w: .Fill, h: .Fill, gap: 12.0 })
+    let crumb_g = v.open_row(
+        "crumb_row",
+        ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween },
+    )
+    v.text("crumb", FilesModel.breadcrumb(model), crumb_st)
+    v.text("free", model.free_space, free_st)
+    v.end(move crumb_g)
+
+    let list_g = v.open_scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 10.0 })
+    let total: i32 = model.entries.len().to_i32()
+    if total == 0 {
+        let emp_g = v.open_row(
+            "empty",
+            ui.Box { w: .Fill, h: .Fixed { pt: 120.0 }, align: .Center, justify: .Center },
+        )
+        v.text("lbl", "No files here", meta_st)
+        v.end(move emp_g)
+    } else {
+        let i: i32 = 0
+        while i < total {
+            let idx = i.to_u64()
+            let entry = model.entries[idx]
+            let row_st = if entry.selected { row_selected_st } else { row_normal_st }
+            let click_msg = on_row_click(idx)
+            let row_g = v.open_row_ix(
+                idx,
+                ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: FILES_ROW_H }
+                    gap: 14.0
+                    align: .Center
+                    style: row_st
+                },
+            )
+            v.on_click(click_msg.clone())
+            if model.select_mode {
+                draw_row_checkbox(mut v, "chk", entry.selected)
+            }
+            draw_file_kind_icon(mut v, "ic", entry.kind, 22.0)
+            v.text_box("name", entry.name, .Fill, .Hug, name_st)
+            v.text("meta", entry.meta, meta_st)
+            v.end(move row_g)
+            i = i + 1
+        }
+    }
+    v.end(move list_g)
+    v.end(move pane_g)
+    v.end(move body_g)
+    v.end(move root_g)
+
+    draw_files_modals(mut v, model, actions)
+}

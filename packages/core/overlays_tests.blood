@@ -1,0 +1,282 @@
+/// Tests for call banners, confirmation dialogs, and EQ preset picker modal.
+namespace core
+
+@derive(Copy, Eq)
+priv enum OTestMsg {
+    None
+    Answer
+    Decline
+    Mute
+    Hangup
+    Cancel
+    Confirm
+    SelectPreset { idx: i32 }
+}
+
+priv struct OTestState {
+    call_state: CallState = CallState.None
+    call_muted: bool = false
+    call_elapsed_s: i32 = 0
+    confirm_kind: ConfirmKind = ConfirmKind.None
+    eq_selected: i32 = 0
+    last: OTestMsg = OTestMsg.None
+    hits: i32 = 0
+}
+
+priv fn otest_on(mut s: OTestState, move msg: OTestMsg, move cmds: ui.Cmds<OTestMsg>) -> ui.Cmds<OTestMsg> {
+    s.last = msg
+    s.hits += 1
+    move cmds
+}
+
+priv fn draw_call_scene(s: OTestState, mut v: ui.View<OTestMsg>) {
+    v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 12.0, align: .Center }) { mut v =>
+        call_topbar_banner(
+            mut v,
+            "call",
+            CallBannerProps<OTestMsg> {
+                state: s.call_state
+                caller: "Sofía"
+                elapsed_s: s.call_elapsed_s
+                call_muted: s.call_muted
+                on_answer: OTestMsg.Answer
+                on_decline: OTestMsg.Decline
+                on_mute: OTestMsg.Mute
+                on_hangup: OTestMsg.Hangup
+            },
+        )
+    }
+}
+
+priv fn draw_confirm_scene(s: OTestState, mut v: ui.View<OTestMsg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        confirm_dialog(
+            mut v,
+            "dlg",
+            s.confirm_kind,
+            "Andrés’ iPhone",
+            OTestMsg.Cancel,
+            OTestMsg.Confirm,
+        )
+    }
+}
+
+priv fn draw_eq_picker_scene(s: OTestState, mut v: ui.View<OTestMsg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        eq_preset_dialog(
+            mut v,
+            "eq_dlg",
+            s.eq_selected,
+            6,
+            -3,
+            3,
+            |idx| OTestMsg.SelectPreset { idx },
+            OTestMsg.Cancel,
+        )
+    }
+}
+
+test "call_subtitle and format_call_elapsed match copy and edge clamping" {
+    assert format_call_elapsed(-5) == "0:00"
+    assert format_call_elapsed(0) == "0:00"
+    assert format_call_elapsed(9) == "0:09"
+    assert format_call_elapsed(65) == "1:05"
+    assert format_call_elapsed(600) == "10:00"
+
+    assert call_subtitle(CallState.None, 42) == ""
+    assert call_subtitle(CallState.Incoming, 42) == "Incoming Bluetooth call"
+    assert call_subtitle(CallState.Active, 83) == "Bluetooth call · 1:23"
+}
+
+test "call_topbar_banner hidden when None, renders Decline/Answer for Incoming and Mute/Unmute/Hang up for Active" {
+    let state = OTestState { call_state: CallState.None }
+    let scene = ui.Scene.open<OTestMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+
+    let _ = scene.step_with(state, mut sh, txt, draw_call_scene)
+    let bar_id = ui.key("topbar").child("call")
+    assert scene.rect_of(bar_id) is .None
+
+    // Incoming call state
+    state.call_state = CallState.Incoming
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, txt, draw_call_scene)
+    assert scene.rect_of(bar_id) is .Some(br) && br.h == 56.0
+
+    let decline_id = bar_id.child("actions").child("decline")
+    let answer_id = bar_id.child("actions").child("answer")
+    let mute_id = bar_id.child("actions").child("mute")
+    let hangup_id = bar_id.child("actions").child("hangup")
+    assert scene.rect_of(decline_id) is .Some(dr) && dr.w == 112.0 && dr.h == 56.0
+    assert scene.rect_of(answer_id) is .Some(ar) && ar.w == 112.0 && ar.h == 56.0
+    assert scene.rect_of(mute_id) is .None
+    assert scene.rect_of(hangup_id) is .None
+
+    scene.input_with(mut state, ui.Input.Activate { id: decline_id }, draw_call_scene, otest_on)
+    assert state.last == OTestMsg.Decline
+    scene.input_with(mut state, ui.Input.Activate { id: answer_id }, draw_call_scene, otest_on)
+    assert state.last == OTestMsg.Answer
+    assert state.hits == 2
+
+    // Active call state (unmuted)
+    state.call_state = CallState.Active
+    state.call_elapsed_s = 125
+    state.call_muted = false
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, txt, draw_call_scene)
+    assert scene.rect_of(decline_id) is .None
+    assert scene.rect_of(answer_id) is .None
+    assert scene.rect_of(mute_id) is .Some(mr) && mr.w == 104.0 && mr.h == 56.0
+    assert scene.rect_of(hangup_id) is .Some(hr) && hr.w == 112.0 && hr.h == 56.0
+
+    scene.input_with(mut state, ui.Input.Activate { id: mute_id }, draw_call_scene, otest_on)
+    assert state.last == OTestMsg.Mute
+    scene.input_with(mut state, ui.Input.Activate { id: hangup_id }, draw_call_scene, otest_on)
+    assert state.last == OTestMsg.Hangup
+    assert state.hits == 4
+
+    // Active call state (muted) still renders mute button and dispatches Mute
+    state.call_muted = true
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, txt, draw_call_scene)
+    assert scene.rect_of(mute_id) is .Some
+    scene.input_with(mut state, ui.Input.Activate { id: mute_id }, draw_call_scene, otest_on)
+    assert state.last == OTestMsg.Mute
+    assert state.hits == 5
+}
+
+test "confirm_dialog copy, tones, hidden None state, and cancel/confirm/scrim actions" {
+    assert confirm_title(ConfirmKind.None, "Phone") == ""
+    assert confirm_title(ConfirmKind.Shutdown, "Phone") == "Shut down head unit?"
+    assert confirm_body(ConfirmKind.Shutdown) == "The screen will turn off and audio playback will stop."
+    assert confirm_button_label(ConfirmKind.Shutdown) == "Shut down"
+    assert confirm_button_tone(ConfirmKind.Shutdown) == graphite.CompactTone.Danger
+
+    assert confirm_title(ConfirmKind.RestartUnit, "Phone") == "Restart head unit?"
+    assert confirm_body(ConfirmKind.RestartUnit) == "Android will reboot and reconnect your phone automatically."
+    assert confirm_button_label(ConfirmKind.RestartUnit) == "Restart"
+    assert confirm_button_tone(ConfirmKind.RestartUnit) == graphite.CompactTone.Primary
+
+    assert confirm_title(ConfirmKind.RestartCarPlay, "Phone") == "Restart CarPlay?"
+    assert confirm_body(ConfirmKind.RestartCarPlay) == "Resets ZLink and the wireless projection bridge (~2s)."
+    assert confirm_button_label(ConfirmKind.RestartCarPlay) == "Restart"
+    assert confirm_button_tone(ConfirmKind.RestartCarPlay) == graphite.CompactTone.Primary
+
+    assert confirm_title(ConfirmKind.RestartBluetooth, "Phone") == "Restart Bluetooth?"
+    assert confirm_body(ConfirmKind.RestartBluetooth) == "Resets the XR829 Bluetooth stack and reconnects (~2s)."
+    assert confirm_button_label(ConfirmKind.RestartBluetooth) == "Restart"
+    assert confirm_button_tone(ConfirmKind.RestartBluetooth) == graphite.CompactTone.Primary
+
+    assert confirm_title(ConfirmKind.ForgetDevice, "Andrés’ iPhone") == "Forget Andrés’ iPhone?"
+    assert confirm_body(ConfirmKind.ForgetDevice) == "You will need to pair this phone again to use calls and audio."
+    assert confirm_button_label(ConfirmKind.ForgetDevice) == "Forget"
+    assert confirm_button_tone(ConfirmKind.ForgetDevice) == graphite.CompactTone.Danger
+
+    let state = OTestState { confirm_kind: ConfirmKind.None }
+    let scene = ui.Scene.open<OTestMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+
+    let _ = scene.step_with(state, mut sh, txt, draw_confirm_scene)
+    let dlg_id = ui.key("root").child("dlg")
+    assert scene.rect_of(dlg_id) is .None
+
+    state.confirm_kind = ConfirmKind.ForgetDevice
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, txt, draw_confirm_scene)
+    scene.input_with(mut state, ui.Input.Tick { now_ns: 500_000_000u64 }, draw_confirm_scene, otest_on)
+    let _ = scene.step_with(state, mut sh, txt, draw_confirm_scene)
+
+    let card_id = dlg_id.child("mid").child("card")
+    assert scene.rect_of(card_id) is .Some(cr) && cr.w == 560.0
+
+    let cancel_id = card_id.child("footer").child("cancel")
+    let confirm_id = card_id.child("footer").child("confirm")
+    assert scene.rect_of(cancel_id) is .Some
+    assert scene.rect_of(confirm_id) is .Some
+
+    scene.input_with(mut state, ui.Input.Activate { id: confirm_id }, draw_confirm_scene, otest_on)
+    assert state.last == OTestMsg.Confirm
+    scene.input_with(mut state, ui.Input.Activate { id: cancel_id }, draw_confirm_scene, otest_on)
+    assert state.last == OTestMsg.Cancel
+    assert state.hits == 2
+
+    // Clicking backdrop scrim dismisses via on_cancel.
+    scene.input_with(mut state, ui.Input.Down { x: 20.0, y: 20.0 }, draw_confirm_scene, otest_on)
+    scene.input_with(mut state, ui.Input.Up { x: 20.0, y: 20.0 }, draw_confirm_scene, otest_on)
+    assert state.last == OTestMsg.Cancel
+    assert state.hits == 3
+}
+
+test "eq_presets table matches exact gains" {
+    let ps = eq_presets()
+    assert ps[0u64].name == "Custom"
+    assert ps[1u64].name == "Standard" && ps[1u64].bass == 0 && ps[1u64].mid == 0 && ps[1u64].treble == 0
+    assert ps[2u64].name == "Classical" && ps[2u64].bass == 0 && ps[2u64].mid == 1 && ps[2u64].treble == 4
+    assert ps[3u64].name == "Pop" && ps[3u64].bass == -1 && ps[3u64].mid == 3 && ps[3u64].treble == -1
+    assert ps[4u64].name == "Dance" && ps[4u64].bass == 5 && ps[4u64].mid == -2 && ps[4u64].treble == 3
+    assert ps[5u64].name == "Rock" && ps[5u64].bass == 4 && ps[5u64].mid == -3 && ps[5u64].treble == 4
+    assert ps[6u64].name == "Movie" && ps[6u64].bass == 3 && ps[6u64].mid == 2 && ps[6u64].treble == -1
+    assert ps[7u64].name == "Jazz" && ps[7u64].bass == 3 && ps[7u64].mid == 0 && ps[7u64].treble == 3
+    assert ps[8u64].name == "Hall" && ps[8u64].bass == 2 && ps[8u64].mid == 4 && ps[8u64].treble == 2
+}
+
+test "eq_preset_dialog renders 640px card, Custom row, 2-column grid, selection checkmarks, and callbacks" {
+    let state = OTestState { eq_selected: 5 }
+    let scene = ui.Scene.open<OTestMsg>(256u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let txt = ui.OutlineText {}
+
+    let _ = scene.step_with(state, mut sh, txt, draw_eq_picker_scene)
+    scene.input_with(mut state, ui.Input.Tick { now_ns: 500_000_000u64 }, draw_eq_picker_scene, otest_on)
+    let _ = scene.step_with(state, mut sh, txt, draw_eq_picker_scene)
+
+    let card_id = ui.key("root").child("eq_dlg").child("mid").child("card")
+    assert scene.rect_of(card_id) is .Some(cr) && cr.w == 640.0
+
+    let body_id = card_id.child("body")
+    let p0_row = body_id.child("p0").child("row")
+    let left_id = body_id.child("grid").child("left")
+    let right_id = body_id.child("grid").child("right")
+
+    let p1_row = left_id.child("p1").child("row")
+    let p3_row = left_id.child("p3").child("row")
+    let p5_row = left_id.child("p5").child("row")
+    let p7_row = left_id.child("p7").child("row")
+
+    let p2_row = right_id.child("p2").child("row")
+    let p4_row = right_id.child("p4").child("row")
+    let p6_row = right_id.child("p6").child("row")
+    let p8_row = right_id.child("p8").child("row")
+
+    assert scene.rect_of(p0_row) is .Some(r0) && r0.h == 62.0
+    assert scene.rect_of(p5_row) is .Some(r5) && r5.h == 68.0
+    assert scene.rect_of(p5_row.child("chk")) is .Some
+    assert scene.rect_of(p0_row.child("chk")) is .None
+    assert scene.rect_of(p1_row) is .Some
+    assert scene.rect_of(p2_row) is .Some
+    assert scene.rect_of(p3_row) is .Some
+    assert scene.rect_of(p4_row) is .Some
+    assert scene.rect_of(p6_row) is .Some
+    assert scene.rect_of(p7_row) is .Some
+    assert scene.rect_of(p8_row) is .Some
+
+    // Last rows in each column omit dividers.
+    assert scene.rect_of(left_id.child("p7").child("div")) is .None
+    assert scene.rect_of(right_id.child("p8").child("div")) is .None
+    assert scene.rect_of(left_id.child("p1").child("div")) is .Some
+    assert scene.rect_of(right_id.child("p2").child("div")) is .Some
+
+    // Click Custom, Rock, Hall, and Cancel.
+    scene.input_with(mut state, ui.Input.Activate { id: p0_row }, draw_eq_picker_scene, otest_on)
+    assert state.last == OTestMsg.SelectPreset { idx: 0 }
+    scene.input_with(mut state, ui.Input.Activate { id: p5_row }, draw_eq_picker_scene, otest_on)
+    assert state.last == OTestMsg.SelectPreset { idx: 5 }
+    scene.input_with(mut state, ui.Input.Activate { id: p8_row }, draw_eq_picker_scene, otest_on)
+    assert state.last == OTestMsg.SelectPreset { idx: 8 }
+    let cancel_id = card_id.child("footer").child("cancel")
+    scene.input_with(mut state, ui.Input.Activate { id: cancel_id }, draw_eq_picker_scene, otest_on)
+    assert state.last == OTestMsg.Cancel
+    assert state.hits == 4
+}

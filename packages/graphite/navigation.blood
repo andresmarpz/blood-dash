@@ -60,12 +60,7 @@ priv fn nav_fill_rect(
 }
 
 priv fn nav_fill_circle(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
-    let st = ui.canvas.StrokeStyle {
-        width: r
-        ink
-        caps: ui.CAP_ROUND
-    }
-    c.arc(ui.canvas.Pt.new(cx, cy), r * 0.5, 0.0, NAV_TAU, st)
+    nav_dot(mut c, cx, cy, r * 2.0, ink)
 }
 
 priv fn nav_chevron_left(mut c: ui.canvas.Ctx, size: f32, ink: ui.Color) {
@@ -728,28 +723,38 @@ pub fn app_key<Msg: std.Clone>(
                     bg: .Some(ui.Color.srgb(0xFFu8, 0x00u8, 0x33u8, 1.0))
                     radius: 9.0 * s
                 })
-                v.rect(
-                    "pill",
-                    ui.Box {
-                        w: .Fixed { pt: 46.0 * s }
-                        h: .Fixed { pt: 32.0 * s }
-                        style: pill_st
-                    },
-                )
+                v.row(
+                    "bg",
+                    ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center },
+                ) { mut v =>
+                    v.rect(
+                        "pill",
+                        ui.Box {
+                            w: .Fixed { pt: 46.0 * s }
+                            h: .Fixed { pt: 32.0 * s }
+                            style: pill_st
+                        },
+                    )
+                }
             }
             AppId.CarPlay => {
                 let circle_st = v.style(ui.Style {
                     bg: .Some(ui.Color.srgb(0x81u8, 0xD3u8, 0xAAu8, 1.0))
                     corners: ui.CornerShape.Circle
                 })
-                v.rect(
-                    "disc",
-                    ui.Box {
-                        w: .Fixed { pt: 44.0 * s }
-                        h: .Fixed { pt: 44.0 * s }
-                        style: circle_st
-                    },
-                )
+                v.row(
+                    "bg",
+                    ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center },
+                ) { mut v =>
+                    v.rect(
+                        "disc",
+                        ui.Box {
+                            w: .Fixed { pt: 44.0 * s }
+                            h: .Fixed { pt: 44.0 * s }
+                            style: circle_st
+                        },
+                    )
+                }
             }
             _ => {}
         }

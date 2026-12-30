@@ -1509,6 +1509,19 @@ Java_org_blooddash_car_DashActivity_nativePopAction(JNIEnv* env, jobject thiz) {
 }
 
 JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetGps(
+        JNIEnv* env, jobject thiz,
+        jint gpsState, jfloat speedKmh, jfloat tripKm, jint tripMin, jint avgKmh) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_gps(&g_inst, g_handle,
+            (u32)gpsState, (f32)speedKmh, (f32)tripKm, (u32)tripMin, (u32)avgKmh);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
 Java_org_blooddash_car_DashActivity_nativeSetClock(
         JNIEnv* env, jobject thiz, jint hour, jint minute, jint weekday, jint month, jint day) {
     (void)env; (void)thiz;

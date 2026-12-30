@@ -575,6 +575,28 @@ public class BluetoothBridge {
         context.sendBroadcast(new Intent(ACTION_BT_VOICE_DIAL));
     }
 
+    public void answerCall() {
+        if (mockMode) {
+            statusToast = "Call answered";
+            notifyState();
+            return;
+        }
+        if (serialAvailable) {
+            sendAt("AT#CE");
+        }
+    }
+
+    public void hangUpCall() {
+        if (mockMode) {
+            statusToast = "Call ended";
+            notifyState();
+            return;
+        }
+        if (serialAvailable) {
+            sendAt("AT#CG");
+        }
+    }
+
     // ---------------------------------------------------------------- real path
 
     private void startSerialThreads() {

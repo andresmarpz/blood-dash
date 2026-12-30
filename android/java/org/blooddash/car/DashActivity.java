@@ -83,6 +83,7 @@ public class DashActivity extends Activity {
     private BluetoothBridge bluetoothBridge;
     private CarPlayWatchdog carPlayWatchdog;
     private HardwareControl hardwareControl;
+    private GpsMonitor gpsMonitor;
 
     private int btState = 0;
     private int carplayState = 0;
@@ -128,6 +129,8 @@ public class DashActivity extends Activity {
     private native int nativePopAction();
 
     private native void nativeSetClock(int hour, int minute, int weekday, int month, int day);
+
+    private native void nativeSetGps(int gpsState, float speedKmh, float tripKm, int tripMin, int avgKmh);
 
     private native void nativeSetState(
             int btState, int carplayState, int isPlaying,
@@ -310,6 +313,22 @@ public class DashActivity extends Activity {
 
         bluetoothBridge.start();
         carPlayWatchdog.start();
+
+        gpsMonitor = new GpsMonitor(this);
+        gpsMonitor.setListener(new GpsMonitor.Listener() {
+            @Override
+            public void onGpsUpdated() {
+                if (surfaceReady && gpsMonitor != null) {
+                    int st = gpsMonitor.getState();
+                    if (st == GpsMonitor.STATE_DRIVING || st == GpsMonitor.STATE_PARKED) {
+                        nativeSetGps(st, gpsMonitor.getSpeedKmh(), gpsMonitor.getTripKm(),
+                                gpsMonitor.getTripMinutes(), gpsMonitor.getAvgSpeedKmh());
+                        if (glView != null) glView.requestRender();
+                    }
+                }
+            }
+        });
+        gpsMonitor.start();
     }
 
     private void pushState() {
@@ -412,6 +431,7 @@ public class DashActivity extends Activity {
         if (bluetoothBridge != null) bluetoothBridge.release();
         if (carPlayWatchdog != null) carPlayWatchdog.release();
         if (hardwareControl != null) hardwareControl.release();
+        if (gpsMonitor != null) gpsMonitor.release();
         super.onDestroy();
     }
 
@@ -467,6 +487,57 @@ public class DashActivity extends Activity {
                 if (hardwareControl != null) hardwareControl.setVolume((code - 1000) / 100.0f);
             } else if (code >= 2000 && code <= 2100) {
                 if (hardwareControl != null) hardwareControl.setBrightness((code - 2000) / 100.0f);
+            } else if (code >= 3000 && code < 3300) {
+                if (hardwareControl != null) {
+                    int band = (code - 3000) / 100;
+                    int db = ((code - 3000) % 100) - 12;
+                    hardwareControl.setEqBand(band, db);
+                }
+            } else if (code >= 3400 && code <= 3408) {
+                if (hardwareControl != null) hardwareControl.setEqPreset(code - 3400);
+            } else if (code == 3500 || code == 3501) {
+                if (hardwareControl != null) hardwareControl.setLoudness(code == 3501);
+            } else if (code >= 3600 && code < 3900) {
+                if (hardwareControl != null) {
+                    int packed = code - 3600;
+                    int bal = (packed / 20) - 7;
+                    int fad = (packed % 20) - 7;
+                    hardwareControl.setSoundStage(bal, fad);
+                }
+            } else if (code >= 4000 && code < 4800) {
+                if (hardwareControl != null) {
+                    int ch = (code - 4000) / 200;
+                    int pct = (code - 4000) % 200;
+                    hardwareControl.setChannelVolume(ch, pct / 100.0f);
+                }
+            } else if (code >= 5000 && code <= 5100) {
+                if (hardwareControl != null) hardwareControl.setDayBrightness((code - 5000) / 100.0f);
+            } else if (code >= 5200 && code <= 5300) {
+                if (hardwareControl != null) hardwareControl.setNightBrightness((code - 5200) / 100.0f);
+            } else if (code == 5400 || code == 5401) {
+                if (hardwareControl != null) hardwareControl.setHeadlightAutoDim(code == 5401);
+            } else if (code >= 5500 && code <= 5600) {
+                if (hardwareControl != null) hardwareControl.setPictureParams(code - 5500, hardwareControl.getSaturationPct());
+            } else if (code >= 5700 && code <= 5800) {
+                if (hardwareControl != null) hardwareControl.setPictureParams(hardwareControl.getContrastPct(), code - 5700);
+            } else if (code == 5900 || code == 5901) {
+                if (hardwareControl != null) hardwareControl.setScreenOff(code == 5901);
+            } else if (code == 6000 || code == 6001) {
+                if (hardwareControl != null) hardwareControl.setAllowDrivingVideo(code == 6001);
+            } else if (code == 6100 || code == 6101) {
+                if (hardwareControl != null) hardwareControl.setTouchKeyBeep(code == 6101);
+            } else if (code == 6200 || code == 6201) {
+                if (hardwareControl != null) hardwareControl.setQuickWake(code == 6201);
+            } else if (code >= 6300 && code <= 6302) {
+                if (hardwareControl != null) hardwareControl.setReverseAudioMode(code - 6300);
+            } else if (code == 6400 || code == 6401) {
+                if (hardwareControl != null) hardwareControl.setReverseAutoSwitch(code == 6401);
+            } else if (code == 6500 || code == 6501) {
+                if (hardwareControl != null) hardwareControl.setReverseMirror(code == 6501);
+            } else if (code == 7001) {
+                if (bluetoothBridge != null) bluetoothBridge.answerCall();
+            } else if (code == 7002) {
+                if (bluetoothBridge != null) bluetoothBridge.hangUpCall();
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to handle action " + code, e);

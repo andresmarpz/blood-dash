@@ -1,0 +1,455 @@
+/// overlays: Bluetooth call top-bar banners, confirmation dialogs, and EQ preset picker.
+namespace core
+
+// ---------- 1. Call Banner (01C Incoming call / 01D Active call) ----------
+
+@derive(Copy, Eq, Hash, Show)
+pub enum CallState {
+    None
+    Incoming
+    Active
+}
+
+pub struct CallBannerProps<Msg> {
+    pub state: CallState
+    pub caller: str
+    pub elapsed_s: i32
+    pub call_muted: bool
+    pub on_answer: Msg
+    pub on_decline: Msg
+    pub on_mute: Msg
+    pub on_hangup: Msg
+}
+
+priv fn overlays_fmt_two(v: i32) -> str {
+    let n = if v < 0 { 0 } else if v > 99 { 99 } else { v }
+    let d0 = n / 10
+    let d1 = n % 10
+    "${d0}${d1}"
+}
+
+pub fn format_call_elapsed(elapsed_s: i32) -> str {
+    let s = if elapsed_s < 0 { 0 } else { elapsed_s }
+    let m = s / 60
+    let r = s % 60
+    "${m}:${overlays_fmt_two(r)}"
+}
+
+pub fn call_subtitle(state: CallState, elapsed_s: i32) -> str {
+    match state {
+        CallState.None => ""
+        CallState.Incoming => "Incoming Bluetooth call"
+        CallState.Active => "Bluetooth call · ${format_call_elapsed(elapsed_s)}"
+    }
+}
+
+priv fn font_call_subtitle() -> ui.Font {
+    ui.Font.sized(14.0, ui.FACE_MEDIUM)
+}
+
+/// Top-bar Bluetooth call banner (`56px` height) occupying the left portion of the Home top bar.
+/// Renders nothing when `props.state` is `CallState.None`.
+pub fn call_topbar_banner<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    props: CallBannerProps<Msg>,
+) {
+    if props.state is .None {
+        return
+    }
+
+    let is_incoming = props.state is .Incoming
+    let bar_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: 16.0
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    let caller_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: graphite.font_body_strong()
+        text_trim: ui.TextTrim.Cap
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: font_call_subtitle()
+        text_trim: ui.TextTrim.Cap
+    })
+
+    v.row(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 56.0 }
+            gap: 12.0
+            align: .Center
+            justify: .SpaceBetween
+            style: bar_st
+        },
+    ) { mut v =>
+        v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("caller", props.caller, caller_st)
+            v.text("sub", call_subtitle(props.state, props.elapsed_s), sub_st)
+        }
+        v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            if is_incoming {
+                graphite.compact_button(
+                    mut v,
+                    "decline",
+                    "Decline",
+                    graphite.CompactTone.Danger,
+                    true,
+                    112.0,
+                    false,
+                    props.on_decline.clone(),
+                )
+                graphite.compact_button(
+                    mut v,
+                    "answer",
+                    "Answer",
+                    graphite.CompactTone.Primary,
+                    true,
+                    112.0,
+                    false,
+                    props.on_answer.clone(),
+                )
+            } else {
+                let mute_lbl = if props.call_muted { "Unmute" } else { "Mute" }
+                graphite.compact_button(
+                    mut v,
+                    "mute",
+                    mute_lbl,
+                    graphite.CompactTone.Normal,
+                    true,
+                    104.0,
+                    false,
+                    props.on_mute.clone(),
+                )
+                graphite.compact_button(
+                    mut v,
+                    "hangup",
+                    "Hang up",
+                    graphite.CompactTone.Danger,
+                    true,
+                    112.0,
+                    false,
+                    props.on_hangup.clone(),
+                )
+            }
+        }
+    }
+}
+
+// ---------- 2. Confirmation Dialogs (01I, 01J, 05B, 03D) ----------
+
+// Local dialog tokens matching `graphite.dialog` (`containers.blood`).
+// We build the modal frame with `open_col`/`open_row` because Blood 0.0.27's `[access]`
+// checker rejects capturing outer generic `Msg` params into closure arguments alongside `mut v`.
+priv fn c_overlay_backdrop() -> ui.Color { ui.Color.srgb(0x00u8, 0x00u8, 0x00u8, 0.67) }
+priv fn c_overlay_border() -> ui.Color { ui.Color.srgb(0x34u8, 0x34u8, 0x34u8, 1.0) }
+
+priv fn font_overlay_dialog_title() -> ui.Font {
+    ui.Font {
+        scale: 26.0 / 13.0
+        size_pt: 26.0
+        face: ui.FACE_SEMIBOLD
+        explicit_face: true
+        letter_spacing: -0.03 * 26.0
+    }
+}
+
+priv fn overlay_scrim_band<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, msg: Msg) {
+    let g = v.open_row(key, ui.Box { w: .Fill, h: .Fill })
+    v.on_click(msg.clone())
+    v.end(move g)
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ConfirmKind {
+    None
+    Shutdown
+    RestartUnit
+    RestartCarPlay
+    RestartBluetooth
+    ForgetDevice
+}
+
+pub fn confirm_title(kind: ConfirmKind, subject: str) -> str {
+    match kind {
+        ConfirmKind.None => ""
+        ConfirmKind.Shutdown => "Shut down head unit?"
+        ConfirmKind.RestartUnit => "Restart head unit?"
+        ConfirmKind.RestartCarPlay => "Restart CarPlay?"
+        ConfirmKind.RestartBluetooth => "Restart Bluetooth?"
+        ConfirmKind.ForgetDevice => "Forget ${subject}?"
+    }
+}
+
+pub fn confirm_body(kind: ConfirmKind) -> str {
+    match kind {
+        ConfirmKind.None => ""
+        ConfirmKind.Shutdown => "The screen will turn off and audio playback will stop."
+        ConfirmKind.RestartUnit => "Android will reboot and reconnect your phone automatically."
+        ConfirmKind.RestartCarPlay => "Resets ZLink and the wireless projection bridge (~2s)."
+        ConfirmKind.RestartBluetooth => "Resets the XR829 Bluetooth stack and reconnects (~2s)."
+        ConfirmKind.ForgetDevice => "You will need to pair this phone again to use calls and audio."
+    }
+}
+
+pub fn confirm_button_label(kind: ConfirmKind) -> str {
+    match kind {
+        ConfirmKind.None => ""
+        ConfirmKind.Shutdown => "Shut down"
+        ConfirmKind.RestartUnit => "Restart"
+        ConfirmKind.RestartCarPlay => "Restart"
+        ConfirmKind.RestartBluetooth => "Restart"
+        ConfirmKind.ForgetDevice => "Forget"
+    }
+}
+
+pub fn confirm_button_tone(kind: ConfirmKind) -> graphite.CompactTone {
+    match kind {
+        ConfirmKind.Shutdown | ConfirmKind.ForgetDevice => graphite.CompactTone.Danger
+        _ => graphite.CompactTone.Primary
+    }
+}
+
+/// Modal confirmation dialog for destructive or disruptive actions (`560px` card, `22px` padding).
+/// Renders nothing when `kind` is `ConfirmKind.None`.
+pub fn confirm_dialog<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    kind: ConfirmKind,
+    subject: str,
+    on_cancel: Msg,
+    on_confirm: Msg,
+) {
+    if kind is .None {
+        return
+    }
+
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(c_overlay_backdrop())
+        overlay: true
+        blocks_input: true
+        fade_enter: true
+        fade_exit: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        border_w: 1.0
+        border: .Some(c_overlay_border())
+        radius: graphite.RADIUS_PANEL
+        pad: ui.Insets.all(22.0)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: font_overlay_dialog_title()
+        text_trim: ui.TextTrim.Cap
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    defer v.end(move root)
+
+    overlay_scrim_band(mut v, "scrim_top", on_cancel.clone())
+
+    let mid_g = v.open_row("mid", ui.Box { w: .Fill, h: .Hug, align: .Center })
+    overlay_scrim_band(mut v, "scrim_left", on_cancel.clone())
+
+    let card = v.open_col("card", ui.Box { w: .Fixed { pt: 560.0 }, h: .Hug, gap: 20.0, style: card_st })
+
+    let hdr = v.open_row("header", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center })
+    v.text("title", confirm_title(kind, subject), title_st)
+    v.end(move hdr)
+
+    let body_g = v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
+    v.text_box("msg", confirm_body(kind), .Fill, .Hug, body_st)
+    v.end(move body_g)
+
+    let foot_g = v.open_row("footer", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .End })
+    graphite.compact_button(
+        mut v,
+        "cancel",
+        "Cancel",
+        graphite.CompactTone.Normal,
+        true,
+        0.0,
+        false,
+        on_cancel.clone(),
+    )
+    graphite.compact_button(
+        mut v,
+        "confirm",
+        confirm_button_label(kind),
+        confirm_button_tone(kind),
+        true,
+        0.0,
+        false,
+        on_confirm.clone(),
+    )
+    v.end(move foot_g)
+
+    v.end(move card)
+
+    overlay_scrim_band(mut v, "scrim_right", on_cancel.clone())
+    v.end(move mid_g)
+
+    overlay_scrim_band(mut v, "scrim_bottom", on_cancel.clone())
+}
+
+// ---------- 3. EQ Preset Picker Modal (06C EQ presets) ----------
+
+pub struct EqPreset {
+    pub name: str
+    pub bass: i32
+    pub mid: i32
+    pub treble: i32
+}
+
+/// Canonical 9 EQ presets. Index `0` is `Custom`.
+pub fn eq_presets() -> [EqPreset; 9] {
+    [
+        EqPreset { name: "Custom", bass: 0, mid: 0, treble: 0 },
+        EqPreset { name: "Standard", bass: 0, mid: 0, treble: 0 },
+        EqPreset { name: "Classical", bass: 0, mid: 1, treble: 4 },
+        EqPreset { name: "Pop", bass: -1, mid: 3, treble: -1 },
+        EqPreset { name: "Dance", bass: 5, mid: -2, treble: 3 },
+        EqPreset { name: "Rock", bass: 4, mid: -3, treble: 4 },
+        EqPreset { name: "Movie", bass: 3, mid: 2, treble: -1 },
+        EqPreset { name: "Jazz", bass: 3, mid: 0, treble: 3 },
+        EqPreset { name: "Hall", bass: 2, mid: 4, treble: 2 },
+    ]
+}
+
+/// Modal EQ preset picker (`640px` card, `20px` padding): full-width `Custom` row above a 2-column grid.
+pub fn eq_preset_dialog<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    selected_idx: i32,
+    custom_bass: i32,
+    custom_mid: i32,
+    custom_treble: i32,
+    on_select: |i32| -> Msg,
+    on_cancel: Msg,
+) {
+    let presets = eq_presets()
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(c_overlay_backdrop())
+        overlay: true
+        blocks_input: true
+        fade_enter: true
+        fade_exit: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        border_w: 1.0
+        border: .Some(c_overlay_border())
+        radius: graphite.RADIUS_PANEL
+        pad: ui.Insets.all(20.0)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: font_overlay_dialog_title()
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+    defer v.end(move root)
+
+    overlay_scrim_band(mut v, "scrim_top", on_cancel.clone())
+
+    let mid_g = v.open_row("mid", ui.Box { w: .Fill, h: .Hug, align: .Center })
+    overlay_scrim_band(mut v, "scrim_left", on_cancel.clone())
+
+    let card = v.open_col("card", ui.Box { w: .Fixed { pt: 640.0 }, h: .Hug, gap: 20.0, style: card_st })
+
+    let hdr = v.open_row("header", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center })
+    v.text("title", "Equalizer preset", title_st)
+    v.end(move hdr)
+
+    let body_g = v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
+    graphite.preset_row(
+        mut v,
+        "p0",
+        presets[0u64].name,
+        custom_bass.to_f32(),
+        custom_mid.to_f32(),
+        custom_treble.to_f32(),
+        selected_idx == 0,
+        false,
+        on_select(0),
+    )
+
+    let grid_g = v.open_row("grid", ui.Box { w: .Fill, h: .Hug, gap: 16.0 })
+
+    let left_g = v.open_col("left", ui.Box { w: .Fill, h: .Hug })
+    let left_idxs: [i32; 4] = [1, 3, 5, 7]
+    let li: i32 = 0
+    while li < 4 {
+        let idx = left_idxs[li.to_u64()]
+        let p = presets[idx.to_u64()]
+        graphite.preset_row(
+            mut v,
+            "p${idx}",
+            p.name,
+            p.bass.to_f32(),
+            p.mid.to_f32(),
+            p.treble.to_f32(),
+            selected_idx == idx,
+            li == 3,
+            on_select(idx),
+        )
+        li = li + 1
+    }
+    v.end(move left_g)
+
+    let right_g = v.open_col("right", ui.Box { w: .Fill, h: .Hug })
+    let right_idxs: [i32; 4] = [2, 4, 6, 8]
+    let ri: i32 = 0
+    while ri < 4 {
+        let idx = right_idxs[ri.to_u64()]
+        let p = presets[idx.to_u64()]
+        graphite.preset_row(
+            mut v,
+            "p${idx}",
+            p.name,
+            p.bass.to_f32(),
+            p.mid.to_f32(),
+            p.treble.to_f32(),
+            selected_idx == idx,
+            ri == 3,
+            on_select(idx),
+        )
+        ri = ri + 1
+    }
+    v.end(move right_g)
+
+    v.end(move grid_g)
+    v.end(move body_g)
+
+    let foot_g = v.open_row("footer", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .End })
+    graphite.compact_button(
+        mut v,
+        "cancel",
+        "Cancel",
+        graphite.CompactTone.Normal,
+        false,
+        112.0,
+        false,
+        on_cancel.clone(),
+    )
+    v.end(move foot_g)
+
+    v.end(move card)
+
+    overlay_scrim_band(mut v, "scrim_right", on_cancel.clone())
+    v.end(move mid_g)
+
+    overlay_scrim_band(mut v, "scrim_bottom", on_cancel.clone())
+}
