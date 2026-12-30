@@ -25,6 +25,18 @@ pub const ACTION_WIFI_OFF: i32 = 7100
 pub const ACTION_WIFI_ON: i32 = 7101
 pub const ACTION_WIFI_SCAN: i32 = 7102
 pub const ACTION_WIFI_CONNECT_BASE: i32 = 7110
+
+// UTF-8 host command queue IDs consumed by DashActivity/WifiBridge (never log payloads).
+pub const CMD_WIFI_CONNECT_WPA: i32 = 5101
+pub const CMD_WIFI_CONNECT_HIDDEN: i32 = 5102
+pub const CMD_WIFI_FORGET_SAVED: i32 = 5103
+pub const CMD_WIFI_CONNECT_SAVED: i32 = 5104
+pub const CMD_WIFI_DISCONNECT: i32 = 5105
+
+// Keyboard purpose IDs for Blood-native Wi-Fi credential flows.
+pub const KEY_PURPOSE_WIFI_WPA: i32 = 5201
+pub const KEY_PURPOSE_WIFI_HIDDEN_SSID: i32 = 5202
+pub const KEY_PURPOSE_WIFI_HIDDEN_PASS: i32 = 5203
 pub const ACTION_FILES_OPEN_ROOT_BASE: i32 = 7200
 pub const ACTION_FILES_NAV_UP: i32 = 7210
 pub const ACTION_FILES_OPEN_ENTRY_BASE: i32 = 7220
@@ -108,6 +120,13 @@ pub enum DashMsg {
     CancelPairing
     ShowBtInfoToast
     OpenWifiSettings
+    TapWifiNetwork { idx: i32 }
+    ToggleSavedNetworks
+    ConnectSavedWifi { idx: i32 }
+    ForgetSavedWifi { idx: i32 }
+    ForgetWifi
+    DisconnectWifi
+    AddHiddenWifi
     ConnectPhone { idx: i32 }
     DisconnectPhone { idx: i32 }
     TogglePreferredPhone { idx: i32 }
@@ -203,9 +222,17 @@ pub struct DashModel {
     pub wifi_connected: bool = true
     pub wifi_signal: i32 = 3
     pub wifi_ssid: str = "Andrés’ iPhone"
-    pub wifi_scan_count: i32 = 2
-    pub wifi_scan_ssids: [str; 4] = ["Andrés’ iPhone", "Home-5G", "", ""]
+    pub wifi_scan_count: i32 = 3
+    pub wifi_scan_ssids: [str; 4] = ["Andrés’ iPhone", "Home-5G", "Cafe-Open", ""]
     pub wifi_saved_mask: i32 = 3
+    pub wifi_secured_mask: i32 = 3
+    pub wifi_dbms: [i32; 4] = [-52, -61, -74, -100]
+    pub wifi_signals: [i32; 4] = [4, 3, 2, 0]
+    pub wifi_details: str = "192.168.1.42 · GW 192.168.1.1 · DNS 8.8.8.8 · -52 dBm"
+    pub wifi_saved: Vec<str> = []
+    pub wifi_saved_open: bool = false
+    pub wifi_pending_ssid: str = ""
+    pub host_wifi_active: bool = false
     pub wifi_conn_idx: i32 = 0
     pub bt_state: i32 = 2         // 0=off/disc, 1=connecting, 2=connected, 3=pairing
     pub carplay_state: i32 = 2    // 0=idle, 1=connecting, 2=connected, 3=stalled
@@ -294,7 +321,42 @@ pub struct DashModel {
 }
 
 pub fn DashModel.new() -> DashModel {
-    DashModel {}
+    let m = DashModel {}
+    // Desktop/preview mock saved networks; Android host replaces these via string slot 15.
+    m.wifi_saved.push("Andrés’ iPhone")
+    m.wifi_saved.push("Home-5G")
+    m.wifi_saved.push("Lifan-Garage")
+    m
+}
+
+pub fn DashModel.dismiss_keyboard(mut m: DashModel) {
+    m.keyboard.close()
+    m.wifi_pending_ssid = ""
+}
+
+pub fn DashModel.forget_local_ssid(mut m: DashModel, ssid: str) {
+    let kept: Vec<str> = Vec.with_capacity<str>(m.wifi_saved.len())
+    let i: u64 = 0u64
+    while i < m.wifi_saved.len() {
+        if m.wifi_saved[i] != ssid {
+            kept.push(m.wifi_saved[i].clone())
+        }
+        i += 1u64
+    }
+    m.wifi_saved = move kept
+    let j: u64 = 0u64
+    while j < 4u64 {
+        if m.wifi_scan_ssids[j] == ssid {
+            let bit = 1 << j.to_i32()
+            m.wifi_saved_mask = m.wifi_saved_mask & (15 - bit)
+        }
+        j += 1u64
+    }
+    if m.wifi_connected && m.wifi_ssid == ssid {
+        m.wifi_connected = false
+        m.wifi_ssid = ""
+        m.wifi_details = ""
+    }
 }
 
 pub fn DashModel.push_command(mut m: DashModel, cmd_id: i32, payload: str) {
@@ -619,13 +681,23 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                 let raw_ssid = s.wifi_scan_ssids[wi.to_u64()].clone()
                 if raw_ssid.len() > 0u64 {
                     let saved = ((s.wifi_saved_mask >> wi) & 1) != 0
+                    let secured = ((s.wifi_secured_mask >> wi) & 1) != 0
                     wifi_nets.push(WifiNetwork {
                         ssid: raw_ssid
                         connected: s.wifi_connected && s.wifi_conn_idx == wi
                         saved
+                        secured
+                        signal: clamp_i32(s.wifi_signals[wi.to_u64()], 0, 4)
+                        dbm: s.wifi_dbms[wi.to_u64()]
                     })
                 }
                 wi = wi + 1
+            }
+            let wifi_saved_list: Vec<str> = []
+            let saved_i: u64 = 0u64
+            while saved_i < s.wifi_saved.len() && saved_i < 24u64 {
+                wifi_saved_list.push(s.wifi_saved[saved_i].clone())
+                saved_i += 1u64
             }
             draw_connections_settings(
                 mut v,
@@ -638,6 +710,10 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     wifi_signal: s.wifi_signal
                     wifi_network: s.wifi_ssid.clone()
                     wifi_networks: move wifi_nets
+                    wifi_details: s.wifi_details.clone()
+                    wifi_saved: move wifi_saved_list
+                    wifi_saved_open: s.wifi_saved_open
+                    wifi_carplay_conflict: s.carplay_wireless && s.carplay_state == 2
                     auto_reconnect: s.auto_reconnect
                     bt_name: s.bt_name.clone()
                     bt_pin: s.bt_pin.clone()
@@ -649,21 +725,26 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     on_edit_bt_name: DashMsg.ShowBtInfoToast
                     on_cancel_pairing: DashMsg.CancelPairing
                     on_choose_wifi: DashMsg.ScanWifi
-                    on_open_saved_networks: DashMsg.OpenAndroidSettings
+                    on_open_saved_networks: DashMsg.ToggleSavedNetworks
                     on_toggle_wifi: .Some(DashMsg.ToggleWifi)
                     on_scan_wifi: .Some(DashMsg.ScanWifi)
                     on_connect_wifi: [
-                        .Some(DashMsg.ConnectWifi { idx: 0 }),
-                        .Some(DashMsg.ConnectWifi { idx: 1 }),
-                        .Some(DashMsg.ConnectWifi { idx: 2 }),
-                        .Some(DashMsg.ConnectWifi { idx: 3 }),
+                        .Some(DashMsg.TapWifiNetwork { idx: 0 }),
+                        .Some(DashMsg.TapWifiNetwork { idx: 1 }),
+                        .Some(DashMsg.TapWifiNetwork { idx: 2 }),
+                        .Some(DashMsg.TapWifiNetwork { idx: 3 }),
                     ]
+                    on_disconnect_wifi: .Some(DashMsg.DisconnectWifi)
+                    on_forget_wifi: .Some(DashMsg.ForgetWifi)
+                    on_add_hidden_wifi: .Some(DashMsg.AddHiddenWifi)
                 },
                 |idx| DashMsg.OpenPhoneDetails { idx },
                 |idx| DashMsg.ConnectPhone { idx },
                 |idx| DashMsg.DisconnectPhone { idx },
                 |idx| DashMsg.TogglePreferredPhone { idx },
                 |idx| DashMsg.OpenConfirm { kind: ConfirmKind.ForgetDevice, subject_idx: idx },
+                |idx| DashMsg.ConnectSavedWifi { idx },
+                |idx| DashMsg.ForgetSavedWifi { idx },
             )
         }
         graphite.SettingsSection.SoundEq => {
@@ -1113,7 +1194,7 @@ pub fn nav_back(mut s: DashModel) -> bool {
         return wake_screen(mut s)
     }
     if s.keyboard.open {
-        s.keyboard.close()
+        s.dismiss_keyboard()
         return true
     }
     if s.confirm_kind != ConfirmKind.None {
@@ -1185,7 +1266,7 @@ pub fn on_home_resume(mut s: DashModel) -> bool {
     s.eq_presets_open = false
     s.confirm_kind = ConfirmKind.None
     s.confirm_subject_idx = 0
-    s.keyboard.close()
+    s.dismiss_keyboard()
     if !(s.files.modal is .None) {
         s.files.close_modal()
     }
@@ -1437,6 +1518,83 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             set_toast(mut s, "BT: ${s.bt_name} · PIN ${s.bt_pin}")
         }
         DashMsg.OpenWifiSettings => s.connections_sub = ConnectionsSubView.Wifi
+        DashMsg.TapWifiNetwork { idx } => {
+            let i = clamp_i32(idx, 0, 3)
+            let raw = s.wifi_scan_ssids[i.to_u64()].clone()
+            if raw.len() == 0u64 {
+                return
+            }
+            let saved = ((s.wifi_saved_mask >> i) & 1) != 0
+            let secured = ((s.wifi_secured_mask >> i) & 1) != 0
+            if s.wifi_connected && s.wifi_conn_idx == i {
+                return
+            }
+            if saved {
+                s.push_command(CMD_WIFI_CONNECT_SAVED, raw)
+                set_toast(mut s, "Connecting to ${raw}…")
+            } else if !secured {
+                s.pending_actions.push(ACTION_WIFI_CONNECT_BASE + i)
+            } else {
+                s.wifi_pending_ssid = raw.clone()
+                s.keyboard.open_text(
+                    KEY_PURPOSE_WIFI_WPA,
+                    "Wi-Fi Password",
+                    raw,
+                    "",
+                    "Password",
+                    true,
+                    8,
+                    63,
+                    "Connect",
+                )
+            }
+        }
+        DashMsg.ToggleSavedNetworks => s.wifi_saved_open = !s.wifi_saved_open
+        DashMsg.ConnectSavedWifi { idx } => {
+            if idx >= 0 && idx.to_u64() < s.wifi_saved.len() {
+                let ssid = s.wifi_saved[idx.to_u64()].clone()
+                if ssid.len() > 0u64 {
+                    s.push_command(CMD_WIFI_CONNECT_SAVED, ssid)
+                    set_toast(mut s, "Connecting to ${ssid}…")
+                }
+            }
+        }
+        DashMsg.ForgetSavedWifi { idx } => {
+            if idx >= 0 && idx.to_u64() < s.wifi_saved.len() {
+                let ssid = s.wifi_saved[idx.to_u64()].clone()
+                if ssid.len() > 0u64 {
+                    s.push_command(CMD_WIFI_FORGET_SAVED, ssid)
+                    s.forget_local_ssid(ssid)
+                    set_toast(mut s, "Forgot ${ssid}")
+                }
+            }
+        }
+        DashMsg.ForgetWifi => {
+            if s.wifi_ssid.len() > 0u64 {
+                let ssid = s.wifi_ssid.clone()
+                s.push_command(CMD_WIFI_FORGET_SAVED, ssid)
+                s.forget_local_ssid(ssid)
+                set_toast(mut s, "Forgot ${ssid}")
+            }
+        }
+        DashMsg.DisconnectWifi => {
+            s.push_command(CMD_WIFI_DISCONNECT, "")
+            s.wifi_connected = false
+        }
+        DashMsg.AddHiddenWifi => {
+            s.wifi_pending_ssid = ""
+            s.keyboard.open_text(
+                KEY_PURPOSE_WIFI_HIDDEN_SSID,
+                "Hidden Network SSID",
+                "",
+                "",
+                "Network name",
+                false,
+                1,
+                32,
+                "Next",
+            )
+        }
         DashMsg.ConnectPhone { idx } => {
             let c = if idx < 0 { 0 } else if idx > 3 { 3 } else { idx }
             s.pending_actions.push(20 + c)
@@ -1674,10 +1832,45 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         DashMsg.KeyShift => s.keyboard.toggle_shift()
         DashMsg.KeySymbols => s.keyboard.toggle_symbols()
         DashMsg.KeyReveal => s.keyboard.toggle_reveal()
-        DashMsg.KeyCancel => s.keyboard.close()
+        DashMsg.KeyCancel => s.dismiss_keyboard()
         DashMsg.KeySubmit => {
             if s.keyboard.can_submit() {
-                s.keyboard.close()
+                let purpose = s.keyboard.purpose_id
+                if purpose == KEY_PURPOSE_WIFI_WPA {
+                    let ssid = s.wifi_pending_ssid.clone()
+                    if ssid.len() > 0u64 {
+                        let pass = s.keyboard.value.clone()
+                        s.push_command(CMD_WIFI_CONNECT_WPA, "${ssid}\n${pass}")
+                        set_toast(mut s, "Connecting to ${ssid}…")
+                    }
+                    s.dismiss_keyboard()
+                } else if purpose == KEY_PURPOSE_WIFI_HIDDEN_SSID {
+                    let ssid = s.keyboard.value.clone()
+                    let subtitle = "${ssid} (leave empty if open)"
+                    s.keyboard.close()
+                    s.wifi_pending_ssid = ssid
+                    s.keyboard.open_text(
+                        KEY_PURPOSE_WIFI_HIDDEN_PASS,
+                        "Network Password",
+                        subtitle,
+                        "",
+                        "Password",
+                        true,
+                        0,
+                        63,
+                        "Connect",
+                    )
+                } else if purpose == KEY_PURPOSE_WIFI_HIDDEN_PASS {
+                    let ssid = s.wifi_pending_ssid.clone()
+                    let pass = s.keyboard.value.clone()
+                    if ssid.len() > 0u64 {
+                        s.push_command(CMD_WIFI_CONNECT_HIDDEN, "${ssid}\n${pass}")
+                        set_toast(mut s, "Connecting to ${ssid}…")
+                    }
+                    s.dismiss_keyboard()
+                } else {
+                    s.keyboard.close()
+                }
             }
         }
     }

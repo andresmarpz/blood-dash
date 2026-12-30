@@ -254,6 +254,11 @@ public class DashActivity extends Activity {
 
     private native void nativeSetWifi(int enabled, int connected, int signal, int count, int savedMask, int connIdx);
 
+    private native void nativeSetWifiExtra(
+            int securedMask,
+            int dbm0, int dbm1, int dbm2, int dbm3,
+            int sig0, int sig1, int sig2, int sig3);
+
     private native void nativeFilesBegin(int rootId, int usbMounted, String subpath, String freeSpace);
 
     private native void nativeFilesPushEntry(int kindId, String name, String meta, int hostIdx);
@@ -422,8 +427,33 @@ public class DashActivity extends Activity {
 
     private void handleCommand(int cmdId, String payload) {
         if (payload == null) return;
-        // Host command handlers plug in here. Never log payload: it may contain credentials.
+        // Never log payload: Wi-Fi command payloads may contain credentials.
         if (cmdId == 0) return;
+        if (wifiBridge == null) return;
+        if (cmdId == WifiBridge.CMD_WIFI_CONNECT_WPA || cmdId == WifiBridge.CMD_WIFI_CONNECT_HIDDEN) {
+            int sep = payload.indexOf('\n');
+            if (sep <= 0) return;
+            String ssid = payload.substring(0, sep);
+            String password = payload.substring(sep + 1);
+            if (cmdId == WifiBridge.CMD_WIFI_CONNECT_WPA) {
+                wifiBridge.connectWpa(ssid, password);
+            } else {
+                wifiBridge.connectHidden(ssid, password);
+            }
+            return;
+        }
+        if (cmdId == WifiBridge.CMD_WIFI_FORGET_SAVED) {
+            wifiBridge.forgetNetwork(payload);
+            return;
+        }
+        if (cmdId == WifiBridge.CMD_WIFI_CONNECT_SAVED) {
+            wifiBridge.connectSaved(payload);
+            return;
+        }
+        if (cmdId == WifiBridge.CMD_WIFI_DISCONNECT) {
+            wifiBridge.disconnectCurrent();
+            return;
+        }
     }
 
     private boolean pushClock() {
@@ -564,6 +594,11 @@ public class DashActivity extends Activity {
             @Override
             public void onWifiStateChanged() {
                 pushState();
+            }
+
+            @Override
+            public void onWifiMessage(String message) {
+                showStatusToast(message);
             }
         });
         wifiBridge.start();
@@ -779,6 +814,14 @@ public class DashActivity extends Activity {
                 String slotSsid = (ssids != null && i < ssids.length && ssids[i] != null) ? ssids[i] : "";
                 nativeSetString(10 + i, slotSsid);
             }
+            nativeSetString(14, wifiBridge.getDetails());
+            nativeSetString(15, wifiBridge.getSavedNetworks());
+            nativeSetWifiExtra(
+                    wifiBridge.getSecuredMask(),
+                    wifiBridge.getScanDbm(0), wifiBridge.getScanDbm(1),
+                    wifiBridge.getScanDbm(2), wifiBridge.getScanDbm(3),
+                    wifiBridge.getScanSignal(0), wifiBridge.getScanSignal(1),
+                    wifiBridge.getScanSignal(2), wifiBridge.getScanSignal(3));
             nativeSetWifi(
                     wifiBridge.isEnabled() ? 1 : 0,
                     wifiBridge.isConnected() ? 1 : 0,

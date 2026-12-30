@@ -154,6 +154,8 @@ priv fn draw_test_connections(s: SVTestState, mut v: ui.View<SVTestMsg>) {
         |idx| SVTestMsg.DisconnectPhone { idx },
         |idx| SVTestMsg.TogglePreferred { idx },
         |idx| SVTestMsg.ForgetPhone { idx },
+        |idx| SVTestMsg.ChooseWifi,
+        |idx| SVTestMsg.ChooseWifi,
     )
 }
 

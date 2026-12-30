@@ -5,13 +5,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.ConnectivityManager;
+import android.net.DhcpInfo;
 import android.net.NetworkInfo;
 import android.net.wifi.ScanResult;
 import android.net.wifi.SupplicantState;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
-import android.provider.Settings;
 import android.util.Log;
 
 import java.util.ArrayList;
@@ -19,27 +19,42 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 /**
- * Thin API 25 WifiManager adapter that reads connection state, deduplicates
- * nearby/saved networks (top 4), and forwards enable/scan/connect actions.
+ * Thin API 25 WifiManager adapter for Blood's in-app Wi-Fi manager.
+ * All UI, password validation, hidden-SSID flows, and saved-network panels live in Blood;
+ * this bridge only reads WifiManager state, streams scan/saved/details metadata back through
+ * JNI, and applies connect/forget/disconnect commands. Payloads may contain credentials and
+ * must never be logged or echoed to toasts.
  */
 public class WifiBridge {
     public static final int MAX_NETWORKS = 4;
+    public static final int MAX_SAVED = 24;
+
+    public static final int CMD_WIFI_CONNECT_WPA = 5101;
+    public static final int CMD_WIFI_CONNECT_HIDDEN = 5102;
+    public static final int CMD_WIFI_FORGET_SAVED = 5103;
+    public static final int CMD_WIFI_CONNECT_SAVED = 5104;
+    public static final int CMD_WIFI_DISCONNECT = 5105;
 
     public interface Listener {
         void onWifiStateChanged();
+
+        void onWifiMessage(String message);
     }
 
     private static final String TAG = "BloodDash";
     private static final String UNKNOWN_SSID = "<unknown ssid>";
+    private static final int NO_DBM = -100;
 
     private static final class NetworkEntry {
         String ssid;
         int rssi;
+        int signal;
         int netId;
         boolean connected;
         boolean saved;
@@ -59,12 +74,23 @@ public class WifiBridge {
     private int scanCount = 0;
     private final String[] scanSsids = new String[]{"", "", "", ""};
     private int savedMask = 0;
+    private int securedMask = 0;
     private int connectedIdx = -1;
+    private final int[] scanDbms = new int[]{NO_DBM, NO_DBM, NO_DBM, NO_DBM};
+    private final int[] scanSignals = new int[]{0, 0, 0, 0};
+    private String details = "";
+    private String savedNetworks = "";
     private final NetworkEntry[] entries = new NetworkEntry[MAX_NETWORKS];
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context ctx, Intent intent) {
+            if (intent != null && WifiManager.SUPPLICANT_STATE_CHANGED_ACTION.equals(intent.getAction())) {
+                int error = intent.getIntExtra(WifiManager.EXTRA_SUPPLICANT_ERROR, -1);
+                if (error == WifiManager.ERROR_AUTHENTICATING) {
+                    notifyMessage("Wrong Wi-Fi password");
+                }
+            }
             refreshState(true);
         }
     };
@@ -85,6 +111,7 @@ public class WifiBridge {
             filter.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);
             filter.addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION);
             filter.addAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION);
+            filter.addAction(WifiManager.SUPPLICANT_STATE_CHANGED_ACTION);
             try {
                 context.registerReceiver(receiver, filter);
                 registered = true;
@@ -133,8 +160,34 @@ public class WifiBridge {
         return savedMask;
     }
 
+    public int getSecuredMask() {
+        return securedMask;
+    }
+
     public int getConnectedIdx() {
         return connectedIdx;
+    }
+
+    public int getScanDbm(int idx) {
+        if (idx < 0 || idx >= MAX_NETWORKS) return NO_DBM;
+        return scanDbms[idx];
+    }
+
+    public int getScanSignal(int idx) {
+        if (idx < 0 || idx >= MAX_NETWORKS) return 0;
+        return scanSignals[idx];
+    }
+
+    public String getDetails() {
+        return details;
+    }
+
+    public String getSavedNetworks() {
+        return savedNetworks;
+    }
+
+    private void notifyMessage(String message) {
+        if (listener != null) listener.onWifiMessage(message);
     }
 
     public void setWifiEnabled(boolean enable) {
@@ -159,6 +212,57 @@ public class WifiBridge {
         refreshState(true);
     }
 
+    public void disconnectCurrent() {
+        if (wifiManager == null) return;
+        try {
+            wifiManager.disconnect();
+        } catch (Exception e) {
+            Log.w(TAG, "disconnect() failed: " + e.getMessage());
+        }
+        refreshState(true);
+    }
+
+    @SuppressWarnings("deprecation")
+    public void connectSaved(String ssid) {
+        if (wifiManager == null) return;
+        String target = cleanSsid(ssid);
+        if (target.length() == 0) return;
+        try {
+            int netId = findConfiguredNetId(target);
+            if (netId != -1) {
+                wifiManager.disconnect();
+                wifiManager.enableNetwork(netId, true);
+                wifiManager.reconnect();
+                wifiManager.saveConfiguration();
+            } else {
+                notifyMessage("Saved network not found");
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "connectSaved failed");
+        }
+        refreshState(true);
+    }
+
+    @SuppressWarnings("deprecation")
+    public void forgetNetwork(String ssid) {
+        if (wifiManager == null) return;
+        String target = cleanSsid(ssid);
+        if (target.length() == 0) return;
+        try {
+            int netId = findConfiguredNetId(target);
+            if (netId != -1) {
+                if (connected && currentSsid.equals(target)) {
+                    wifiManager.disconnect();
+                }
+                wifiManager.removeNetwork(netId);
+                wifiManager.saveConfiguration();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "forgetNetwork failed");
+        }
+        refreshState(true);
+    }
+
     public void connectNetwork(int idx) {
         if (wifiManager == null || idx < 0 || idx >= scanCount) return;
         NetworkEntry entry = entries[idx];
@@ -169,36 +273,120 @@ public class WifiBridge {
                 wifiManager.disconnect();
                 wifiManager.enableNetwork(entry.netId, true);
                 wifiManager.reconnect();
+                wifiManager.saveConfiguration();
             } else if (!entry.secured) {
                 WifiConfiguration cfg = new WifiConfiguration();
-                cfg.SSID = "\"" + entry.ssid + "\"";
+                cfg.SSID = quoteSsid(entry.ssid);
                 cfg.allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE);
-                int netId = wifiManager.addNetwork(cfg);
-                if (netId != -1) {
-                    wifiManager.disconnect();
-                    wifiManager.enableNetwork(netId, true);
-                    wifiManager.reconnect();
-                } else {
-                    openWifiSettings();
+                if (applyAndEnable(cfg) == -1) {
+                    notifyMessage("Unable to connect");
                 }
-            } else {
-                openWifiSettings();
             }
         } catch (Exception e) {
-            Log.w(TAG, "connectNetwork(" + idx + ") failed: " + e.getMessage());
-            openWifiSettings();
+            Log.w(TAG, "connectNetwork failed");
         }
         refreshState(true);
     }
 
-    private void openWifiSettings() {
-        try {
-            Intent intent = new Intent(Settings.ACTION_WIFI_SETTINGS);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
-        } catch (Exception e) {
-            Log.w(TAG, "Unable to open Android Wi-Fi settings: " + e.getMessage());
+    public void connectWpa(String ssid, String password) {
+        connectProtected(ssid, password, false);
+    }
+
+    public void connectHidden(String ssid, String password) {
+        connectProtected(ssid, password, true);
+    }
+
+    private void connectProtected(String ssid, String password, boolean hidden) {
+        if (wifiManager == null) return;
+        String target = cleanSsid(ssid);
+        if (target.length() == 0) return;
+        String pass = password == null ? "" : password;
+        if (pass.length() > 0) {
+            boolean hex64 = pass.length() == 64 && isHex64(pass);
+            if (!hex64 && (pass.length() < 8 || pass.length() > 63)) {
+                notifyMessage("Password must be 8-63 characters");
+                return;
+            }
         }
+        try {
+            WifiConfiguration cfg = buildConfiguration(target, pass, hidden);
+            if (applyAndEnable(cfg) == -1) {
+                notifyMessage("Unable to connect to " + target);
+            }
+        } catch (Exception e) {
+            // Never include payload/password data in logs.
+            Log.w(TAG, "connectProtected failed");
+        }
+        refreshState(true);
+    }
+
+    private WifiConfiguration buildConfiguration(String ssid, String password, boolean hidden) {
+        WifiConfiguration cfg = new WifiConfiguration();
+        cfg.SSID = quoteSsid(ssid);
+        cfg.hiddenSSID = hidden;
+        if (password == null || password.length() == 0) {
+            cfg.allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE);
+            return cfg;
+        }
+        cfg.allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_PSK);
+        cfg.allowedAuthAlgorithms.clear();
+        cfg.allowedAuthAlgorithms.set(WifiConfiguration.AuthAlgorithm.OPEN);
+        cfg.allowedProtocols.set(WifiConfiguration.Protocol.WPA);
+        cfg.allowedProtocols.set(WifiConfiguration.Protocol.RSN);
+        cfg.allowedPairwiseCiphers.set(WifiConfiguration.PairwiseCipher.TKIP);
+        cfg.allowedPairwiseCiphers.set(WifiConfiguration.PairwiseCipher.CCMP);
+        cfg.allowedGroupCiphers.set(WifiConfiguration.GroupCipher.WEP40);
+        cfg.allowedGroupCiphers.set(WifiConfiguration.GroupCipher.WEP104);
+        cfg.allowedGroupCiphers.set(WifiConfiguration.GroupCipher.TKIP);
+        cfg.allowedGroupCiphers.set(WifiConfiguration.GroupCipher.CCMP);
+        if (password.length() == 64 && isHex64(password)) {
+            cfg.preSharedKey = password;
+        } else {
+            cfg.preSharedKey = quotePassphrase(password);
+        }
+        return cfg;
+    }
+
+    @SuppressWarnings("deprecation")
+    private int applyAndEnable(WifiConfiguration cfg) {
+        if (wifiManager == null) return -1;
+        WifiConfiguration existing = findConfiguredConfig(cleanSsid(cfg.SSID));
+        int netId;
+        if (existing != null) {
+            cfg.networkId = existing.networkId;
+            netId = wifiManager.updateNetwork(cfg);
+        } else {
+            netId = wifiManager.addNetwork(cfg);
+        }
+        if (netId == -1) return -1;
+        wifiManager.saveConfiguration();
+        wifiManager.disconnect();
+        wifiManager.enableNetwork(netId, true);
+        wifiManager.reconnect();
+        wifiManager.saveConfiguration();
+        return netId;
+    }
+
+    @SuppressWarnings("deprecation")
+    private WifiConfiguration findConfiguredConfig(String ssid) {
+        if (wifiManager == null || ssid.length() == 0) return null;
+        try {
+            List<WifiConfiguration> configured = wifiManager.getConfiguredNetworks();
+            if (configured == null) return null;
+            for (WifiConfiguration cfg : configured) {
+                if (cfg == null) continue;
+                if (cleanSsid(cfg.SSID).equals(ssid)) return cfg;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "getConfiguredNetworks() failed: " + e.getMessage());
+        }
+        return null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private int findConfiguredNetId(String ssid) {
+        WifiConfiguration cfg = findConfiguredConfig(ssid);
+        return cfg == null ? -1 : cfg.networkId;
     }
 
     @SuppressWarnings("deprecation")
@@ -209,9 +397,14 @@ public class WifiBridge {
         String nextSsid = "";
         int nextCount = 0;
         int nextSavedMask = 0;
+        int nextSecuredMask = 0;
         int nextConnIdx = -1;
         String[] nextSsids = new String[]{"", "", "", ""};
+        int[] nextDbms = new int[]{NO_DBM, NO_DBM, NO_DBM, NO_DBM};
+        int[] nextSignals = new int[]{0, 0, 0, 0};
         NetworkEntry[] nextEntries = new NetworkEntry[MAX_NETWORKS];
+        String nextDetails = "";
+        String nextSaved = "";
 
         if (wifiManager != null) {
             try {
@@ -233,13 +426,16 @@ public class WifiBridge {
                             nextSsid = cleaned;
                             infoRssi = info.getRssi();
                             nextSignal = clamp(WifiManager.calculateSignalLevel(infoRssi, 5), 0, 4);
+                            nextDetails = buildConnectionDetails(info);
                         }
                     }
                 } catch (Exception e) {
                     Log.w(TAG, "getConnectionInfo() failed: " + e.getMessage());
                 }
 
-                Map<String, Integer> savedIds = new HashMap<String, Integer>();
+                Map<String, Integer> savedIds = new LinkedHashMap<String, Integer>();
+                Map<String, Boolean> savedSecured = new HashMap<String, Boolean>();
+                List<String> savedSsids = new ArrayList<String>();
                 try {
                     List<WifiConfiguration> configured = wifiManager.getConfiguredNetworks();
                     if (configured != null) {
@@ -249,12 +445,22 @@ public class WifiBridge {
                             if (ssid.length() == 0) continue;
                             if (!savedIds.containsKey(ssid)) {
                                 savedIds.put(ssid, cfg.networkId);
+                                savedSecured.put(ssid, isConfigSecured(cfg));
+                                if (savedSsids.size() < MAX_SAVED) {
+                                    savedSsids.add(ssid);
+                                }
                             }
                         }
                     }
                 } catch (Exception e) {
                     Log.w(TAG, "getConfiguredNetworks() failed: " + e.getMessage());
                 }
+                StringBuilder savedBuilder = new StringBuilder();
+                for (int i = 0; i < savedSsids.size(); i++) {
+                    if (i > 0) savedBuilder.append('\n');
+                    savedBuilder.append(sanitizeLine(savedSsids.get(i)));
+                }
+                nextSaved = savedBuilder.toString();
 
                 Map<String, NetworkEntry> bySsid = new HashMap<String, NetworkEntry>();
                 try {
@@ -271,6 +477,7 @@ public class WifiBridge {
                                 NetworkEntry ne = new NetworkEntry();
                                 ne.ssid = ssid;
                                 ne.rssi = sr.level;
+                                ne.signal = clamp(WifiManager.calculateSignalLevel(sr.level, 5), 0, 4);
                                 ne.netId = netId != null ? netId : -1;
                                 ne.saved = netId != null;
                                 ne.connected = nextConnected && ssid.equals(nextSsid);
@@ -278,6 +485,7 @@ public class WifiBridge {
                                 bySsid.put(ssid, ne);
                             } else if (sr.level > existing.rssi) {
                                 existing.rssi = sr.level;
+                                existing.signal = clamp(WifiManager.calculateSignalLevel(sr.level, 5), 0, 4);
                                 existing.secured = existing.secured || sec;
                             }
                         }
@@ -291,11 +499,14 @@ public class WifiBridge {
                     if (!bySsid.containsKey(ssid)) {
                         NetworkEntry ne = new NetworkEntry();
                         ne.ssid = ssid;
-                        ne.rssi = (nextConnected && ssid.equals(nextSsid)) ? infoRssi : -100;
+                        boolean isConn = nextConnected && ssid.equals(nextSsid);
+                        ne.rssi = isConn ? infoRssi : NO_DBM;
+                        ne.signal = isConn ? clamp(WifiManager.calculateSignalLevel(infoRssi, 5), 0, 4) : 0;
                         ne.netId = saved.getValue();
                         ne.saved = true;
-                        ne.connected = nextConnected && ssid.equals(nextSsid);
-                        ne.secured = true;
+                        ne.connected = isConn;
+                        Boolean cfgSec = savedSecured.get(ssid);
+                        ne.secured = cfgSec != null ? cfgSec : true;
                         bySsid.put(ssid, ne);
                     }
                 }
@@ -305,6 +516,7 @@ public class WifiBridge {
                     NetworkEntry ne = new NetworkEntry();
                     ne.ssid = nextSsid;
                     ne.rssi = infoRssi;
+                    ne.signal = clamp(WifiManager.calculateSignalLevel(infoRssi, 5), 0, 4);
                     Integer netId = savedIds.get(nextSsid);
                     ne.netId = netId != null ? netId : -1;
                     ne.saved = netId != null;
@@ -329,7 +541,10 @@ public class WifiBridge {
                     NetworkEntry ne = sorted.get(i);
                     nextEntries[i] = ne;
                     nextSsids[i] = ne.ssid;
+                    nextDbms[i] = ne.rssi;
+                    nextSignals[i] = ne.signal;
                     if (ne.saved) nextSavedMask |= (1 << i);
+                    if (ne.secured) nextSecuredMask |= (1 << i);
                     if (ne.connected) nextConnIdx = i;
                 }
             }
@@ -341,8 +556,13 @@ public class WifiBridge {
                 || !nextSsid.equals(currentSsid)
                 || nextCount != scanCount
                 || nextSavedMask != savedMask
+                || nextSecuredMask != securedMask
                 || nextConnIdx != connectedIdx
-                || !Arrays.equals(nextSsids, scanSsids);
+                || !Arrays.equals(nextSsids, scanSsids)
+                || !Arrays.equals(nextDbms, scanDbms)
+                || !Arrays.equals(nextSignals, scanSignals)
+                || !nextDetails.equals(details)
+                || !nextSaved.equals(savedNetworks);
 
         enabled = nextEnabled;
         connected = nextConnected;
@@ -350,15 +570,50 @@ public class WifiBridge {
         currentSsid = nextSsid;
         scanCount = nextCount;
         savedMask = nextSavedMask;
+        securedMask = nextSecuredMask;
         connectedIdx = nextConnIdx;
+        details = nextDetails;
+        savedNetworks = nextSaved;
         for (int i = 0; i < MAX_NETWORKS; i++) {
             scanSsids[i] = nextSsids[i];
+            scanDbms[i] = nextDbms[i];
+            scanSignals[i] = nextSignals[i];
             entries[i] = nextEntries[i];
         }
 
         if ((!onlyIfChanged || changed) && listener != null) {
             listener.onWifiStateChanged();
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private String buildConnectionDetails(WifiInfo info) {
+        String ip = "";
+        String gw = "";
+        String dns = "";
+        try {
+            DhcpInfo dhcp = wifiManager.getDhcpInfo();
+            int ipInt = (dhcp != null && dhcp.ipAddress != 0) ? dhcp.ipAddress : info.getIpAddress();
+            ip = formatIpv4(ipInt);
+            if (dhcp != null) {
+                gw = formatIpv4(dhcp.gateway);
+                dns = formatIpv4(dhcp.dns1);
+                if (dns.length() == 0) dns = formatIpv4(dhcp.dns2);
+                if (dns.length() == 0) dns = formatIpv4(dhcp.serverAddress);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "getDhcpInfo() failed: " + e.getMessage());
+        }
+        if (ip.length() == 0) ip = formatIpv4(info.getIpAddress());
+        StringBuilder b = new StringBuilder();
+        b.append(ip.length() > 0 ? ip : "Connected");
+        if (gw.length() > 0) b.append(" · GW ").append(gw);
+        if (dns.length() > 0) b.append(" · DNS ").append(dns);
+        int linkMbps = info.getLinkSpeed();
+        if (linkMbps > 0 && linkMbps < 10000) b.append(" · ").append(linkMbps).append(" Mbps");
+        int rssi = info.getRssi();
+        if (rssi < 0 && rssi > -127) b.append(" · ").append(rssi).append(" dBm");
+        return b.toString();
     }
 
     @SuppressWarnings("deprecation")
@@ -384,6 +639,36 @@ public class WifiBridge {
         return s;
     }
 
+    private static String sanitizeLine(String s) {
+        if (s == null) return "";
+        return s.replace('\n', ' ').replace('\r', ' ');
+    }
+
+    private static String quoteSsid(String ssid) {
+        String escaped = ssid.replace("\\", "\\\\").replace("\"", "\\\"");
+        return "\"" + escaped + "\"";
+    }
+
+    private static String quotePassphrase(String pass) {
+        String escaped = pass.replace("\\", "\\\\").replace("\"", "\\\"");
+        return "\"" + escaped + "\"";
+    }
+
+    private static boolean isHex64(String s) {
+        if (s == null || s.length() != 64) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+
+    private static String formatIpv4(int addr) {
+        if (addr == 0) return "";
+        return ((addr & 0xFF) + "." + ((addr >> 8) & 0xFF) + "." + ((addr >> 16) & 0xFF) + "." + ((addr >> 24) & 0xFF));
+    }
+
     private static boolean isSecured(String capabilities) {
         if (capabilities == null || capabilities.length() == 0) return false;
         String upper = capabilities.toUpperCase(Locale.US);
@@ -392,6 +677,30 @@ public class WifiBridge {
                 || upper.contains("EAP")
                 || upper.contains("WPA")
                 || upper.contains("RSN");
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean isConfigSecured(WifiConfiguration cfg) {
+        if (cfg == null) return true;
+        try {
+            if (cfg.allowedKeyManagement != null) {
+                if (cfg.allowedKeyManagement.get(WifiConfiguration.KeyMgmt.WPA_PSK)
+                        || cfg.allowedKeyManagement.get(WifiConfiguration.KeyMgmt.WPA_EAP)
+                        || cfg.allowedKeyManagement.get(WifiConfiguration.KeyMgmt.IEEE8021X)) {
+                    return true;
+                }
+                if (cfg.allowedKeyManagement.get(WifiConfiguration.KeyMgmt.NONE)) {
+                    if (cfg.wepKeys != null) {
+                        for (String key : cfg.wepKeys) {
+                            if (key != null && key.length() > 0) return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return true;
     }
 
     private static int clamp(int v, int lo, int hi) {

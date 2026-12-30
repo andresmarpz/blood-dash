@@ -260,6 +260,13 @@ pub struct WifiNetwork {
     pub ssid: str
     pub connected: bool = false
     pub saved: bool = false
+    pub secured: bool = true
+    pub signal: i32 = 0
+    pub dbm: i32 = -100
+}
+
+pub fn wifi_security_badge(secured: bool) -> str {
+    if secured { "WPA" } else { "Open" }
 }
 
 pub struct ConnectionsSettingsProps {
@@ -270,6 +277,10 @@ pub struct ConnectionsSettingsProps {
     pub wifi_signal: i32 = 3
     pub wifi_network: str = "Lifan-Hotspot"
     pub wifi_networks: Vec<WifiNetwork> = []
+    pub wifi_details: str = ""
+    pub wifi_saved: Vec<str> = []
+    pub wifi_saved_open: bool = false
+    pub wifi_carplay_conflict: bool = false
     pub auto_reconnect: bool = true
     pub bt_name: str = "Lifan 320"
     pub bt_pin: str = "1234"
@@ -286,6 +297,9 @@ pub struct ConnectionsSettingsCallbacks<Msg> {
     pub on_toggle_wifi: Option<Msg> = .None
     pub on_scan_wifi: Option<Msg> = .None
     pub on_connect_wifi: [Option<Msg>; 4] = [.None, .None, .None, .None]
+    pub on_disconnect_wifi: Option<Msg> = .None
+    pub on_forget_wifi: Option<Msg> = .None
+    pub on_add_hidden_wifi: Option<Msg> = .None
 }
 
 priv fn draw_connections_overview<Msg: std.Clone>(
@@ -629,11 +643,31 @@ priv fn draw_connections_pairing<Msg: std.Clone>(
     )
 }
 
+priv fn draw_wifi_signal_bars<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    signal: i32,
+    on_st: ui.StyleId,
+    off_st: ui.StyleId,
+) {
+    let bars = v.open_row(key, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, gap: 2.0, align: .Center })
+    defer v.end(move bars)
+    let i: i32 = 0
+    while i < 4 {
+        let h = 5.0 + i.to_f32() * 4.0
+        let st = if i < signal { on_st } else { off_st }
+        v.rect("b_${i}", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: h }, style: st })
+        i = i + 1
+    }
+}
+
 priv fn draw_connections_wifi<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
     props: ConnectionsSettingsProps,
     cb: ConnectionsSettingsCallbacks<Msg>,
+    on_saved_connect: |i32| -> Msg,
+    on_saved_forget: |i32| -> Msg,
 ) {
     let ssid_label = if !props.wifi_enabled {
         "Wi-Fi off"
@@ -657,10 +691,148 @@ priv fn draw_connections_wifi<Msg: std.Clone>(
         .Some(m) => m.clone()
         .None => cb.on_choose_wifi.clone()
     }
+    let saved_count_raw = props.wifi_saved.len().to_i32()
+    let saved_count = if saved_count_raw > 24 { 24 } else if saved_count_raw < 0 { 0 } else { saved_count_raw }
+    let saved_value = if saved_count <= 0 {
+        "None"
+    } else if props.wifi_saved_open {
+        "Hide"
+    } else {
+        "${saved_count} saved"
+    }
+    let hidden_msg = match cb.on_add_hidden_wifi {
+        .Some(m) => m.clone()
+        .None => cb.on_choose_wifi.clone()
+    }
 
-    let root = v.open_col(key, ui.Box { w: .Fill, h: .Fill, gap: 12.0 })
+    let root = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 12.0 })
     defer v.end(move root)
     let card_st = sv_group_style(mut v)
+
+    let name_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(19.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let connected_name_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let detail_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: graphite.font_mono(12.0)
+        text_trim: ui.TextTrim.Cap
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let badge_sec_st = v.style(ui.Style {
+        bg: .Some(graphite.c_active_soft())
+        border_w: 1.0
+        border: .Some(graphite.c_active())
+        radius: 8.0
+    })
+    let badge_open_st = v.style(ui.Style {
+        bg: .Some(graphite.c_raised())
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: 8.0
+    })
+    let badge_sec_txt = v.style(ui.Style {
+        color: .Some(graphite.c_hero_badge())
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let badge_open_txt = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let bar_on_st = v.style(ui.Style { bg: .Some(graphite.c_ink()), radius: 2.0 })
+    let bar_off_st = v.style(ui.Style { bg: .Some(graphite.c_line()), radius: 2.0 })
+    let row_pressed_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        pressed_bg: .Some(graphite.c_raised())
+        radius: 10.0
+        pad: ui.Insets.xy(4.0, 0.0)
+    })
+    let note_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+    })
+
+    if props.wifi_enabled && props.wifi_connected {
+        let cgrp = v.open_col("connected_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move cgrp)
+        sv_group_header(mut v, "Connected")
+        let ccard = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move ccard)
+
+        let crow = v.open_row(
+            "row",
+            ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween },
+        )
+        let info = v.open_col("info", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+        let connected_name = if props.wifi_network.len() > 0u64 { props.wifi_network } else { "Connected" }
+        v.text("ssid", connected_name, connected_name_st)
+        let detail_line = if props.wifi_details.len() > 0u64 {
+            props.wifi_details
+        } else {
+            "Connected"
+        }
+        v.text("detail", detail_line, detail_st)
+        v.end(move info)
+
+        let has_disc = match cb.on_disconnect_wifi {
+            .Some(_) => true
+            .None => false
+        }
+        let has_forget = match cb.on_forget_wifi {
+            .Some(_) => true
+            .None => false
+        }
+        if has_disc || has_forget {
+            let actions = v.open_row(
+                "actions",
+                ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center },
+            )
+            match cb.on_disconnect_wifi.clone() {
+                .Some(m) => {
+                    graphite.compact_button(
+                        mut v,
+                        "disconnect_btn",
+                        "Disconnect",
+                        graphite.CompactTone.Normal,
+                        false,
+                        0.0,
+                        false,
+                        m,
+                    )
+                }
+                .None => {}
+            }
+            match cb.on_forget_wifi.clone() {
+                .Some(m) => {
+                    graphite.compact_button(
+                        mut v,
+                        "forget_btn",
+                        "Forget",
+                        graphite.CompactTone.Danger,
+                        false,
+                        0.0,
+                        false,
+                        m,
+                    )
+                }
+                .None => {}
+            }
+            v.end(move actions)
+        }
+        v.end(move crow)
+    }
 
     {
         let grp = v.open_col("wifi_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
@@ -672,7 +844,7 @@ priv fn draw_connections_wifi<Msg: std.Clone>(
         {
             let outer = v.open_col("current", ui.Box { w: .Fill, h: .Hug })
             defer v.end(move outer)
-            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
             sv_draw_copy(mut v, ssid_label, ssid_detail)
             let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center })
             graphite.toggle(mut v, "wifi_sw", props.wifi_enabled, toggle_msg)
@@ -690,15 +862,85 @@ priv fn draw_connections_wifi<Msg: std.Clone>(
             v.end(move r)
             sv_draw_divider(mut v, true)
         }
-        graphite.preference_nav(
-            mut v,
-            "saved",
-            "Saved networks",
-            "",
-            "Android settings",
-            false,
-            cb.on_open_saved_networks.clone(),
+        let saved_outer = v.open_col("saved", ui.Box { w: .Fill, h: .Hug })
+        let saved_r = v.open_row(
+            "row",
+            ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 56.0 }
+                gap: 12.0
+                align: .Center
+                justify: .SpaceBetween
+                style: row_pressed_st
+            },
         )
+        v.on_click(cb.on_open_saved_networks.clone())
+        let saved_left = v.open_row("left", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center })
+        v.text("lbl", "Saved networks", connected_name_st)
+        v.text("val", saved_value, sub_st)
+        v.end(move saved_left)
+        let saved_end = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+        graphite.compact_button(
+            mut v,
+            "add_hidden_btn",
+            "Add hidden",
+            graphite.CompactTone.Normal,
+            false,
+            0.0,
+            false,
+            hidden_msg.clone(),
+        )
+        v.end(move saved_end)
+        v.end(move saved_r)
+        v.end(move saved_outer)
+    }
+
+    if props.wifi_saved_open {
+        let sgrp = v.open_col("saved_grp", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move sgrp)
+        sv_group_header(mut v, "Saved networks")
+        let scard = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move scard)
+
+        if saved_count <= 0 {
+            let empty = v.open_row("empty", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, pad: ui.Insets.xy(4.0, 0.0), align: .Center })
+            v.text("lbl", "No saved networks", sub_st)
+            v.end(move empty)
+        } else {
+            let si: i32 = 0
+            while si < saved_count {
+                let ssid = props.wifi_saved[si.to_u64()].clone()
+                let outer = v.open_col("saved_${si}", ui.Box { w: .Fill, h: .Hug })
+                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+                sv_draw_copy(mut v, ssid, "")
+                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+                graphite.compact_button(
+                    mut v,
+                    "connect_btn",
+                    "Connect",
+                    graphite.CompactTone.Normal,
+                    false,
+                    0.0,
+                    false,
+                    on_saved_connect(si),
+                )
+                graphite.compact_button(
+                    mut v,
+                    "forget_btn",
+                    "Forget",
+                    graphite.CompactTone.Danger,
+                    false,
+                    0.0,
+                    false,
+                    on_saved_forget(si),
+                )
+                v.end(move end_g)
+                v.end(move r)
+                sv_draw_divider(mut v, si + 1 < saved_count)
+                v.end(move outer)
+                si = si + 1
+            }
+        }
     }
 
     if props.wifi_enabled && props.wifi_networks.len() > 0u64 {
@@ -712,32 +954,82 @@ priv fn draw_connections_wifi<Msg: std.Clone>(
         let i: i32 = 0
         while i < count {
             let net = props.wifi_networks[i.to_u64()]
-            let status = if net.connected {
-                "Connected"
-            } else if net.saved {
-                "Saved"
-            } else {
-                "Open"
-            }
             let conn_msg = match cb.on_connect_wifi[i.to_u64()] {
                 .Some(m) => m.clone()
                 .None => cb.on_choose_wifi.clone()
             }
-            graphite.preference_nav(
-                mut v,
-                "net_${i}",
-                net.ssid,
-                "",
-                status,
-                i + 1 < count,
-                conn_msg,
+            let outer = v.open_col("net_${i}", ui.Box { w: .Fill, h: .Hug })
+            let r = v.open_row(
+                "row",
+                ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 56.0 }
+                    gap: 12.0
+                    align: .Center
+                    justify: .SpaceBetween
+                    style: row_pressed_st
+                },
             )
+            v.on_click(conn_msg.clone())
+            let copy = v.open_col("copy", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
+            v.text("name", net.ssid, name_st)
+            let status = if net.connected {
+                "Connected"
+            } else if net.saved {
+                "Saved"
+            } else if net.secured {
+                "Tap to enter password"
+            } else {
+                "Tap to connect"
+            }
+            let status_line = if net.dbm > -100 {
+                "${status} · ${net.dbm} dBm"
+            } else {
+                status
+            }
+            v.text("detail", status_line, sub_st)
+            v.end(move copy)
+
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center })
+            let badge_st = if net.secured { badge_sec_st } else { badge_open_st }
+            let badge_txt = if net.secured { badge_sec_txt } else { badge_open_txt }
+            let badge = v.open_row(
+                "badge",
+                ui.Box {
+                    w: .Hug
+                    h: .Fixed { pt: 26.0 }
+                    pad: ui.Insets.xy(8.0, 0.0)
+                    align: .Center
+                    justify: .Center
+                    style: badge_st
+                },
+            )
+            v.text("lbl", wifi_security_badge(net.secured), badge_txt)
+            v.end(move badge)
+            let sig = clamp_i32(net.signal, 0, 4)
+            draw_wifi_signal_bars(mut v, "bars", sig, bar_on_st, bar_off_st)
+            v.end(move end_g)
+            v.end(move r)
+            sv_draw_divider(mut v, i + 1 < count)
+            v.end(move outer)
             i = i + 1
         }
     }
+
+    if props.wifi_carplay_conflict {
+        let note_wrap = v.open_col("radio_note_wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(4.0, 4.0) })
+        v.text_box(
+            "radio_note",
+            "Wireless CarPlay uses Wi-Fi — wired USB CarPlay works alongside Wi-Fi.",
+            .Fill,
+            .Hug,
+            note_st,
+        )
+        v.end(move note_wrap)
+    }
 }
 
-/// Renders the `Connections` settings pane and all sub-views (`03B`, `03C`, `03E`).
+/// Renders the Connections settings pane and all sub-views (03B, 03C, 03E).
 pub fn draw_connections_settings<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
@@ -748,6 +1040,8 @@ pub fn draw_connections_settings<Msg: std.Clone>(
     on_disconnect_phone: |i32| -> Msg,
     on_toggle_preferred: |i32| -> Msg,
     on_forget_phone: |i32| -> Msg,
+    on_saved_connect: |i32| -> Msg,
+    on_saved_forget: |i32| -> Msg,
 ) {
     match props.sub_view {
         ConnectionsSubView.Overview => {
@@ -760,7 +1054,7 @@ pub fn draw_connections_settings<Msg: std.Clone>(
             draw_connections_pairing(mut v, key, props, cb)
         }
         ConnectionsSubView.Wifi => {
-            draw_connections_wifi(mut v, key, props, cb)
+            draw_connections_wifi(mut v, key, props, cb, on_saved_connect, on_saved_forget)
         }
     }
 }

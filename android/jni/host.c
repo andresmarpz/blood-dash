@@ -1399,7 +1399,9 @@ static void push_jstring_slot(JNIEnv* env, int slot, jstring value) {
         w2c_blood__dash_dash_set_string(&g_inst, g_handle, (u32)slot, 0u, 0u);
         return;
     }
-    if (len > 256) len = 256;
+    jsize max_len = 256;
+    if (slot == 15) max_len = 1024;
+    if (len > max_len) len = max_len;
     const char* chars = (*env)->GetStringUTFChars(env, value, NULL);
     if (!chars) return;
     u32 ptr = ensure_wasm_buf(&g_wb_str, (u32)len, 4u);
@@ -1879,6 +1881,24 @@ Java_org_blooddash_car_DashActivity_nativeSetWifi(
             &g_inst, g_handle,
             (u32)enabled, (u32)connected, (u32)signal,
             (u32)count, (u32)savedMask, (u32)connIdx);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetWifiExtra(
+        JNIEnv* env, jobject thiz,
+        jint securedMask,
+        jint dbm0, jint dbm1, jint dbm2, jint dbm3,
+        jint sig0, jint sig1, jint sig2, jint sig3) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_wifi_extra(
+            &g_inst, g_handle,
+            (u32)securedMask,
+            (u32)dbm0, (u32)dbm1, (u32)dbm2, (u32)dbm3,
+            (u32)sig0, (u32)sig1, (u32)sig2, (u32)sig3);
     }
     pthread_mutex_unlock(&g_lock);
 }

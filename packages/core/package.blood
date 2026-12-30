@@ -22,6 +22,7 @@ Package {
             "dash_show_volume_hud",
             "dash_set_playback_pos",
             "dash_set_wifi",
+            "dash_set_wifi_extra",
             "dash_files_begin",
             "dash_files_push_entry",
             "dash_files_commit",
