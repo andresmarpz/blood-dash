@@ -20,6 +20,7 @@ priv enum OTestMsg {
     ShadeBt
     ShadeDim
     ShadeScreenOff
+    ShadeNightPanel
     SetShadeBright { pct: i32 }
     SetShadeVol { pct: i32 }
 }
@@ -444,6 +445,7 @@ priv fn draw_quick_shade_scene(s: OTestState, mut v: ui.View<OTestMsg>) {
                 on_open_bluetooth: OTestMsg.ShadeBt
                 on_toggle_night_dim: OTestMsg.ShadeDim
                 on_screen_off: OTestMsg.ShadeScreenOff
+                on_open_night_panel: OTestMsg.ShadeNightPanel
             },
             |pct| OTestMsg.SetShadeBright { pct },
             |pct| OTestMsg.SetShadeVol { pct },

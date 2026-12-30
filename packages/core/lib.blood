@@ -184,15 +184,20 @@ pub fn dash_set_call(handle: u64, state: i32, elapsed_s: i32, muted: i32) -> i32
         let mu = muted != 0
         let close_keypad = st != CallState.Active && (rt.model.call_dtmf_open || rt.model.call_dtmf_sent.len() > 0u64)
         let reset_route = st == CallState.None && rt.model.call_audio_on_phone
+        let close_night_panel = st == CallState.Incoming && rt.model.night_panel_open
         if rt.model.call_state != st
             || rt.model.call_elapsed_s != el
             || rt.model.call_muted != mu
             || close_keypad
             || reset_route
+            || close_night_panel
         {
             rt.model.call_state = st
             rt.model.call_elapsed_s = el
             rt.model.call_muted = mu
+            if close_night_panel {
+                rt.model.night_panel_open = false
+            }
             if close_keypad {
                 rt.model.call_dtmf_open = false
                 rt.model.call_dtmf_sent = ""
@@ -302,6 +307,51 @@ pub fn dash_set_brightness(handle: u64, pct: i32) -> i32 {
     }
 }
 
+/// Pushes the local timezone offset in minutes (UTC + offset) for offline NOAA solar math.
+@export("dash_set_clock_info")
+pub fn dash_set_clock_info(handle: u64, tz_offset_min: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let off = clamp_clock_i32(tz_offset_min, -840, 840)
+        if rt.model.tz_offset_min != off {
+            rt.model.tz_offset_min = off
+            let _ = refresh_display_automation(mut rt.model)
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+/// Reports vehicle headlight state so Blood can blend night dimming and tint.
+@export("dash_set_headlights")
+pub fn dash_set_headlights(handle: u64, on: i32) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
+        let target = on != 0
+        if rt.model.headlight_on != target {
+            rt.model.headlight_on = target
+            let _ = refresh_display_automation(mut rt.model)
+            rt.scene.invalidate()
+        }
+        1
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
+/// CPU tint mode consumed by host.c every frame: 0 Neutral, 1 Warm, 2 Cockpit Red.
+@export("dash_get_tint_mode")
+pub fn dash_get_tint_mode(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |rt| {
+        model_tint_mode(rt.model)
+    }) {
+        .Some(v) => v
+        .None => 0
+    }
+}
+
 @export("dash_set_reverse_active")
 pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
@@ -317,7 +367,9 @@ pub fn dash_set_reverse_active(handle: u64, active: i32) -> i32 {
                 || rt.model.call_dtmf_sent.len() > 0u64
                 || rt.model.timezone_picker_open
                 || rt.model.timezone_query.len() > 0u64
+                || rt.model.night_panel_open
             {
+                rt.model.night_panel_open = false
                 rt.model.volume_hud_visible = false
                 rt.model.volume_hud_remaining_ns = 0u64
                 rt.model.status_toast = ""
@@ -617,7 +669,7 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
     }
     provide { std.Unsafe } {
         match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-            let vals: [i32; 33] = [
+            let vals: [i32; 36] = [
                 rt.model.eq_preset_idx,
                 if rt.model.loudness { 1 } else { 0 },
                 rt.model.eq_bass,
@@ -651,6 +703,9 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
                 if rt.model.auto_time { 1 } else { 0 },
                 if rt.model.auto_timezone { 1 } else { 0 },
                 if rt.model.gps_rtc_sync { 1 } else { 0 },
+                rt.model.auto_night_mode,
+                rt.model.night_tint_mode,
+                if rt.model.night_tint_auto { 1 } else { 0 },
             ]
             let n = std.num.min<u64>(count.to_u64(), SETTINGS_COUNT)
             let src: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw<i32>(vals_ptr)
@@ -660,6 +715,7 @@ pub fn dash_set_settings(handle: u64, vals_ptr: u64, count: i32) -> i32 {
                 i += 1u64
             }
             apply_persisted_settings(mut rt.model, vals)
+            let _ = refresh_display_automation(mut rt.model)
             rt.scene.invalidate()
             1
         }) {
@@ -716,6 +772,7 @@ pub fn dash_set_gps_extra(
         rt.model.gps_altitude_m = altitude_m
         rt.model.gps_satellites = if sats < 0 { 0 } else { sats }
         rt.model.gps_utc_sec = if utc_sec < 0 { 0 } else { utc_sec }
+        let _ = refresh_display_automation(mut rt.model)
         rt.scene.invalidate()
         1
     }) {
@@ -751,6 +808,7 @@ pub fn dash_set_clock(handle: u64, hour: i32, minute: i32, weekday: i32, month: 
             if rt.model.auto_time {
                 sync_manual_from_live(mut rt.model)
             }
+            let _ = refresh_display_automation(mut rt.model)
             rt.scene.invalidate()
         }
         1
@@ -794,6 +852,7 @@ pub fn dash_set_datetime(
             if rt.model.auto_time {
                 sync_manual_from_live(mut rt.model)
             }
+            let _ = refresh_display_automation(mut rt.model)
             rt.scene.invalidate()
         }
         1
@@ -1038,7 +1097,7 @@ priv fn parse_saved_ssids(s: str) -> Vec<str> {
 }
 
 priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
-    if m.screen_off || m.quick_shade_open || m.power_dialog_open || m.eq_presets_open || !(m.confirm_kind is .None) || m.keyboard.open || m.call_dtmf_open {
+    if m.screen_off || m.night_panel_open || m.quick_shade_open || m.power_dialog_open || m.eq_presets_open || !(m.confirm_kind is .None) || m.keyboard.open || m.call_dtmf_open {
         return false
     }
     if m.timezone_picker_open {
@@ -1049,7 +1108,7 @@ priv fn can_touch_scroll(m: DashModel, x: f32, y: f32) -> bool {
     }
     match m.screen {
         Screen.Files => m.files.modal is .None
-        Screen.Settings => (m.settings_section == graphite.SettingsSection.Display && x < 500.0)
+        Screen.Settings => m.settings_section == graphite.SettingsSection.Display
             || (m.settings_section == graphite.SettingsSection.System
                 && m.system_tab == SystemTab.DateTime)
             || (m.settings_section == graphite.SettingsSection.Connections
@@ -1072,6 +1131,7 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
                 || rt.model.timezone_picker_open
                 || rt.model.keyboard.open
                 || rt.model.call_dtmf_open
+                || rt.model.night_panel_open
                 || (rt.model.screen == Screen.Files && !(rt.model.files.modal is .None))
             if !rt.model.screen_off && !rt.model.quick_shade_open && !modal_blocked && y <= 36.0 {
                 rt.shade_drag_active = true
@@ -1159,7 +1219,7 @@ pub fn dash_touch(handle: u64, kind: i32, x: f32, y: f32) -> i32 {
 @export("dash_scroll")
 pub fn dash_scroll(handle: u64, x: f32, y: f32, dx: f32, dy: f32) -> i32 {
     match std.hot.try_with_box_mut<DashRuntime, i32>(handle, |mut rt| {
-        if rt.model.screen_off || rt.model.keyboard.open || rt.model.call_dtmf_open {
+        if rt.model.screen_off || rt.model.night_panel_open || rt.model.keyboard.open || rt.model.call_dtmf_open {
             return 0
         }
         let inp = ui.Input.Wheel { x, y, dy, dx, precise: true }
@@ -1676,15 +1736,16 @@ test "dock handle supports tap, swipe up to open, and outside tap to dismiss" {
     assert !m.dock_open
 }
 
-test "apply_persisted_settings populates and clamps all 33 slots" {
+test "apply_persisted_settings populates and clamps all 36 slots" {
     let m = DashModel.new()
-    let vals: [i32; 33] = [
+    let vals: [i32; 36] = [
         4, 0, -9, 2, 11, -5, 6,
         35, 60, 75, 20,
         90, 15, 0, 2, 70, 65,
         0, 1, 2, 0, 0,
         0, 1, 0, 1, 2,
         0, 1, 1, 0, 0, 1,
+        1, 2, 0,
     ]
     apply_persisted_settings(mut m, vals)
     assert m.eq_preset_idx == 4
@@ -1720,16 +1781,20 @@ test "apply_persisted_settings populates and clamps all 33 slots" {
     assert !m.auto_time
     assert !m.auto_timezone
     assert m.gps_rtc_sync
+    assert m.auto_night_mode == 1
+    assert m.night_tint_mode == 2
+    assert !m.night_tint_auto
     assert m.brightness == 15
 
     // Out-of-range clamping and night_dim=0 picking day_brightness
-    let clamped: [i32; 33] = [
+    let clamped: [i32; 36] = [
         99, 7, -40, 40, -13, -20, 20,
         -5, 140, 200, -1,
         150, -10, 5, 9, -20, 120,
         3, 0, 7, 1, 2,
         1, 0, 1, 0, 9,
         2, 0, 3, 1, 1, 0,
+        99, -5, 7,
     ]
     apply_persisted_settings(mut m, clamped)
     assert m.eq_preset_idx == 8
@@ -1767,13 +1832,14 @@ test "apply_persisted_settings populates and clamps all 33 slots" {
     assert !m.gps_rtc_sync
     assert m.brightness == 100
 
-    let clamped_lo: [i32; 33] = [
+    let clamped_lo: [i32; 36] = [
         0, 1, 0, 0, 0, 0, 0,
         42, 54, 66, 30,
         86, 28, 1, 0, 52, 48,
         1, 0, 1, 1, 1,
         1, 0, 1, 0, -4,
         0, 0, 0, 0, 0, 0,
+        -1, 4, 0,
     ]
     apply_persisted_settings(mut m, clamped_lo)
     assert m.volume_hud_pos == 0
@@ -1783,6 +1849,9 @@ test "apply_persisted_settings populates and clamps all 33 slots" {
     assert !m.auto_time
     assert !m.auto_timezone
     assert !m.gps_rtc_sync
+    assert m.auto_night_mode == 0
+    assert m.night_tint_mode == 2
+    assert !m.night_tint_auto
 }
 
 test "dash_set_settings ABI rejects null pointer and non-positive count" {

@@ -40,6 +40,18 @@ priv fn volume_hud_pos_choices() -> [str; 3] {
     ["Top", "Left", "Right"]
 }
 
+priv fn auto_night_mode_choices() -> [str; 3] {
+    ["Off", "Solar", "Fixed"]
+}
+
+priv fn night_tint_mode_choices() -> [str; 3] {
+    ["Neutral", "Warm", "Red"]
+}
+
+priv fn clamp_i32_local(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
 priv fn settings_font_sized(size_pt: f32, face: u8, tracking_em: f32 = 0.0) -> ui.Font {
     ui.Font {
         scale: size_pt / 13.0
@@ -1543,11 +1555,19 @@ pub struct DisplaySettingsProps {
     pub contrast: i32 = 52
     pub saturation: i32 = 58
     pub volume_hud_pos: i32 = 0
+    pub auto_night_mode: i32 = 0
+    pub night_tint_mode: i32 = 0
+    pub night_tint_auto: bool = true
+    pub solar_subtitle: str = "Manual"
 }
 
 pub struct DisplaySettingsCallbacks<Msg> {
     pub on_toggle_dim_headlights: Msg
     pub on_volume_hud_pos: [Option<Msg>; 3] = [.None, .None, .None]
+    pub on_auto_night: [Option<Msg>; 3] = [.None, .None, .None]
+    pub on_night_tint: [Option<Msg>; 3] = [.None, .None, .None]
+    pub on_toggle_night_tint_auto: [Option<Msg>; 1] = [.None]
+    pub on_open_night_panel: [Option<Msg>; 1] = [.None]
 }
 
 /// Renders the `Display` settings pane.
@@ -1585,6 +1605,95 @@ pub fn draw_display_settings<Msg: std.Clone>(
         graphite.toggle(mut v, "sw", props.dim_with_headlights, cb.on_toggle_dim_headlights.clone())
         v.end(move end_g)
         v.end(move r)
+    }
+
+    // Group: Auto night dimming
+    {
+        let grp = v.open_col("auto_night", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Auto night dimming")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        match (cb.on_auto_night[0u64].clone(), cb.on_auto_night[1u64].clone(), cb.on_auto_night[2u64].clone()) {
+            (.Some(m0), .Some(m1), .Some(m2)) => {
+                let outer = v.open_col("mode", ui.Box { w: .Fill, h: .Hug })
+                defer v.end(move outer)
+                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 78.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+                let copy = v.open_col("copy", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
+                sv_draw_copy(mut v, "Auto night dimming", props.solar_subtitle.clone())
+                v.end(move copy)
+                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+                draw_choice_three(mut v, "ch", auto_night_mode_choices(), clamp_i32_local(props.auto_night_mode, 0, 2), m0, m1, m2)
+                v.end(move end_g)
+                v.end(move r)
+            }
+            _ => {}
+        }
+    }
+
+    // Group: Night color tint
+    {
+        let grp = v.open_col("night_tint", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+        defer v.end(move grp)
+        sv_group_header(mut v, "Night color tint")
+        let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+        defer v.end(move card)
+        match (cb.on_night_tint[0u64].clone(), cb.on_night_tint[1u64].clone(), cb.on_night_tint[2u64].clone()) {
+            (.Some(m0), .Some(m1), .Some(m2)) => {
+                let outer = v.open_col("mode", ui.Box { w: .Fill, h: .Hug })
+                defer v.end(move outer)
+                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+                sv_draw_copy(mut v, "Color tint", "")
+                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+                draw_choice_three(mut v, "ch", night_tint_mode_choices(), clamp_i32_local(props.night_tint_mode, 0, 2), m0, m1, m2)
+                v.end(move end_g)
+                v.end(move r)
+                sv_draw_divider(mut v, true)
+            }
+            _ => {}
+        }
+        match cb.on_toggle_night_tint_auto[0u64].clone() {
+            .Some(msg) => {
+                let outer = v.open_col("tint_auto", ui.Box { w: .Fill, h: .Hug })
+                defer v.end(move outer)
+                let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+                sv_draw_copy(mut v, "Only when night dim is active", "Otherwise tint stays on for preview")
+                let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+                graphite.toggle(mut v, "sw", props.night_tint_auto, msg)
+                v.end(move end_g)
+                v.end(move r)
+            }
+            .None => {}
+        }
+    }
+
+    // Group: Night Panel
+    match cb.on_open_night_panel[0u64].clone() {
+        .Some(msg) => {
+            let grp = v.open_col("night_panel", ui.Box { w: .Fill, h: .Hug, gap: 5.0 })
+            defer v.end(move grp)
+            sv_group_header(mut v, "Night Panel")
+            let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, style: card_st })
+            defer v.end(move card)
+            let outer = v.open_col("row_wrap", ui.Box { w: .Fill, h: .Hug })
+            defer v.end(move outer)
+            let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 74.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
+            sv_draw_copy(mut v, "Night Panel", "Minimal clock + speed for highway night driving")
+            let end_g = v.open_row("end", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+            graphite.compact_button(
+                mut v,
+                "enter_btn",
+                "Enter",
+                graphite.CompactTone.Normal,
+                false,
+                0.0,
+                false,
+                msg,
+            )
+            v.end(move end_g)
+            v.end(move r)
+        }
+        .None => {}
     }
 
     // Group: Picture

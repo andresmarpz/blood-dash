@@ -1,0 +1,465 @@
+/// Tests for offline solar auto-dimming, CPU night tint, and Night Panel.
+namespace core
+
+priv fn st_step(mut sc: ui.Scene<DashMsg>, m: DashModel, mut sh: ui.FakeShell, txt: DashText) {
+    sc.invalidate()
+    let _ = sc.step_with(m, mut sh, txt, draw)
+}
+
+priv fn st_dispatch(mut sc: ui.Scene<DashMsg>, mut m: DashModel, ev: ui.Input) {
+    sc.input_with(mut m, ev, draw, |mut s, move msg, move cmds| {
+        on(mut s, move msg, mut cmds)
+        move cmds
+    })
+}
+
+priv fn st_rect(sc: ui.Scene<DashMsg>, id: ui.Id) -> ui.Rect {
+    match sc.rect_of(id) {
+        .Some(r) => r
+        .None => ui.Rect.zero()
+    }
+}
+
+fn st_minutes_between(a: i32, b: i32) -> i32 {
+    let d = b - a
+    if d < 0 { d + 1440 } else { d }
+}
+
+test "NOAA solar math matches Montevideo summer and winter solstice sanity" {
+    // Montevideo: lat -34.9, lon -56.2, UTC-3 (-180 min).
+    let summer = solar_compute(2026, 12, 21, 12 * 60 + 30, -180, -34.9, -56.2)
+    let winter = solar_compute(2026, 6, 21, 12 * 60 + 30, -180, -34.9, -56.2)
+    assert summer.has_times
+    assert winter.has_times
+    assert summer.elevation_deg > 70.0
+    assert winter.elevation_deg > 25.0
+    assert summer.factor == 0.0
+    assert winter.factor == 0.0
+
+    let summer_day = st_minutes_between(summer.sunrise_min, summer.sunset_min)
+    let winter_day = st_minutes_between(winter.sunrise_min, winter.sunset_min)
+    assert summer_day > 14 * 60
+    assert winter_day < 10 * 60 + 15
+    assert summer.sunrise_min >= 300 && summer.sunrise_min <= 390
+    assert summer.sunset_min >= 1140 && summer.sunset_min <= 1230
+
+    let noon_elev = solar_elevation_deg(2026, 12, 21, 12 * 60 + 30, -180, -34.9, -56.2)
+    let midnight_elev = solar_elevation_deg(2026, 12, 21, 0, -180, -34.9, -56.2)
+    assert noon_elev > 70.0
+    assert midnight_elev < -20.0
+    assert twilight_factor_from_elevation(noon_elev) == 0.0
+    assert twilight_factor_from_elevation(midnight_elev) == 1.0
+
+    // Smooth linear twilight between +6 (day) and -6 (night).
+    assert twilight_factor_from_elevation(6.0) == 0.0
+    assert twilight_factor_from_elevation(0.0) == 0.5
+    assert twilight_factor_from_elevation(-3.0) == 0.75
+    assert twilight_factor_from_elevation(-6.0) == 1.0
+    assert twilight_factor_from_elevation(-12.0) == 1.0
+
+    // Fixed-hours fallback boundaries 19:00-06:30.
+    assert !solar_fixed_night(18 * 60 + 59)
+    assert solar_fixed_night(19 * 60)
+    assert solar_fixed_night(0)
+    assert solar_fixed_night(6 * 60 + 29)
+    assert !solar_fixed_night(6 * 60 + 30)
+
+    // 12-hour formatting respects clock_24h for sunrise/sunset.
+    assert solar_format_hm(6 * 60 + 18, true) == "06:18"
+    assert solar_format_hm(6 * 60 + 18, false) == "6:18 AM"
+    assert solar_format_hm(19 * 60 + 42, true) == "19:42"
+    assert solar_format_hm(19 * 60 + 42, false) == "7:42 PM"
+}
+
+test "auto night model falls back without GPS and blends solar twilight brightness" {
+    let m = DashModel.new()
+    m.auto_night_mode = 1
+    m.date_year = 2026
+    m.date_month = 12
+    m.date_day = 21
+    m.clock_hour = 22
+    m.clock_minute = 45
+    assert !model_has_gps_fix(m)
+    assert model_auto_night_factor(m) == 1.0
+    assert model_night_active(m)
+    assert model_solar_subtitle(m).len() > 0u64
+    let wt = model_solar_subtitle(m)
+    assert wt == "Waiting for GPS fix · Fixed 19:00 – 06:30"
+
+    m.clock_hour = 12
+    m.clock_minute = 0
+    assert model_auto_night_factor(m) == 0.0
+    assert !model_night_active(m)
+
+    // Cached GPS coords make full NOAA solar summary available immediately.
+    m.gps_lat_e5 = -3490000
+    m.gps_lon_e5 = -5620000
+    m.tz_offset_min = -180
+    m.clock_hour = 13
+    m.clock_minute = 0
+    let st = model_solar_state(m)
+    assert std.f32.abs(st.elevation_deg - solar_elevation_deg(2026, 12, 21, 780, -180, -34.9, -56.2)) < 0.001
+    let expected = "Sunrise ${solar_format_hm(st.sunrise_min, true)} · Sunset ${solar_format_hm(st.sunset_min, true)}"
+    assert model_solar_subtitle(m) == expected
+    assert model_solar_shade_summary(m).len() > 0u64
+
+    // Brightness interpolation between day and night brightness using solar factor.
+    m.day_brightness = 90
+    m.night_brightness = 20
+    m.clock_hour = 20
+    m.clock_minute = 15
+    let tw = model_solar_state(m).factor
+    assert tw > 0.0 && tw < 1.0
+    let want = std.f32.round(90.0 + (20.0 - 90.0) * tw).to_i32()
+    assert model_effective_brightness(m) == want
+    m.pending_actions = []
+    m.brightness = want
+    assert !refresh_display_automation(mut m)
+    assert m.pending_actions.len() == 0u64
+
+    // Emits only for >= 2% changes.
+    m.auto_night_mode = 2
+    m.clock_hour = 22
+    m.clock_minute = 0
+    m.brightness = 21
+    assert !refresh_display_automation(mut m)
+    assert m.pending_actions.len() == 0u64
+    m.brightness = 22
+    assert refresh_display_automation(mut m)
+    assert m.brightness == 20
+    assert m.pending_actions.len() == 1u64
+    assert m.pending_actions[0u64] == 2020
+}
+
+test "dash_get_tint_mode returns 0/1/2 for Neutral Warm Red under manual, headlight, and solar night" {
+    let h = dash_init(1024, 600)
+    assert dash_get_tint_mode(h) == 0
+
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.night_tint_mode = 1
+        rt.model.night_tint_auto = true
+        rt.model.night_dim = false
+        rt.model.auto_night_mode = 0
+        rt.model.headlight_on = false
+        rt.model.dim_with_headlights = true
+        1
+    })
+    assert dash_get_tint_mode(h) == 0
+
+    // Manual night dim activates tint.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.night_dim = true
+        1
+    })
+    assert dash_get_tint_mode(h) == 1
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.night_tint_mode = 2
+        1
+    })
+    assert dash_get_tint_mode(h) == 2
+
+    // With auto off, tint applies immediately even when day/not dimmed.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.night_dim = false
+        rt.model.night_tint_auto = false
+        1
+    })
+    assert dash_get_tint_mode(h) == 2
+
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.night_tint_mode = 0
+        1
+    })
+    assert dash_get_tint_mode(h) == 0
+
+    // Headlights engage night dim only when "Dim with headlights" is on.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.night_tint_mode = 1
+        rt.model.night_tint_auto = true
+        rt.model.dim_with_headlights = true
+        rt.model.headlight_on = true
+        1
+    })
+    assert dash_get_tint_mode(h) == 1
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.dim_with_headlights = false
+        1
+    })
+    assert dash_get_tint_mode(h) == 0
+
+    // Solar twilight mode: day returns 0, midnight returns 1.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.dim_with_headlights = true
+        rt.model.headlight_on = false
+        rt.model.auto_night_mode = 1
+        rt.model.gps_lat_e5 = -3490000
+        rt.model.gps_lon_e5 = -5620000
+        rt.model.tz_offset_min = -180
+        rt.model.date_year = 2026
+        rt.model.date_month = 12
+        rt.model.date_day = 21
+        rt.model.clock_hour = 13
+        rt.model.clock_minute = 0
+        1
+    })
+    assert dash_get_tint_mode(h) == 0
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.clock_hour = 0
+        1
+    })
+    assert dash_get_tint_mode(h) == 1
+
+    // Fixed-hours mode at 22:00 activates night tint.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.auto_night_mode = 2
+        rt.model.night_tint_mode = 2
+        rt.model.clock_hour = 22
+        1
+    })
+    assert dash_get_tint_mode(h) == 2
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.clock_hour = 12
+        1
+    })
+    assert dash_get_tint_mode(h) == 0
+}
+
+test "Night Panel quick-shade entry, pill play/pause, outside tap swallow, and modal guards" {
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 0u64)
+    // Open quick shade from runtime model and render.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.quick_shade_open = true
+        rt.model.pending_actions = []
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 16_000_000u64)
+    let _ = dash_frame(h, 600_000_000u64)
+    let np_btn_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |mut rt| {
+        let id = ui.key("home_stack").child("quick_shade").child("band").child("card").child("header").child("actions").child("night_panel")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r.w > 0.0 && r.h > 0.0,
+            .None => false
+        }
+    }) { .Some(v) => v, .None => false }
+    assert np_btn_ok
+    // Tap the Night Panel button inside the quick shade header.
+    let np_hdr_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        let id = ui.key("home_stack").child("quick_shade").child("band").child("card").child("header").child("actions").child("night_panel")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r,
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    assert np_hdr_rect.w > 0.0
+    let _ = dash_touch(h, 0, np_hdr_rect.x + np_hdr_rect.w * 0.5, np_hdr_rect.y + np_hdr_rect.h * 0.5)
+    let _ = dash_touch(h, 2, np_hdr_rect.x + np_hdr_rect.w * 0.5, np_hdr_rect.y + np_hdr_rect.h * 0.5)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.pending_actions = []
+        rt.scene.invalidate()
+        1
+    })
+    let opened = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.night_panel_open && !rt.model.quick_shade_open
+    }) { .Some(v) => v, .None => false }
+    assert opened
+    let _ = dash_frame(h, 16_000_000u64)
+
+    // Verify overlay pieces exist and fit 1024x600.
+    let layout_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        let base = ui.key("home_stack").child("night_panel")
+        let clock = rt.scene.rect_of(base.child("top").child("clock"))
+        let speed = rt.scene.rect_of(base.child("center").child("speed"))
+        let unit = rt.scene.rect_of(base.child("center").child("unit"))
+        let pill = rt.scene.rect_of(base.child("bottom").child("pill"))
+        let hint = rt.scene.rect_of(base.child("bottom").child("hint"))
+        match (clock, speed, unit, pill, hint) {
+            (.Some(c), .Some(sp), .Some(u), .Some(p), .Some(hi)) => {
+                c.y >= 0.0 && sp.y >= 0.0 && u.y > sp.y && p.y > u.y && hi.y > p.y && hi.y + hi.h <= 600.0
+            }
+            _ => false
+        }
+    }) { .Some(v) => v, .None => false }
+    assert layout_ok
+
+    // Tap pill: toggles play/pause action without closing Night Panel.
+    let pill_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        let id = ui.key("home_stack").child("night_panel").child("bottom").child("pill")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r,
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    assert pill_rect.w > 0.0
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| { rt.model.pending_actions = []; 1 })
+    let _ = dash_touch(h, 0, pill_rect.x + pill_rect.w * 0.5, pill_rect.y + pill_rect.h * 0.5)
+    let _ = dash_touch(h, 2, pill_rect.x + pill_rect.w * 0.5, pill_rect.y + pill_rect.h * 0.5)
+    let pill_result = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.night_panel_open
+            && rt.model.pending_actions.len() == 1u64
+            && rt.model.pending_actions[0u64] == ACTION_MEDIA_PLAY_PAUSE
+    }) { .Some(v) => v, .None => false }
+    assert pill_result
+
+    // Tap outside pill (over underlying Wi-Fi tool): closes Night Panel, swallows tap.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| { rt.model.pending_actions = []; 1 })
+    let wifi_rect = match std.hot.try_with_box_mut<DashRuntime, ui.Rect>(h, |rt| {
+        let id = ui.key("home_stack").child("root").child("topbar").child("tools").child("wifi")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r,
+            .None => ui.Rect.zero()
+        }
+    }) { .Some(v) => v, .None => ui.Rect.zero() }
+    assert wifi_rect.w > 0.0
+    let wifi_before = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.wifi_enabled) { .Some(v) => v, .None => false }
+    let _ = dash_touch(h, 0, wifi_rect.x + wifi_rect.w * 0.5, wifi_rect.y + wifi_rect.h * 0.5)
+    let _ = dash_touch(h, 2, wifi_rect.x + wifi_rect.w * 0.5, wifi_rect.y + wifi_rect.h * 0.5)
+    let closed_swallow = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        !rt.model.night_panel_open
+            && rt.model.wifi_enabled == wifi_before
+            && rt.model.pending_actions.len() == 0u64
+    }) { .Some(v) => v, .None => false }
+    assert closed_swallow
+
+    // Back closes Night Panel.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.night_panel_open = true
+        1
+    })
+    assert dash_nav_back(h) == 1
+    let back_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| !rt.model.night_panel_open) { .Some(v) => v, .None => false }
+    assert back_ok
+
+    // Reverse camera closes Night Panel.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.night_panel_open = true
+        1
+    })
+    assert dash_set_reverse_active(h, 1) == 1
+    let rev_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| !rt.model.night_panel_open) { .Some(v) => v, .None => false }
+    assert rev_ok
+    let _ = dash_set_reverse_active(h, 0)
+
+    // Incoming call closes Night Panel.
+    let h2 = dash_init(1024, 600)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h2, |mut rt| {
+        rt.model.night_panel_open = true
+        1
+    })
+    assert dash_set_call(h2, 1, 0, 0) == 1
+    let call_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h2, |rt| !rt.model.night_panel_open) { .Some(v) => v, .None => false }
+    assert call_ok
+
+    // Quick Shade swipe and scrolling are blocked while Night Panel is open.
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.night_panel_open = true
+        rt.model.quick_shade_open = false
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 16_000_000u64)
+    let _ = dash_touch(h, 0, 500.0, 12.0)
+    let _ = dash_touch(h, 1, 500.0, 40.0)
+    let _ = dash_touch(h, 1, 500.0, 90.0)
+    let _ = dash_touch(h, 2, 500.0, 90.0)
+    let blocked = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| !rt.model.quick_shade_open) { .Some(v) => v, .None => false }
+    assert blocked
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.night_panel_open = true
+        1
+    })
+    assert dash_scroll(h, 500.0, 300.0, 0.0, 60.0) == 0
+}
+
+test "persisted 36-slot settings round-trip slots 1-for-1 and ABI updates live model" {
+    let m = DashModel.new()
+    let vals: [i32; 36] = [
+        0, 1, 6, -3, 3, -2, 3,
+        42, 54, 66, 30,
+        86, 28, 1, 0, 52, 48,
+        1, 0, 1, 1, 1,
+        1, 0, 1, 0, 0,
+        1, 1, 1, 0, 1, 0,
+        2, 2, 0,
+    ]
+    apply_persisted_settings(mut m, vals)
+    assert m.auto_night_mode == 2
+    assert m.night_tint_mode == 2
+    assert !m.night_tint_auto
+    assert m.clock_24h
+    assert m.unit_imperial
+
+    let h = dash_init(1024, 600)
+    let vals2: [i32; 36] = [
+        0, 1, 6, -3, 3, -2, 3,
+        42, 54, 66, 30,
+        86, 28, 1, 0, 52, 48,
+        1, 0, 1, 1, 1,
+        1, 0, 1, 0, 0,
+        0, 1, 1, 0, 1, 0,
+        1, 2, 1,
+    ]
+    provide { std.Unsafe } {
+        let ptr = match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| rt.last_cmd_payload_ptr) {
+            .Some(v) => v,
+            .None => 0u64,
+        }
+        assert ptr != 0u64
+        let dst = std.ffi.MutPtr.from_raw<i32>(ptr)
+        let i = 0u64
+        while i < 36u64 {
+            dst.add(i).write(vals2[i])
+            i += 1u64
+        }
+    }
+    assert dash_set_settings(h, match std.hot.try_with_box_mut<DashRuntime, u64>(h, |rt| rt.last_cmd_payload_ptr) { .Some(v) => v, .None => 0u64 }, 36) == 1
+    let abi_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| {
+        rt.model.auto_night_mode == 1
+            && rt.model.night_tint_mode == 2
+            && rt.model.night_tint_auto
+    }) { .Some(v) => v, .None => false }
+    assert abi_ok
+    assert dash_set_clock_info(h, 330) == 1
+    let tz_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.tz_offset_min == 330) { .Some(v) => v, .None => false }
+    assert tz_ok
+    assert dash_set_headlights(h, 1) == 1
+    let hl_ok = match std.hot.try_with_box_mut<DashRuntime, bool>(h, |rt| rt.model.headlight_on) { .Some(v) => v, .None => false }
+    assert hl_ok
+}
+
+test "Display pane touch-scroll works across the full pane width including right side" {
+    let h = dash_init(1024, 600)
+    let _ = dash_frame(h, 0u64)
+    let _ = std.hot.try_with_box_mut<DashRuntime, i32>(h, |mut rt| {
+        rt.model.screen = Screen.Settings
+        rt.model.settings_section = graphite.SettingsSection.Display
+        rt.scene.invalidate()
+        1
+    })
+    let _ = dash_frame(h, 0u64)
+    let y_before: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |mut rt| {
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("display").child("volume_hud")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r.y,
+            .None => -1.0
+        }
+    }) { .Some(v) => v, .None => -1.0 }
+    assert y_before > 600.0
+
+    // Swipe up on right side of pane (x = 820, non-slider card copy area).
+    let _ = dash_touch(h, 0, 820.0, 460.0)
+    let _ = dash_touch(h, 1, 820.0, 420.0)
+    let _ = dash_touch(h, 1, 820.0, 260.0)
+    let _ = dash_touch(h, 1, 820.0, 120.0)
+    let _ = dash_touch(h, 2, 820.0, 120.0)
+    let _ = dash_frame(h, 16_000_000u64)
+    let y_after: f32 = match std.hot.try_with_box_mut<DashRuntime, f32>(h, |mut rt| {
+        let id = ui.key("settings_stack").child("settings_root").child("body").child("pane").child("display").child("volume_hud")
+        match rt.scene.rect_of(id) {
+            .Some(r) => r.y,
+            .None => -1.0
+        }
+    }) { .Some(v) => v, .None => -1.0 }
+    assert y_after < y_before - 80.0
+}

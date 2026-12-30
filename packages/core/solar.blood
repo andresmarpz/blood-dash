@@ -1,0 +1,151 @@
+/// Offline NOAA/Spencer solar elevation and sunrise/sunset math (zero network, zero FFI).
+namespace core
+
+pub const SOLAR_DAY_ELEV_DEG: f32 = 6.0
+pub const SOLAR_NIGHT_ELEV_DEG: f32 = -6.0
+pub const SOLAR_FIXED_NIGHT_START_MIN: i32 = 19 * 60
+pub const SOLAR_FIXED_NIGHT_END_MIN: i32 = 6 * 60 + 30
+
+pub struct SolarState {
+    pub elevation_deg: f32 = 0.0
+    pub factor: f32 = 0.0
+    pub sunrise_min: i32 = -1
+    pub sunset_min: i32 = -1
+    pub has_times: bool = false
+}
+
+fn solar_clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Normalizes minutes from midnight into [0, 1440).
+pub fn solar_wrap_minute(minute: i32) -> i32 {
+    ((minute % 1440) + 1440) % 1440
+}
+
+pub fn solar_day_of_year(year: i32, month: i32, day: i32) -> i32 {
+    let m = solar_clamp_i32(month, 1, 12)
+    let d = solar_clamp_i32(day, 1, days_in_month(year, m))
+    let offsets: [i32; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    let n = offsets[(m - 1).to_u64()] + d
+    if m > 2 && is_leap_year(year) {
+        n = n + 1
+    }
+    n
+}
+
+priv fn solar_gamma(day_of_year: i32, local_min: i32) -> f32 {
+    let hour = local_min.to_f32() / 60.0
+    std.f32.TAU / 365.0 * ((day_of_year - 1).to_f32() + (hour - 12.0) / 24.0)
+}
+
+/// NOAA Spencer declination (radians) and equation of time (minutes).
+priv fn solar_decl_eqtime(day_of_year: i32, local_min: i32) -> (f32, f32) {
+    let g = solar_gamma(day_of_year, local_min)
+    let g2 = g * 2.0
+    let g3 = g * 3.0
+    let cg = std.f32.cos(g)
+    let sg = std.f32.sin(g)
+    let cg2 = std.f32.cos(g2)
+    let sg2 = std.f32.sin(g2)
+    let cg3 = std.f32.cos(g3)
+    let sg3 = std.f32.sin(g3)
+    let decl = 0.006918 - 0.399912 * cg + 0.070257 * sg - 0.006758 * cg2
+        + 0.000907 * sg2 - 0.002697 * cg3 + 0.00148 * sg3
+    let eqtime = 229.18 * (0.000075 + 0.001868 * cg - 0.032077 * sg
+        - 0.014615 * cg2 - 0.040849 * sg2)
+    (decl, eqtime)
+}
+
+/// Smooth twilight factor: 0.0 full daylight (>= +6 deg), 1.0 full night (<= -6 deg).
+pub fn twilight_factor_from_elevation(elevation_deg: f32) -> f32 {
+    if elevation_deg >= SOLAR_DAY_ELEV_DEG {
+        0.0
+    } else if elevation_deg <= SOLAR_NIGHT_ELEV_DEG {
+        1.0
+    } else {
+        std.f32.clamp((SOLAR_DAY_ELEV_DEG - elevation_deg) / 12.0, 0.0, 1.0)
+    }
+}
+
+/// Solar elevation angle in degrees for a local clock minute and east-positive longitude.
+pub fn solar_elevation_deg(
+    year: i32,
+    month: i32,
+    day: i32,
+    local_min: i32,
+    tz_offset_min: i32,
+    lat_deg: f32,
+    lon_deg: f32,
+) -> f32 {
+    let minute = solar_wrap_minute(local_min)
+    let n = solar_day_of_year(year, month, day)
+    let (decl, eqtime) = solar_decl_eqtime(n, minute)
+    let solar_min = minute.to_f32() + eqtime + 4.0 * lon_deg - tz_offset_min.to_f32()
+    let hour_angle_rad = ((solar_min / 4.0) - 180.0) * std.f32.PI / 180.0
+    let lat_rad = lat_deg * std.f32.PI / 180.0
+    let cos_zenith = std.f32.sin(lat_rad) * std.f32.sin(decl)
+        + std.f32.cos(lat_rad) * std.f32.cos(decl) * std.f32.cos(hour_angle_rad)
+    let z = std.f32.clamp(cos_zenith, -1.0, 1.0)
+    std.f32.asin(z) * 180.0 / std.f32.PI
+}
+
+/// Computes local sunrise/sunset minutes (or has_times=false for polar day/night).
+pub fn solar_sunrise_sunset(
+    year: i32,
+    month: i32,
+    day: i32,
+    tz_offset_min: i32,
+    lat_deg: f32,
+    lon_deg: f32,
+) -> (i32, i32, bool) {
+    let n = solar_day_of_year(year, month, day)
+    let (decl, eqtime) = solar_decl_eqtime(n, 720)
+    let lat_rad = lat_deg * std.f32.PI / 180.0
+    let zenith_rad = (-0.833) * std.f32.PI / 180.0
+    let cos_num = std.f32.sin(zenith_rad) - std.f32.sin(lat_rad) * std.f32.sin(decl)
+    let cos_den = std.f32.cos(lat_rad) * std.f32.cos(decl)
+    if std.f32.abs(cos_den) < 1.0e-5 {
+        return (-1, -1, false)
+    }
+    let cos_h = cos_num / cos_den
+    if cos_h > 1.0 || cos_h < -1.0 {
+        return (-1, -1, false)
+    }
+    let h_deg = std.f32.acos(cos_h) * 180.0 / std.f32.PI
+    let noon_min = 720.0 - 4.0 * lon_deg - eqtime + tz_offset_min.to_f32()
+    let sunrise = solar_wrap_minute(std.f32.round(noon_min - 4.0 * h_deg).to_i32())
+    let sunset = solar_wrap_minute(std.f32.round(noon_min + 4.0 * h_deg).to_i32())
+    (sunrise, sunset, true)
+}
+
+pub fn solar_compute(
+    year: i32,
+    month: i32,
+    day: i32,
+    local_min: i32,
+    tz_offset_min: i32,
+    lat_deg: f32,
+    lon_deg: f32,
+) -> SolarState {
+    let elev = solar_elevation_deg(year, month, day, local_min, tz_offset_min, lat_deg, lon_deg)
+    let (sr, ss, ok) = solar_sunrise_sunset(year, month, day, tz_offset_min, lat_deg, lon_deg)
+    SolarState {
+        elevation_deg: elev
+        factor: twilight_factor_from_elevation(elev)
+        sunrise_min: sr
+        sunset_min: ss
+        has_times: ok
+    }
+}
+
+/// Fixed-hours fallback schedule: night from 19:00 to 06:30 local time.
+pub fn solar_fixed_night(local_min: i32) -> bool {
+    let m = solar_wrap_minute(local_min)
+    m >= SOLAR_FIXED_NIGHT_START_MIN || m < SOLAR_FIXED_NIGHT_END_MIN
+}
+
+pub fn solar_format_hm(minutes: i32, clock_24h: bool) -> str {
+    let m = solar_wrap_minute(minutes)
+    format_clock(m / 60, m % 60, clock_24h)
+}

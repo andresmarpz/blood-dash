@@ -7,6 +7,7 @@ import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -30,6 +31,9 @@ public class GpsMonitor {
     }
 
     private static final String TAG = "BloodDash";
+    private static final String PREF_FILE = "blood_dash_gps";
+    private static final String PREF_LAT_E5 = "last_lat_e5";
+    private static final String PREF_LON_E5 = "last_lon_e5";
     private static final float SPEED_NOISE_FLOOR_KMH = 1.5f;
     private static final float MIN_SEGMENT_M = 1.0f;
     private static final float MAX_SEGMENT_M = 5000.0f;
@@ -40,6 +44,7 @@ public class GpsMonitor {
     private static final long FRESH_FIX_MAX_AGE_MS = 2000L;
 
     private final Context context;
+    private final SharedPreferences prefs;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private LocationManager locationManager;
     private Listener listener;
@@ -134,6 +139,14 @@ public class GpsMonitor {
 
     public GpsMonitor(Context context) {
         this.context = context.getApplicationContext();
+        this.prefs = this.context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE);
+        // Restore last valid coordinates so solar twilight works immediately in a garage at cold boot.
+        int latE5 = prefs.getInt(PREF_LAT_E5, 0);
+        int lonE5 = prefs.getInt(PREF_LON_E5, 0);
+        if (latE5 != 0 || lonE5 != 0) {
+            latitude = latE5 / 100000.0;
+            longitude = lonE5 / 100000.0;
+        }
     }
 
     public void setListener(Listener listener) {
@@ -270,6 +283,13 @@ public class GpsMonitor {
 
         latitude = location.getLatitude();
         longitude = location.getLongitude();
+        try {
+            prefs.edit()
+                    .putInt(PREF_LAT_E5, (int) Math.round(latitude * 100000.0))
+                    .putInt(PREF_LON_E5, (int) Math.round(longitude * 100000.0))
+                    .apply();
+        } catch (Throwable ignored) {
+        }
         bearingDeg = location.hasBearing() ? location.getBearing() : -1f;
         if (bearingDeg >= 360f) {
             bearingDeg = bearingDeg % 360f;

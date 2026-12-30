@@ -43,6 +43,10 @@ priv enum SVTestMsg {
     ToggleQuickWake
     ToggleTouchBeep
     OpenAndroidSettings
+    SetAutoNight { mode: i32 }
+    SetNightTint { mode: i32 }
+    ToggleNightTintAuto
+    OpenNightPanel
 }
 
 priv struct SVTestState {
@@ -204,9 +208,25 @@ priv fn draw_test_display(_s: SVTestState, mut v: ui.View<SVTestMsg>) {
         preset: 0
         contrast: 52
         saturation: 58
+        auto_night_mode: 1
+        night_tint_mode: 1
+        night_tint_auto: true
+        solar_subtitle: "Sunrise 06:18 · Sunset 19:42"
     }
     let cb = DisplaySettingsCallbacks<SVTestMsg> {
         on_toggle_dim_headlights: SVTestMsg.ToggleDimHeadlights
+        on_auto_night: [
+            .Some(SVTestMsg.SetAutoNight { mode: 0 }),
+            .Some(SVTestMsg.SetAutoNight { mode: 1 }),
+            .Some(SVTestMsg.SetAutoNight { mode: 2 }),
+        ]
+        on_night_tint: [
+            .Some(SVTestMsg.SetNightTint { mode: 0 }),
+            .Some(SVTestMsg.SetNightTint { mode: 1 }),
+            .Some(SVTestMsg.SetNightTint { mode: 2 }),
+        ]
+        on_toggle_night_tint_auto: [.Some(SVTestMsg.ToggleNightTintAuto)]
+        on_open_night_panel: [.Some(SVTestMsg.OpenNightPanel)]
     }
     draw_display_settings(
         mut v,
@@ -432,7 +452,8 @@ test "sound volume and balance tabs render and dispatch sliders, choice, and sta
 
 test "display settings renders backlight and picture groups and dispatches actions" {
     let s = SVTestState {}
-    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 486.0)
+    // Tall enough to lay out the full Display pane with night groups visible.
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 1200.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_display)
 
@@ -447,6 +468,24 @@ test "display settings renders backlight and picture groups and dispatches actio
 
     sv_click_id(mut scene, mut s, bl_card.child("dim_headlights").child("row").child("end").child("sw"), draw_test_display)
     assert s.last == SVTestMsg.ToggleDimHeadlights
+
+    // New Display controls: auto night segmented, tint segmented, tint auto toggle, Night Panel entry.
+    let auto_night_row = ui.key("disp").child("auto_night").child("card").child("mode").child("row")
+    assert scene.rect_of(auto_night_row) is .Some
+    sv_click_id(mut scene, mut s, auto_night_row.child("end").child("ch").index(2), draw_test_display)
+    assert s.last == SVTestMsg.SetAutoNight { mode: 2 }
+    let tint_row = ui.key("disp").child("night_tint").child("card").child("mode").child("row")
+    sv_click_id(mut scene, mut s, tint_row.child("end").child("ch").index(2), draw_test_display)
+    assert s.last == SVTestMsg.SetNightTint { mode: 2 }
+    let tint_auto_sw = ui.key("disp").child("night_tint").child("card").child("tint_auto").child("row").child("end").child("sw")
+    scene.input_with(mut s, ui.Input.Activate { id: tint_auto_sw }, draw_test_display, sv_on)
+    assert s.last == SVTestMsg.ToggleNightTintAuto
+
+    let np_row = ui.key("disp").child("night_panel").child("card").child("row_wrap").child("row")
+    assert scene.rect_of(np_row) is .Some
+    sv_click_id(mut scene, mut s, np_row.child("end").child("enter_btn"), draw_test_display)
+    assert s.last == SVTestMsg.OpenNightPanel
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_display)
 
     sv_click_id(mut scene, mut s, pic_card.child("preset").child("row").child("end").child("ch").index(2), draw_test_display)
     assert s.last == SVTestMsg.PicturePreset { idx: 2 }

@@ -154,6 +154,7 @@ public class DashActivity extends Activity {
     private long lastClockKey = -1L;
     private String lastClockTimeZone = "";
     private String lastClockSyncLabel = "";
+    private int lastClockTzOffset = Integer.MIN_VALUE;
     private int lastCallState = -1;
     private int lastCallElapsed = -1;
     private int lastCallMuted = -1;
@@ -184,6 +185,9 @@ public class DashActivity extends Activity {
             if (pushClockInfo()) {
                 changed = true;
             }
+            if (changed && surfaceReady) {
+                drainActions();
+            }
             if (changed && glView != null && surfaceReady) {
                 glView.requestRender();
             }
@@ -196,6 +200,9 @@ public class DashActivity extends Activity {
             boolean needsRender = pushClock();
             if (pushClockInfo()) {
                 needsRender = true;
+            }
+            if (needsRender && surfaceReady) {
+                drainActions();
             }
             boolean active = false;
             if (surfaceReady && bluetoothBridge != null) {
@@ -255,6 +262,10 @@ public class DashActivity extends Activity {
     private static native String nativePopCommand(int[] outCmdId);
 
     private native void nativeSetClock(int hour, int minute, int weekday, int month, int day);
+
+    private native void nativeSetClockInfo(int tzOffsetMin);
+
+    private native void nativeSetHeadlights(boolean on);
 
     private native void nativeSetDateTime(
             int hour, int minute, int weekday, int year, int month, int day);
@@ -381,6 +392,10 @@ public class DashActivity extends Activity {
                         pushClockInfo();
                         pushState();
                         pushGpsState();
+                        if (hardwareControl != null) {
+                            nativeSetHeadlights(hardwareControl.isHeadlightOn());
+                        }
+                        drainActions();
                     }
                 });
             }
@@ -562,8 +577,10 @@ public class DashActivity extends Activity {
     private void refreshClockFromHost() {
         lastClockKey = -1L;
         lastClockSyncLabel = "";
+        lastClockTzOffset = Integer.MIN_VALUE;
         boolean changed = pushClock();
         if (pushClockInfo()) changed = true;
+        if (changed && surfaceReady) drainActions();
         if (changed && glView != null && surfaceReady) glView.requestRender();
     }
 
@@ -584,6 +601,19 @@ public class DashActivity extends Activity {
         if (!label.equals(lastClockSyncLabel)) {
             lastClockSyncLabel = label;
             nativeSetString(25, label);
+            changed = true;
+        }
+        int tzOffsetMin;
+        if (hardwareControl != null) {
+            tzOffsetMin = hardwareControl.getDisplayTimeZone()
+                    .getOffset(System.currentTimeMillis()) / 60000;
+        } else {
+            tzOffsetMin = TimeZone.getDefault()
+                    .getOffset(System.currentTimeMillis()) / 60000;
+        }
+        if (tzOffsetMin != lastClockTzOffset) {
+            lastClockTzOffset = tzOffsetMin;
+            nativeSetClockInfo(tzOffsetMin);
             changed = true;
         }
         return changed;
@@ -697,6 +727,16 @@ public class DashActivity extends Activity {
             public void onClockStateChanged() {
                 refreshClockFromHost();
             }
+            @Override
+            public void onHeadlightsChanged(boolean on) {
+                nativeSetHeadlights(on);
+                if (surfaceReady) {
+                    drainActions();
+                }
+                if (glView != null) {
+                    glView.requestRender();
+                }
+            }
         });
 
         bluetoothBridge.start();
@@ -713,6 +753,9 @@ public class DashActivity extends Activity {
                     }
                 }
                 pushGpsState();
+                if (surfaceReady) {
+                    drainActions();
+                }
             }
         });
         gpsMonitor.start();
@@ -1218,6 +1261,12 @@ public class DashActivity extends Activity {
                 if (pushClockInfo() && glView != null) glView.requestRender();
             } else if (code == 6850 || code == 6851) {
                 if (hardwareControl != null) hardwareControl.setGpsRtcSync(code == 6851);
+            } else if (code >= 6900 && code <= 6902) {
+                if (hardwareControl != null) hardwareControl.setAutoNightMode(code - 6900);
+            } else if (code >= 6910 && code <= 6912) {
+                if (hardwareControl != null) hardwareControl.setNightTintMode(code - 6910);
+            } else if (code == 6920 || code == 6921) {
+                if (hardwareControl != null) hardwareControl.setNightTintAuto(code == 6921);
             } else if (code == 7001) {
                 if (bluetoothBridge != null) bluetoothBridge.answerCall();
             } else if (code == 7002) {

@@ -876,6 +876,7 @@ pub struct QuickShadeProps {
     pub brightness: i32
     pub vol_media: i32
     pub muted: bool
+    pub solar_summary: str = ""
 }
 
 pub struct QuickShadeCallbacks<Msg> {
@@ -886,6 +887,7 @@ pub struct QuickShadeCallbacks<Msg> {
     pub on_open_bluetooth: Msg
     pub on_toggle_night_dim: Msg
     pub on_screen_off: Msg
+    pub on_open_night_panel: Msg
 }
 
 priv fn c_shade_tile_active() -> ui.Color { ui.Color.srgb(0x24u8, 0x44u8, 0x6Cu8, 1.0) }
@@ -1021,6 +1023,18 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
         font: graphite.font_meta()
         text_trim: ui.TextTrim.Cap
     })
+    let solar_pill_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let solar_txt_st = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
 
     let wifi_active = props.wifi_enabled && props.wifi_connected
     let wifi_sub = if wifi_active && props.wifi_ssid.len() > 0u64 {
@@ -1055,12 +1069,27 @@ pub fn quick_shade_overlay<Msg: std.Clone>(
         "header",
         ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .SpaceBetween },
     )
-    let time_grp = v.open_row("time_grp", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Baseline })
+    let time_grp = v.open_row("time_grp", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center })
     v.text("clock", props.clock, clock_st)
     v.text("date", props.date, date_st)
+    if props.solar_summary.len() > 0u64 {
+        let solar_pill = v.open_row("solar_pill", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: solar_pill_st })
+        v.text("txt", props.solar_summary, solar_txt_st)
+        v.end(move solar_pill)
+    }
     v.end(move time_grp)
 
     let hdr_btns = v.open_row("actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center })
+    graphite.compact_button(
+        mut v,
+        "night_panel",
+        "Night Panel",
+        graphite.CompactTone.Normal,
+        false,
+        0.0,
+        false,
+        cb.on_open_night_panel.clone(),
+    )
     graphite.compact_button(
         mut v,
         "settings",
@@ -1289,6 +1318,104 @@ pub fn timezone_picker_overlay<Msg: std.Clone>(
     v.end(move mid_g)
 
     overlay_scrim_band(mut v, "scrim_bottom", on_close.clone())
+}
+
+// ---------- 5C. Saab-Inspired Night Panel ----------
+
+/// Minimal highway stealth overlay: dim clock, huge speed, and one play/pause pill.
+/// Tapping anywhere outside the pill closes the panel and consumes the tap.
+pub fn night_panel_overlay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    clock: str,
+    speed_value: str,
+    speed_unit: str,
+    track_title: str,
+    is_playing: bool,
+    on_close: Msg,
+    on_play_pause: Msg,
+) {
+    if !open {
+        return
+    }
+    let root_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0x08u8, 0x08u8, 0x08u8, 1.0))
+        overlay: true
+        blocks_input: true
+    })
+    let clock_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(0x8Au8, 0x7Au8, 0x62u8, 1.0))
+        font: graphite.font_mono(34.0)
+        text_trim: ui.TextTrim.Cap
+    })
+    let speed_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(0xD2u8, 0xB4u8, 0x84u8, 1.0))
+        font: graphite.font_mono(184.0)
+        text_trim: ui.TextTrim.Cap
+    })
+    let unit_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(0x7Eu8, 0x6Fu8, 0x58u8, 1.0))
+        font: ui.Font.sized(20.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let track_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(0x60u8, 0x57u8, 0x4Au8, 1.0))
+        font: ui.Font.sized(16.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0x16u8, 0x14u8, 0x12u8, 1.0))
+        pressed_bg: .Some(ui.Color.srgb(0x24u8, 0x20u8, 0x1Cu8, 1.0))
+        border_w: 1.0
+        border: .Some(ui.Color.srgb(0x3Au8, 0x33u8, 0x2Au8, 1.0))
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(24.0, 0.0)
+    })
+    let pill_txt_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(0x9Cu8, 0x89u8, 0x6Cu8, 1.0))
+        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+        text_trim: ui.TextTrim.Cap
+    })
+    let hint_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(0x40u8, 0x3Au8, 0x32u8, 1.0))
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let root = v.open_col(
+        key,
+        ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .SpaceBetween
+            pad: ui.Insets { left: 40.0, top: 34.0, right: 40.0, bottom: 24.0 }
+            style: root_st
+        },
+    )
+    defer v.end(move root)
+    v.on_click(on_close.clone())
+
+    let top = v.open_col("top", ui.Box { w: .Fill, h: .Hug, align: .Center })
+    v.text("clock", clock, clock_st)
+    v.end(move top)
+
+    let center = v.open_col("center", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 0.0 })
+    v.text("speed", speed_value, speed_st)
+    v.text("unit", speed_unit, unit_st)
+    v.end(move center)
+
+    let bottom = v.open_col("bottom", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 })
+    if track_title.len() > 0u64 {
+        v.text("track", track_title, track_st)
+    }
+    let pill = v.open_row("pill", ui.Box { w: .Fixed { pt: 176.0 }, h: .Fixed { pt: 46.0 }, align: .Center, justify: .Center, style: pill_st })
+    v.on_click(on_play_pause.clone())
+    v.text("lbl", if is_playing { "Pause" } else { "Play" }, pill_txt_st)
+    v.end(move pill)
+    v.text("hint", "Tap anywhere else to exit Night Panel", hint_st)
+    v.end(move bottom)
 }
 
 // ---------- 6. Safe Screen-Off Wake Shield ----------

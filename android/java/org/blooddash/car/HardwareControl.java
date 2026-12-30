@@ -51,6 +51,7 @@ public class HardwareControl {
         void onScreenOffChanged(boolean off);
         void onBrightnessChanged(int pct);
         void onClockStateChanged();
+        void onHeadlightsChanged(boolean on);
     }
 
     private static final String TAG = "BloodDash";
@@ -111,6 +112,9 @@ public class HardwareControl {
     private static final String PREF_CONTRAST = "display_contrast";
     private static final String PREF_SATURATION = "display_saturation";
     private static final String PREF_NIGHT_DIM = "night_dim";
+    private static final String PREF_AUTO_NIGHT_MODE = "auto_night_mode";
+    private static final String PREF_NIGHT_TINT_MODE = "night_tint_mode";
+    private static final String PREF_NIGHT_TINT_AUTO = "night_tint_auto";
     private static final String PREF_AUTO_LAUNCH_CARPLAY = "auto_launch_carplay";
     private static final String PREF_ALLOW_DRIVING_VIDEO = "allow_driving_video";
     private static final String PREF_TOUCH_KEY_BEEP = "touch_key_beep";
@@ -714,6 +718,33 @@ public class HardwareControl {
         return prefs.getBoolean(PREF_NIGHT_DIM, false);
     }
 
+    /** Persists auto night dimming: 0=Off/Manual, 1=Solar, 2=Fixed 19:00-06:30. */
+    public void setAutoNightMode(int mode) {
+        prefs.edit().putInt(PREF_AUTO_NIGHT_MODE, clamp(mode, 0, 2)).apply();
+    }
+
+    public int getAutoNightMode() {
+        return clamp(prefs.getInt(PREF_AUTO_NIGHT_MODE, 0), 0, 2);
+    }
+
+    /** Persists night color tint: 0=Neutral, 1=Warm 2700K, 2=Cockpit Red. */
+    public void setNightTintMode(int mode) {
+        prefs.edit().putInt(PREF_NIGHT_TINT_MODE, clamp(mode, 0, 2)).apply();
+    }
+
+    public int getNightTintMode() {
+        return clamp(prefs.getInt(PREF_NIGHT_TINT_MODE, 0), 0, 2);
+    }
+
+    /** Persists whether night tint applies only while night dimming is active. */
+    public void setNightTintAuto(boolean auto) {
+        prefs.edit().putBoolean(PREF_NIGHT_TINT_AUTO, auto).apply();
+    }
+
+    public boolean isNightTintAutoEnabled() {
+        return prefs.getBoolean(PREF_NIGHT_TINT_AUTO, true);
+    }
+
     /** Persists picture preset index (0..2). */
     public void setPicturePreset(int presetIdx) {
         int clamped = clamp(presetIdx, 0, PICTURE_PRESET_MAX);
@@ -942,8 +973,19 @@ public class HardwareControl {
         }
     }
 
+    public boolean isHeadlightOn() {
+        return readHeadlightState();
+    }
+
     private void applyHeadlightAutoDim(boolean headlightsOn) {
-        if (released || screenOff || !isHeadlightAutoDimEnabled()) return;
+        if (released) return;
+        Listener l = listener;
+        if (l != null) {
+            // Blood blends solar twilight, manual night dim and headlights into one effective brightness.
+            l.onHeadlightsChanged(headlightsOn);
+            return;
+        }
+        if (screenOff || !isHeadlightAutoDimEnabled()) return;
         boolean night = headlightsOn || isNightDimEnabled();
         float target = night ? getNightBrightness() : getDayBrightness();
         if (Math.abs(lastWindowBrightness - target) < 0.001f) return;
@@ -1320,7 +1362,7 @@ public class HardwareControl {
         return clamp(prefs.getInt(PREF_VOLUME_HUD_POS, VOLUME_HUD_TOP), VOLUME_HUD_TOP, VOLUME_HUD_RIGHT);
     }
 
-    /** Returns all 33 persisted settings in Blood `apply_persisted_settings` slot order. */
+    /** Returns all 36 persisted settings in Blood `apply_persisted_settings` slot order. */
     public int[] snapshotSettings() {
         return new int[]{
                 getEqPreset(),
@@ -1355,7 +1397,10 @@ public class HardwareControl {
                 isTemperatureFahrenheitEnabled() ? 1 : 0,
                 isAutoTimeEnabled() ? 1 : 0,
                 isAutoTimezoneEnabled() ? 1 : 0,
-                isGpsRtcSyncEnabled() ? 1 : 0
+                isGpsRtcSyncEnabled() ? 1 : 0,
+                getAutoNightMode(),
+                getNightTintMode(),
+                isNightTintAutoEnabled() ? 1 : 0
         };
     }
 

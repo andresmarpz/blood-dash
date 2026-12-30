@@ -84,6 +84,9 @@ pub const ACTION_APP_CALENDAR: i32 = 7405
 pub const ACTION_APP_CLOCK: i32 = 7406
 pub const ACTION_APP_TERMINAL: i32 = 7407
 pub const ACTION_GPS_RESET_TRIP: i32 = 7501
+pub const ACTION_AUTO_NIGHT_MODE_BASE: i32 = 6900
+pub const ACTION_NIGHT_TINT_MODE_BASE: i32 = 6910
+pub const ACTION_NIGHT_TINT_AUTO_BASE: i32 = 6920
 pub const ACTION_REQUEST_LOCATION_PERM: i32 = 7502
 pub const ACTION_VOLUME_HUD_POS_BASE: i32 = 5960
 pub const VOLUME_HUD_DURATION_NS: u64 = 2_400_000_000u64
@@ -199,6 +202,12 @@ pub enum DashMsg {
     SetSaturation { pct: i32 }
     SetVolumeHudPos { pos: i32 }
     SetVolumeFromHud { pct: i32 }
+    SetAutoNightMode { mode: i32 }
+    SetNightTintMode { mode: i32 }
+    ToggleNightTintAuto
+    OpenNightPanel
+    CloseNightPanel
+    ToggleNightPanel
 
     // System settings
     ToggleQuickWake
@@ -321,6 +330,12 @@ pub struct DashModel {
     pub muted: bool = false
     pub night_dim: bool = false
     pub screen_off: bool = false
+    pub night_panel_open: bool = false
+    pub auto_night_mode: i32 = 0
+    pub night_tint_mode: i32 = 0
+    pub night_tint_auto: bool = true
+    pub headlight_on: bool = false
+    pub tz_offset_min: i32 = -180
 
     // Bluetooth call banner state
     pub call_state: CallState = CallState.None
@@ -579,6 +594,140 @@ pub fn speed_unit_label(imperial: bool) -> str {
 
 pub fn distance_unit_label(imperial: bool) -> str {
     if imperial { "mi" } else { "km" }
+}
+
+// ---------- Offline solar / auto dimming / night tint state ----------
+
+pub fn model_local_min(s: DashModel) -> i32 {
+    solar_wrap_minute(s.clock_hour * 60 + s.clock_minute)
+}
+
+pub fn model_has_gps_fix(s: DashModel) -> bool {
+    s.gps_lat_e5 != 0 || s.gps_lon_e5 != 0
+}
+
+pub fn model_solar_state(s: DashModel) -> SolarState {
+    solar_compute(
+        s.date_year,
+        s.date_month,
+        s.date_day,
+        model_local_min(s),
+        s.tz_offset_min,
+        s.gps_lat_e5.to_f32() / 100000.0,
+        s.gps_lon_e5.to_f32() / 100000.0,
+    )
+}
+
+/// Solar/fixed schedule factor only (0..1), ignoring manual dim and headlights.
+pub fn model_auto_night_factor(s: DashModel) -> f32 {
+    let local_min = model_local_min(s)
+    if s.auto_night_mode == 2 {
+        if solar_fixed_night(local_min) { 1.0 } else { 0.0 }
+    } else if s.auto_night_mode == 1 {
+        if !model_has_gps_fix(s) {
+            // Cold boot without a fix: fixed 19:00-06:30 fallback until GPS or cached coords arrive.
+            if solar_fixed_night(local_min) { 1.0 } else { 0.0 }
+        } else {
+            model_solar_state(s).factor
+        }
+    } else {
+        0.0
+    }
+}
+
+pub fn model_manual_night(s: DashModel) -> bool {
+    s.night_dim || (s.dim_with_headlights && s.headlight_on)
+}
+
+pub fn model_effective_night_factor(s: DashModel) -> f32 {
+    if model_manual_night(s) {
+        1.0
+    } else {
+        std.f32.clamp(model_auto_night_factor(s), 0.0, 1.0)
+    }
+}
+
+pub fn model_effective_brightness(s: DashModel) -> i32 {
+    let f = model_effective_night_factor(s)
+    let day = s.day_brightness.to_f32()
+    let night = s.night_brightness.to_f32()
+    clamp_pct(std.f32.round(day + (night - day) * f).to_i32())
+}
+
+pub fn model_night_active(s: DashModel) -> bool {
+    model_manual_night(s) || model_auto_night_factor(s) >= 0.5
+}
+
+/// Effective CPU red-shift tint: 0 Neutral, 1 Warm 2700K, 2 Cockpit Red.
+pub fn model_tint_mode(s: DashModel) -> i32 {
+    let m = clamp_i32(s.night_tint_mode, 0, 2)
+    if m == 0 {
+        0
+    } else if s.night_tint_auto {
+        if model_night_active(s) { m } else { 0 }
+    } else {
+        m
+    }
+}
+
+pub fn model_solar_subtitle(s: DashModel) -> str {
+    if s.auto_night_mode == 0 {
+        "Manual"
+    } else if s.auto_night_mode == 2 {
+        "Fixed 19:00 – 06:30"
+    } else if !model_has_gps_fix(s) {
+        "Waiting for GPS fix · Fixed 19:00 – 06:30"
+    } else {
+        let st = model_solar_state(s)
+        if !st.has_times {
+            "Polar day / night"
+        } else {
+            "Sunrise ${solar_format_hm(st.sunrise_min, s.clock_24h)} · Sunset ${solar_format_hm(st.sunset_min, s.clock_24h)}"
+        }
+    }
+}
+
+pub fn model_solar_shade_summary(s: DashModel) -> str {
+    if !model_has_gps_fix(s) {
+        return ""
+    }
+    let st = model_solar_state(s)
+    if !st.has_times {
+        return ""
+    }
+    "Sunrise ${solar_format_hm(st.sunrise_min, s.clock_24h)} · ${solar_format_hm(st.sunset_min, s.clock_24h)}"
+}
+
+/// Enters Saab-inspired Night Panel, dismissing transient overlays first.
+pub fn open_night_panel(mut s: DashModel) {
+    s.dock_open = false
+    s.quick_shade_open = false
+    s.power_dialog_open = false
+    s.eq_presets_open = false
+    s.timezone_picker_open = false
+    s.timezone_query = ""
+    s.confirm_kind = ConfirmKind.None
+    s.confirm_subject_idx = 0
+    s.call_dtmf_open = false
+    s.call_dtmf_sent = ""
+    s.dismiss_keyboard()
+    s.night_panel_open = true
+}
+
+/// Applies effective day/night/solar brightness, emitting Android brightness only on >=2% changes.
+pub fn refresh_display_automation(mut s: DashModel) -> bool {
+    if s.screen_off {
+        return false
+    }
+    let target = model_effective_brightness(s)
+    let diff = target - s.brightness
+    if diff >= 2 || diff <= -2 {
+        s.brightness = target
+        s.pending_actions.push(2000 + target)
+        true
+    } else {
+        false
+    }
 }
 
 pub fn temperature_display(temp_c: i32, fahrenheit: bool) -> i32 {
@@ -1235,6 +1384,10 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                     contrast: s.contrast
                     saturation: s.saturation
                     volume_hud_pos: s.volume_hud_pos
+                    auto_night_mode: s.auto_night_mode
+                    night_tint_mode: s.night_tint_mode
+                    night_tint_auto: s.night_tint_auto
+                    solar_subtitle: model_solar_subtitle(s)
                 },
                 DisplaySettingsCallbacks<DashMsg> {
                     on_toggle_dim_headlights: DashMsg.ToggleDimHeadlights
@@ -1243,6 +1396,18 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
                         .Some(DashMsg.SetVolumeHudPos { pos: 1 }),
                         .Some(DashMsg.SetVolumeHudPos { pos: 2 }),
                     ]
+                    on_auto_night: [
+                        .Some(DashMsg.SetAutoNightMode { mode: 0 }),
+                        .Some(DashMsg.SetAutoNightMode { mode: 1 }),
+                        .Some(DashMsg.SetAutoNightMode { mode: 2 }),
+                    ]
+                    on_night_tint: [
+                        .Some(DashMsg.SetNightTintMode { mode: 0 }),
+                        .Some(DashMsg.SetNightTintMode { mode: 1 }),
+                        .Some(DashMsg.SetNightTintMode { mode: 2 }),
+                    ]
+                    on_toggle_night_tint_auto: [.Some(DashMsg.ToggleNightTintAuto)]
+                    on_open_night_panel: [.Some(DashMsg.OpenNightPanel)]
                 },
                 |pct| DashMsg.SetDayBrightness { pct },
                 |pct| DashMsg.SetNightBrightness { pct },
@@ -1395,6 +1560,7 @@ priv fn draw_quick_shade(s: DashModel, mut v: ui.View<DashMsg>) {
             brightness: s.brightness
             vol_media: s.vol_media
             muted: s.muted
+            solar_summary: model_solar_shade_summary(s)
         },
         QuickShadeCallbacks<DashMsg> {
             on_close: DashMsg.CloseQuickShade
@@ -1404,6 +1570,7 @@ priv fn draw_quick_shade(s: DashModel, mut v: ui.View<DashMsg>) {
             on_open_bluetooth: DashMsg.OpenBluetoothSettings
             on_toggle_night_dim: DashMsg.ToggleNightDim
             on_screen_off: DashMsg.PowerSelect { action: graphite.PowerAction.ScreenOff }
+            on_open_night_panel: DashMsg.OpenNightPanel
         },
         |pct| DashMsg.SetShadeBrightness { pct },
         |pct| DashMsg.SetShadeVolume { pct },
@@ -1583,6 +1750,21 @@ priv fn draw_global_overlays(s: DashModel, mut v: ui.View<DashMsg>) {
     draw_volume_hud(s, mut v)
     draw_keyboard(s, mut v)
 
+    let speed_val = std.f32.round(speed_display(s.speed_kmh, s.unit_imperial)).to_i32()
+    let speed_text = "${speed_val}"
+    night_panel_overlay(
+        mut v,
+        "night_panel",
+        s.night_panel_open,
+        format_clock(s.clock_hour, s.clock_minute, s.clock_24h),
+        speed_text,
+        speed_unit_label(s.unit_imperial),
+        s.track_title.clone(),
+        s.is_playing,
+        DashMsg.CloseNightPanel,
+        DashMsg.MediaPlayPause,
+    )
+
     wake_shield_overlay(
         mut v,
         "wake_shield",
@@ -1712,10 +1894,10 @@ priv fn bt_guard_reset(mut s: DashModel) -> bool {
     false
 }
 
-pub const SETTINGS_COUNT: u64 = 33u64
+pub const SETTINGS_COUNT: u64 = 36u64
 
 /// Applies persisted head-unit settings in ABI slot order with full range clamping.
-pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 33]) {
+pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 36]) {
     m.eq_preset_idx = clamp_i32(vals[0u64], 0, 8)
     m.loudness = vals[1u64] != 0
     m.eq_bass = graphite.clamp_db(vals[2u64])
@@ -1754,6 +1936,9 @@ pub fn apply_persisted_settings(mut m: DashModel, vals: [i32; 33]) {
     m.auto_time = vals[30u64] != 0
     m.auto_timezone = vals[31u64] != 0
     m.gps_rtc_sync = vals[32u64] != 0
+    m.auto_night_mode = clamp_i32(vals[33u64], 0, 2)
+    m.night_tint_mode = clamp_i32(vals[34u64], 0, 2)
+    m.night_tint_auto = vals[35u64] != 0
     if m.auto_time {
         sync_manual_from_live(mut m)
     }
@@ -1779,6 +1964,10 @@ pub fn wake_screen(mut s: DashModel) -> bool {
 pub fn nav_back(mut s: DashModel) -> bool {
     if s.screen_off {
         return wake_screen(mut s)
+    }
+    if s.night_panel_open {
+        s.night_panel_open = false
+        return true
     }
     if s.keyboard.open {
         s.dismiss_keyboard()
@@ -1859,6 +2048,8 @@ pub fn on_home_resume(mut s: DashModel) -> bool {
         || s.keyboard.value.len() > 0u64
         || s.call_dtmf_open
         || s.call_dtmf_sent.len() > 0u64
+        || s.night_panel_open
+    s.night_panel_open = false
     s.call_dtmf_open = false
     s.call_dtmf_sent = ""
     s.screen = Screen.Home
@@ -1958,7 +2149,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         }
         DashMsg.ToggleNightDim => {
             s.night_dim = !s.night_dim
-            let target = clamp_pct(if s.night_dim { s.night_brightness } else { s.day_brightness })
+            let target = clamp_pct(model_effective_brightness(s))
             s.brightness = target
             s.pending_actions.push(5950 + if s.night_dim { 1 } else { 0 })
             s.pending_actions.push(2000 + target)
@@ -2444,11 +2635,17 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             let p = clamp_pct(pct)
             s.day_brightness = p
             s.pending_actions.push(5000 + p)
+            if s.auto_night_mode != 0 {
+                let _ = refresh_display_automation(mut s)
+            }
         }
         DashMsg.SetNightBrightness { pct } => {
             let p = clamp_pct(pct)
             s.night_brightness = p
             s.pending_actions.push(5200 + p)
+            if s.auto_night_mode != 0 {
+                let _ = refresh_display_automation(mut s)
+            }
         }
         DashMsg.ToggleDimHeadlights => {
             s.dim_with_headlights = !s.dim_with_headlights
@@ -2488,6 +2685,30 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
             s.volume_hud_visible = true
             s.volume_hud_remaining_ns = VOLUME_HUD_DURATION_NS
             s.pending_actions.push(4000 + p)
+        }
+        DashMsg.SetAutoNightMode { mode } => {
+            let m = clamp_i32(mode, 0, 2)
+            s.auto_night_mode = m
+            s.pending_actions.push(ACTION_AUTO_NIGHT_MODE_BASE + m)
+            let _ = refresh_display_automation(mut s)
+        }
+        DashMsg.SetNightTintMode { mode } => {
+            let m = clamp_i32(mode, 0, 2)
+            s.night_tint_mode = m
+            s.pending_actions.push(ACTION_NIGHT_TINT_MODE_BASE + m)
+        }
+        DashMsg.ToggleNightTintAuto => {
+            s.night_tint_auto = !s.night_tint_auto
+            s.pending_actions.push(ACTION_NIGHT_TINT_AUTO_BASE + if s.night_tint_auto { 1 } else { 0 })
+        }
+        DashMsg.OpenNightPanel => open_night_panel(mut s)
+        DashMsg.CloseNightPanel => s.night_panel_open = false
+        DashMsg.ToggleNightPanel => {
+            if s.night_panel_open {
+                s.night_panel_open = false
+            } else {
+                open_night_panel(mut s)
+            }
         }
 
         // System

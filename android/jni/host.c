@@ -210,6 +210,11 @@ static QuadShader g_quad_sh;
 static ColorShader g_color_sh;
 static TexShader g_tex_sh;
 
+/* CPU side night tint multiplier (zero extra draw calls, Mali-400 MP2 safe). */
+static float g_tint_r = 1.0f;
+static float g_tint_g = 1.0f;
+static float g_tint_b = 1.0f;
+
 /* Reusable Wasm scratch planes */
 static WasmBuf g_wb_counts = {0, 0};
 static WasmBuf g_wb_quads = {0, 0};
@@ -291,9 +296,9 @@ static void unpack_premul_srgb(const uint16_t h[4], float out[4]) {
     if (a > 1.0f) a = 1.0f;
     if (a > 1e-5f) {
         float inv = 1.0f / a;
-        out[0] = lin_to_srgb_chan(r * inv);
-        out[1] = lin_to_srgb_chan(g * inv);
-        out[2] = lin_to_srgb_chan(b * inv);
+        out[0] = lin_to_srgb_chan(r * inv) * g_tint_r;
+        out[1] = lin_to_srgb_chan(g * inv) * g_tint_g;
+        out[2] = lin_to_srgb_chan(b * inv) * g_tint_b;
         out[3] = a;
     } else {
         out[0] = out[1] = out[2] = out[3] = 0.0f;
@@ -1139,8 +1144,10 @@ static void draw_text_run(const TextRun* tr) {
     }
 
     float color[4] = {
-        tr->rgba[0] / 255.0f, tr->rgba[1] / 255.0f,
-        tr->rgba[2] / 255.0f, tr->rgba[3] / 255.0f,
+        (tr->rgba[0] / 255.0f) * g_tint_r,
+        (tr->rgba[1] / 255.0f) * g_tint_g,
+        (tr->rgba[2] / 255.0f) * g_tint_b,
+        tr->rgba[3] / 255.0f,
     };
     draw_tquads(g_tverts, n, fs->tex, color, &clip);
 }
@@ -1206,8 +1213,10 @@ static void draw_icon_run(const IconRun* ic) {
     size_t n = append_tquad(g_tverts, 0, x0, y0, x0 + size, y0 + size,
                             u0, v0, u0 + cell_u, v0 + cell_v);
     float color[4] = {
-        ic->rgba[0] / 255.0f, ic->rgba[1] / 255.0f,
-        ic->rgba[2] / 255.0f, ic->rgba[3] / 255.0f,
+        (ic->rgba[0] / 255.0f) * g_tint_r,
+        (ic->rgba[1] / 255.0f) * g_tint_g,
+        (ic->rgba[2] / 255.0f) * g_tint_b,
+        ic->rgba[3] / 255.0f,
     };
     draw_tquads(g_tverts, n, g_icon_tex, color, &clip);
 }
@@ -1361,7 +1370,32 @@ static void pull_frame_buffers(void) {
     }
 }
 
+static int blood_tint_mode(void) {
+    if (!g_wasm_ready || !g_handle) return 0;
+    return (int)w2c_blood__dash_dash_get_tint_mode(&g_inst, g_handle);
+}
+
+static void refresh_tint_from_blood(void) {
+    int mode = blood_tint_mode();
+    if (mode == 1) {
+        /* Warm 2700K */
+        g_tint_r = 1.0f;
+        g_tint_g = 0.86f;
+        g_tint_b = 0.68f;
+    } else if (mode == 2) {
+        /* Cockpit Red */
+        g_tint_r = 1.0f;
+        g_tint_g = 0.42f;
+        g_tint_b = 0.34f;
+    } else {
+        g_tint_r = 1.0f;
+        g_tint_g = 1.0f;
+        g_tint_b = 1.0f;
+    }
+}
+
 static void render_scene(void) {
+    refresh_tint_from_blood();
     glViewport(0, 0, g_width, g_height);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);
@@ -1846,6 +1880,28 @@ Java_org_blooddash_car_DashActivity_nativeSetGpsExtra(
         w2c_blood__dash_dash_set_gps_extra(&g_inst, g_handle,
             (u32)latE5, (u32)lonE5, (u32)headingDeg,
             (u32)altitudeM, (u32)sats, (u64)utcSec);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetClockInfo(
+        JNIEnv* env, jobject thiz, jint tzOffsetMin) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_clock_info(&g_inst, g_handle, (u32)tzOffsetMin);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_org_blooddash_car_DashActivity_nativeSetHeadlights(
+        JNIEnv* env, jobject thiz, jboolean on) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_lock);
+    if (g_wasm_ready && g_handle) {
+        w2c_blood__dash_dash_set_headlights(&g_inst, g_handle, on ? 1u : 0u);
     }
     pthread_mutex_unlock(&g_lock);
 }
