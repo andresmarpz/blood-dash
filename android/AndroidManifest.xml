@@ -6,6 +6,7 @@
 
     <uses-sdk android:minSdkVersion="25" android:targetSdkVersion="25" />
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
     <application
         android:label="Blood Dash"

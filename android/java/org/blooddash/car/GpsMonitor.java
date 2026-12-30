@@ -1,0 +1,272 @@
+package org.blooddash.car;
+
+import android.Manifest;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+
+/**
+ * Offline-first GPS monitor backed by Android LocationManager.GPS_PROVIDER.
+ * Tracks speed, trip distance, elapsed time, average speed and signal loss
+ * with safe fallbacks when location permission or GPS hardware is unavailable.
+ */
+public class GpsMonitor {
+    public static final int STATE_DRIVING = 0;
+    public static final int STATE_PARKED = 1;
+    public static final int STATE_ACQUIRING = 2;
+    public static final int STATE_SIGNAL_LOST = 3;
+    public static final int STATE_GPS_OFF = 4;
+
+    public interface Listener {
+        void onGpsUpdated();
+    }
+
+    private static final String TAG = "BloodDash";
+    private static final float SPEED_NOISE_FLOOR_KMH = 1.5f;
+    private static final float MIN_SEGMENT_M = 1.0f;
+    private static final float MAX_SEGMENT_M = 5000.0f;
+    private static final long SIGNAL_LOSS_TIMEOUT_MS = 10000L;
+    private static final long WATCHDOG_INTERVAL_MS = 2000L;
+    private static final long MIN_UPDATE_INTERVAL_MS = 1000L;
+    private static final long AVG_SPEED_MIN_ELAPSED_MS = 10000L;
+
+    private final Context context;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private LocationManager locationManager;
+    private Listener listener;
+
+    private boolean started = false;
+    private boolean released = false;
+
+    private int state = STATE_GPS_OFF;
+    private float speedKmh = 0f;
+    private float tripKm = 0f;
+    private long tripStartElapsedMs = -1L;
+    private long lastFixElapsedMs = -1L;
+    private Location lastLocation = null;
+
+    private final Runnable watchdogRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!started || released) return;
+            long now = SystemClock.elapsedRealtime();
+            if ((state == STATE_DRIVING || state == STATE_PARKED)
+                    && lastFixElapsedMs >= 0L
+                    && (now - lastFixElapsedMs) > SIGNAL_LOSS_TIMEOUT_MS) {
+                state = STATE_SIGNAL_LOST;
+                speedKmh = 0f;
+                notifyUpdated();
+            }
+            mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS);
+        }
+    };
+
+    private final LocationListener locationListener = new LocationListener() {
+        @Override
+        public void onLocationChanged(Location location) {
+            if (location == null || released) return;
+            handleLocation(location);
+        }
+
+        @Override
+        public void onStatusChanged(String provider, int status, Bundle extras) {
+        }
+
+        @Override
+        public void onProviderEnabled(String provider) {
+            if (!LocationManager.GPS_PROVIDER.equals(provider) || !started || released) return;
+            lastFixElapsedMs = -1L;
+            state = STATE_ACQUIRING;
+            speedKmh = 0f;
+            notifyUpdated();
+        }
+
+        @Override
+        public void onProviderDisabled(String provider) {
+            if (!LocationManager.GPS_PROVIDER.equals(provider) || released) return;
+            state = STATE_GPS_OFF;
+            speedKmh = 0f;
+            notifyUpdated();
+        }
+    };
+
+    public GpsMonitor(Context context) {
+        this.context = context.getApplicationContext();
+    }
+
+    public void setListener(Listener listener) {
+        this.listener = listener;
+    }
+
+    public void start() {
+        if (started || released) return;
+        started = true;
+
+        if (!hasFineLocationPermission()) {
+            state = STATE_GPS_OFF;
+            speedKmh = 0f;
+            notifyUpdated();
+            return;
+        }
+
+        locationManager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+        if (locationManager == null) {
+            state = STATE_GPS_OFF;
+            speedKmh = 0f;
+            notifyUpdated();
+            return;
+        }
+
+        boolean gpsEnabled = false;
+        try {
+            gpsEnabled = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to query GPS provider state: " + e.getMessage());
+        }
+
+        state = gpsEnabled ? STATE_ACQUIRING : STATE_GPS_OFF;
+        speedKmh = 0f;
+        try {
+            locationManager.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    MIN_UPDATE_INTERVAL_MS,
+                    0f,
+                    locationListener,
+                    Looper.getMainLooper()
+            );
+        } catch (SecurityException e) {
+            state = STATE_GPS_OFF;
+            Log.w(TAG, "GPS permission denied: " + e.getMessage());
+            notifyUpdated();
+            return;
+        } catch (Exception e) {
+            state = STATE_GPS_OFF;
+            Log.w(TAG, "Unable to request GPS updates: " + e.getMessage());
+            notifyUpdated();
+            return;
+        }
+
+        mainHandler.removeCallbacks(watchdogRunnable);
+        mainHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS);
+        notifyUpdated();
+    }
+
+    private void handleLocation(Location location) {
+        long now = SystemClock.elapsedRealtime();
+        long dtMs = lastFixElapsedMs >= 0L ? (now - lastFixElapsedMs) : 0L;
+        lastFixElapsedMs = now;
+
+        float deltaM = 0f;
+        if (lastLocation != null) {
+            float d = lastLocation.distanceTo(location);
+            if (!Float.isNaN(d) && d >= 0f && d < MAX_SEGMENT_M) {
+                deltaM = d;
+            }
+        }
+
+        float kmh;
+        if (location.hasSpeed()) {
+            kmh = location.getSpeed() * 3.6f;
+        } else if (lastLocation != null && dtMs >= 500L && dtMs <= SIGNAL_LOSS_TIMEOUT_MS) {
+            kmh = (deltaM / (dtMs / 1000.0f)) * 3.6f;
+        } else {
+            kmh = 0f;
+        }
+
+        if (Float.isNaN(kmh) || kmh < SPEED_NOISE_FLOOR_KMH) {
+            speedKmh = 0f;
+            state = STATE_PARKED;
+        } else {
+            speedKmh = kmh;
+            state = STATE_DRIVING;
+            if (tripStartElapsedMs < 0L) {
+                tripStartElapsedMs = now;
+            }
+            if (deltaM >= MIN_SEGMENT_M) {
+                tripKm += deltaM / 1000.0f;
+            }
+        }
+
+        lastLocation = location;
+        notifyUpdated();
+    }
+
+    public void resetTrip() {
+        tripKm = 0f;
+        tripStartElapsedMs = -1L;
+        lastLocation = null;
+        notifyUpdated();
+    }
+
+    public void release() {
+        released = true;
+        started = false;
+        mainHandler.removeCallbacks(watchdogRunnable);
+        if (locationManager != null) {
+            try {
+                locationManager.removeUpdates(locationListener);
+            } catch (Exception ignored) {
+            }
+            locationManager = null;
+        }
+        listener = null;
+    }
+
+    public int getState() {
+        return state;
+    }
+
+    public float getSpeedKmh() {
+        return speedKmh;
+    }
+
+    public float getTripKm() {
+        return tripKm;
+    }
+
+    public int getTripMinutes() {
+        if (tripStartElapsedMs < 0L) return 0;
+        long elapsedMs = Math.max(0L, tripReferenceElapsedMs() - tripStartElapsedMs);
+        return (int) (elapsedMs / 60000L);
+    }
+
+    public int getAvgSpeedKmh() {
+        if (tripStartElapsedMs < 0L) return 0;
+        long elapsedMs = Math.max(0L, tripReferenceElapsedMs() - tripStartElapsedMs);
+        if (elapsedMs < AVG_SPEED_MIN_ELAPSED_MS) {
+            return state == STATE_DRIVING ? Math.round(speedKmh) : 0;
+        }
+        float hours = elapsedMs / 3600000.0f;
+        return Math.round(tripKm / hours);
+    }
+
+    private long tripReferenceElapsedMs() {
+        if (state == STATE_SIGNAL_LOST && lastFixElapsedMs >= 0L) {
+            return lastFixElapsedMs;
+        }
+        return SystemClock.elapsedRealtime();
+    }
+
+    private boolean hasFineLocationPermission() {
+        try {
+            return context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void notifyUpdated() {
+        Listener l = listener;
+        if (l != null) {
+            l.onGpsUpdated();
+        }
+    }
+}

@@ -1,0 +1,223 @@
+/// Tests for the App library screen (`packages/core/app_library.blood`).
+namespace core
+
+@derive(Copy, Eq)
+enum AppLibTestMsg {
+    Back
+    CycleFilter
+    Launch { app: graphite.AppId }
+}
+
+struct AppLibTestState {
+    category: AppCategory = AppCategory.All
+    back_count: i32 = 0
+    filter_count: i32 = 0
+    launch_count: i32 = 0
+    launched: Option<graphite.AppId> = .None
+}
+
+fn app_lib_test_on(
+    mut s: AppLibTestState,
+    move msg: AppLibTestMsg,
+    move cmds: ui.Cmds<AppLibTestMsg>,
+) -> ui.Cmds<AppLibTestMsg> {
+    match move msg {
+        AppLibTestMsg.Back => s.back_count += 1
+        AppLibTestMsg.CycleFilter => {
+            s.filter_count += 1
+            s.category = next_app_category(s.category)
+        }
+        AppLibTestMsg.Launch { app } => {
+            s.launch_count += 1
+            s.launched = .Some(app)
+        }
+    }
+    cmds
+}
+
+fn app_lib_click_at(
+    mut sc: ui.Scene<AppLibTestMsg>,
+    mut s: AppLibTestState,
+    x: f32,
+    y: f32,
+) {
+    sc.input_with(mut s, ui.Input.Down { x, y }, draw_app_lib_test, app_lib_test_on)
+    sc.input_with(mut s, ui.Input.Up { x, y }, draw_app_lib_test, app_lib_test_on)
+}
+
+fn app_lib_center_of(sc: ui.Scene<AppLibTestMsg>, id: ui.Id) -> (f32, f32) {
+    match sc.rect_of(id) {
+        .Some(r) => (r.x + r.w * 0.5, r.y + r.h * 0.5)
+        .None => (-1.0, -1.0)
+    }
+}
+
+fn draw_app_lib_test(s: AppLibTestState, mut v: ui.View<AppLibTestMsg>) {
+    draw_app_library(
+        mut v,
+        "app_lib",
+        s.category,
+        AppLibTestMsg.Back,
+        AppLibTestMsg.CycleFilter,
+        |app| AppLibTestMsg.Launch { app },
+    )
+}
+
+fn tile_id_for(row: u64, id: graphite.AppId) -> ui.Id {
+    ui.key("app_lib")
+        .child("grid")
+        .child(row_key_for(row))
+        .child(graphite.app_key_name(id))
+}
+
+test "apps_for_category returns alphabetical order and partitions all 12 apps" {
+    let all = apps_for_category(AppCategory.All)
+    assert all.len() == 12u64
+    let expected: [graphite.AppId; 12] = [
+        graphite.AppId.Calendar,
+        graphite.AppId.CarPlay,
+        graphite.AppId.Clock,
+        graphite.AppId.Equalizer,
+        graphite.AppId.Files,
+        graphite.AppId.Gallery,
+        graphite.AppId.Maps,
+        graphite.AppId.Music,
+        graphite.AppId.NewPipe,
+        graphite.AppId.Settings,
+        graphite.AppId.Terminal,
+        graphite.AppId.YouTube,
+    ]
+    let i: i32 = 0
+    while i < 12 {
+        assert all[i.to_u64()] == expected[i.to_u64()]
+        i += 1
+    }
+
+    let media = apps_for_category(AppCategory.Media)
+    let utils = apps_for_category(AppCategory.Utilities)
+    assert media.len() == 5u64
+    assert utils.len() == 7u64
+    assert media.len() + utils.len() == all.len()
+
+    // Ensure every app appears in exactly one category.
+    let k: i32 = 0
+    while k < 12 {
+        let target = all[k.to_u64()]
+        let hits: i32 = 0
+        let m: i32 = 0
+        while m.to_u64() < media.len() {
+            if media[m.to_u64()] == target { hits += 1 }
+            m += 1
+        }
+        let u: i32 = 0
+        while u.to_u64() < utils.len() {
+            if utils[u.to_u64()] == target { hits += 1 }
+            u += 1
+        }
+        assert hits == 1
+        k += 1
+    }
+
+    assert app_category_label(AppCategory.All) == "Search apps"
+    assert app_category_label(AppCategory.Media) == "Media"
+    assert app_category_label(AppCategory.Utilities) == "Utilities"
+    assert next_app_category(AppCategory.All) == AppCategory.Media
+    assert next_app_category(AppCategory.Media) == AppCategory.Utilities
+    assert next_app_category(AppCategory.Utilities) == AppCategory.All
+}
+
+test "app library renders all 12 tiles in 2x6 grid with dimensions and dispatches clicks" {
+    let sc: ui.Scene<AppLibTestMsg> = ui.Scene.open(512u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = DashText.new()
+    let s = AppLibTestState {}
+
+    sc.step_with(s, mut sh, text, draw_app_lib_test)
+    assert sh.strokes > 0u64
+
+    let root_id = ui.key("app_lib")
+    match sc.rect_of(root_id) {
+        .Some(r) => {
+            assert r.w == 1024.0
+            assert r.h == 600.0
+        }
+        .None => assert false
+    }
+
+    let hdr_id = root_id.child("hdr")
+    let filter_id = hdr_id.child("filter")
+    match sc.rect_of(filter_id) {
+        .Some(r) => {
+            assert r.w == APP_LIB_FILTER_W
+            assert r.h == APP_LIB_FILTER_H
+        }
+        .None => assert false
+    }
+
+    // Verify all 12 tiles render at 112px icon size and dispatch launch clicks.
+    let all = apps_for_category(AppCategory.All)
+    let i: i32 = 0
+    while i < 12 {
+        let id = all[i.to_u64()]
+        let row = i.to_u64() / APP_LIB_COLS
+        let tid = tile_id_for(row, id)
+        let icon_id = tid.child("icon")
+        match sc.rect_of(icon_id) {
+            .Some(r) => {
+                assert r.w == APP_LIB_TILE_SIZE
+                assert r.h == APP_LIB_TILE_SIZE
+            }
+            .None => assert false
+        }
+        let (ax, ay) = app_lib_center_of(sc, icon_id)
+        app_lib_click_at(mut sc, mut s, ax, ay)
+        assert s.launched == .Some(id)
+        sc.step_with(s, mut sh, text, draw_app_lib_test)
+        i += 1
+    }
+    assert s.launch_count == 12
+
+    // Verify back button dispatches cleanly.
+    let back_id = hdr_id.child("left").child("back")
+    let (bx, by) = app_lib_center_of(sc, back_id)
+    app_lib_click_at(mut sc, mut s, bx, by)
+    assert s.back_count == 1
+}
+
+test "app library filter pill cycles categories and filters grid tiles" {
+    let sc: ui.Scene<AppLibTestMsg> = ui.Scene.open(512u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let text = DashText.new()
+    let s = AppLibTestState {}
+
+    sc.step_with(s, mut sh, text, draw_app_lib_test)
+    let filter_id = ui.key("app_lib").child("hdr").child("filter")
+
+    // Cycle All -> Media (5 tiles, single row).
+    let (fx, fy) = app_lib_center_of(sc, filter_id)
+    app_lib_click_at(mut sc, mut s, fx, fy)
+    assert s.filter_count == 1
+    assert s.category == AppCategory.Media
+    sc.step_with(s, mut sh, text, draw_app_lib_test)
+
+    assert sc.rect_of(tile_id_for(0u64, graphite.AppId.Music)) is .Some
+    assert sc.rect_of(tile_id_for(0u64, graphite.AppId.YouTube)) is .Some
+    assert sc.rect_of(tile_id_for(0u64, graphite.AppId.Settings)) is .None
+
+    // Cycle Media -> Utilities (7 tiles across 2 rows).
+    app_lib_click_at(mut sc, mut s, fx, fy)
+    assert s.filter_count == 2
+    assert s.category == AppCategory.Utilities
+    sc.step_with(s, mut sh, text, draw_app_lib_test)
+
+    assert sc.rect_of(tile_id_for(0u64, graphite.AppId.Settings)) is .Some
+    assert sc.rect_of(tile_id_for(1u64, graphite.AppId.Terminal)) is .Some
+    assert sc.rect_of(tile_id_for(0u64, graphite.AppId.Music)) is .None
+
+    // Cycle Utilities -> All (12 tiles).
+    app_lib_click_at(mut sc, mut s, fx, fy)
+    assert s.filter_count == 3
+    assert s.category == AppCategory.All
+    sc.step_with(s, mut sh, text, draw_app_lib_test)
+    assert sc.rect_of(tile_id_for(1u64, graphite.AppId.YouTube)) is .Some
+}

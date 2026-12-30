@@ -1,0 +1,234 @@
+/// App library screen built on Graphite tokens and `app_key`.
+namespace core
+
+pub const APP_LIB_COLS: u64 = 6u64
+pub const APP_LIB_TILE_SIZE: f32 = 112.0
+pub const APP_LIB_TILE_GAP: f32 = 12.0
+pub const APP_LIB_ROW_GAP: f32 = 36.0
+pub const APP_LIB_COL_GAP: f32 = 28.0
+pub const APP_LIB_FILTER_W: f32 = 224.0
+pub const APP_LIB_FILTER_H: f32 = 48.0
+pub const APP_LIB_FILTER_ICON_SIZE: f32 = 20.0
+
+@derive(Copy, Eq, Hash, Show)
+pub enum AppCategory {
+    All
+    Media
+    Utilities
+}
+
+/// Cycles `All -> Media -> Utilities -> All` for keyboard-free touchscreen filtering.
+pub fn next_app_category(cat: AppCategory) -> AppCategory {
+    match cat {
+        AppCategory.All => AppCategory.Media
+        AppCategory.Media => AppCategory.Utilities
+        AppCategory.Utilities => AppCategory.All
+    }
+}
+
+/// Label displayed inside the header search/filter pill.
+pub fn app_category_label(cat: AppCategory) -> str {
+    match cat {
+        AppCategory.All => "Search apps"
+        AppCategory.Media => "Media"
+        AppCategory.Utilities => "Utilities"
+    }
+}
+
+/// Returns apps for `cat` in alphabetical order.
+pub fn apps_for_category(cat: AppCategory) -> Vec<graphite.AppId> {
+    let apps: Vec<graphite.AppId> = Vec.with_capacity<graphite.AppId>(12u64)
+    match cat {
+        AppCategory.All => {
+            apps.push(graphite.AppId.Calendar)
+            apps.push(graphite.AppId.CarPlay)
+            apps.push(graphite.AppId.Clock)
+            apps.push(graphite.AppId.Equalizer)
+            apps.push(graphite.AppId.Files)
+            apps.push(graphite.AppId.Gallery)
+            apps.push(graphite.AppId.Maps)
+            apps.push(graphite.AppId.Music)
+            apps.push(graphite.AppId.NewPipe)
+            apps.push(graphite.AppId.Settings)
+            apps.push(graphite.AppId.Terminal)
+            apps.push(graphite.AppId.YouTube)
+        }
+        AppCategory.Media => {
+            apps.push(graphite.AppId.Equalizer)
+            apps.push(graphite.AppId.Gallery)
+            apps.push(graphite.AppId.Music)
+            apps.push(graphite.AppId.NewPipe)
+            apps.push(graphite.AppId.YouTube)
+        }
+        AppCategory.Utilities => {
+            apps.push(graphite.AppId.Calendar)
+            apps.push(graphite.AppId.CarPlay)
+            apps.push(graphite.AppId.Clock)
+            apps.push(graphite.AppId.Files)
+            apps.push(graphite.AppId.Maps)
+            apps.push(graphite.AppId.Settings)
+            apps.push(graphite.AppId.Terminal)
+        }
+    }
+    apps
+}
+
+priv fn draw_search_icon<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    size: f32,
+    color: ui.Color,
+) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s: f32 = size / 24.0
+        let st = ui.canvas.StrokeStyle {
+            width: 2.0 * s
+            ink: color
+            caps: ui.CAP_ROUND
+        }
+        c.arc(ui.canvas.Pt.new(10.5 * s, 10.5 * s), 6.2 * s, 0.0, 6.2831855, st)
+        c.line(ui.canvas.Pt.new(15.2 * s, 15.2 * s), ui.canvas.Pt.new(19.8 * s, 19.8 * s), st)
+    }
+}
+
+priv fn row_key_for(row: u64) -> str {
+    match row {
+        0u64 => "row_0"
+        1u64 => "row_1"
+        _ => "row_${row}"
+    }
+}
+
+/// Full-screen `1024×600` App library view with category filter pill and 6-column app grid.
+pub fn draw_app_library<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    category: AppCategory,
+    on_back: Msg,
+    on_cycle_filter: Msg,
+    on_launch: |graphite.AppId| -> Msg,
+) {
+    let root_st = v.style(ui.Style {
+        bg: .Some(graphite.c_base())
+        pad: ui.Insets {
+            left: graphite.SPACE_EDGE
+            top: 18.0
+            right: graphite.SPACE_EDGE
+            bottom: graphite.SPACE_EDGE
+        }
+    })
+    let label_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: graphite.font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+
+    let is_filtered = !(category is AppCategory.All)
+    let cat_label = app_category_label(category)
+    let icon_fg = if is_filtered { graphite.c_ink() } else { graphite.c_muted() }
+    let text_fg = if is_filtered { graphite.c_ink() } else { graphite.c_quiet() }
+    let pill_st = v.style(ui.Style {
+        bg: .Some(graphite.c_panel())
+        pressed_bg: .Some(graphite.c_raised())
+        border_w: 1.0
+        border: .Some(graphite.c_line_subtle())
+        radius: graphite.RADIUS_CONTROL
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    let filter_lbl_st = v.style(ui.Style {
+        color: .Some(text_fg)
+        font: graphite.font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(graphite.c_ink())
+        font: graphite.font_heading()
+        text_trim: ui.TextTrim.Cap
+    })
+    let apps = apps_for_category(category)
+    let count = apps.len()
+    let row_count = (count + APP_LIB_COLS - 1u64) / APP_LIB_COLS
+
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.row(
+            "hdr",
+            ui.Box {
+                w: .Fill
+                h: .Fixed { pt: graphite.HEADER_HEIGHT }
+                align: .Center
+                justify: .SpaceBetween
+            },
+        ) { mut v =>
+            v.row("left", ui.Box { w: .Hug, h: .Hug, gap: graphite.SPACE_GAP, align: .Center }) { mut v =>
+                graphite.back_button(mut v, "back", on_back.clone())
+                v.text("title", "App library", title_st)
+            }
+            v.row(
+                "filter",
+                ui.Box {
+                    w: .Fixed { pt: APP_LIB_FILTER_W }
+                    h: .Fixed { pt: APP_LIB_FILTER_H }
+                    gap: 10.0
+                    align: .Center
+                    justify: .Start
+                    style: pill_st
+                },
+            ) { mut v =>
+                v.on_click(on_cycle_filter.clone())
+                draw_search_icon(mut v, "ic", APP_LIB_FILTER_ICON_SIZE, icon_fg)
+                v.text("lbl", cat_label, filter_lbl_st)
+            }
+        }
+
+        v.col(
+            "grid",
+            ui.Box {
+                w: .Fill
+                h: .Fill
+                gap: APP_LIB_ROW_GAP
+                align: .Center
+                justify: .Center
+            },
+        ) { mut v =>
+            let r: i32 = 0
+            while r.to_u64() < row_count {
+                let ru = r.to_u64()
+                v.row(
+                    row_key_for(ru),
+                    ui.Box {
+                        w: .Hug
+                        h: .Hug
+                        gap: APP_LIB_COL_GAP
+                        align: .Start
+                        justify: .Center
+                    },
+                ) { mut v =>
+                    let c: i32 = 0
+                    while c.to_u64() < APP_LIB_COLS {
+                        let idx = ru * APP_LIB_COLS + c.to_u64()
+                        if idx < count {
+                            let id = apps[idx]
+                            let tile_key = graphite.app_key_name(id)
+                            let label = graphite.app_label(id)
+                            let launch_msg = on_launch(id)
+                            v.col(
+                                tile_key,
+                                ui.Box {
+                                    w: .Fixed { pt: APP_LIB_TILE_SIZE }
+                                    h: .Hug
+                                    gap: APP_LIB_TILE_GAP
+                                    align: .Center
+                                },
+                            ) { mut v =>
+                                graphite.app_key(mut v, "icon", id, APP_LIB_TILE_SIZE, launch_msg.clone())
+                                v.text("lbl", label, label_st)
+                            }
+                        }
+                        c += 1
+                    }
+                }
+                r += 1
+            }
+        }
+    }
+}
