@@ -1,4 +1,6 @@
-# NWD / GOC / ZLink 5 Protocol Reference
+# K2001N protocol reference
+
+[Overview](../README.md) · [Architecture](architecture.md) · [Build and test](build.md)
 
 This reference describes the stock Bluetooth, CarPlay and MCU interfaces on K2001N head units with the Allwinner T3. It is based on analysis of the stock `bt-service`, `zlink`, `launcher`, `kernel-service` and `radio-service` APKs. Firmware variants may differ.
 
@@ -6,7 +8,7 @@ This reference describes the stock Bluetooth, CarPlay and MCU interfaces on K200
 
 ## 1. GOC Bluetooth
 
-### 1.1 Transport map (important)
+### 1.1 Transport map
 
 The three Unix sockets in `/dev/socket` are **audio/control pipes for the GOC audio bridge**, not the Bluetooth command channel. `bt-service` opens them as a client:
 
@@ -23,7 +25,7 @@ The three Unix sockets in `/dev/socket` are **audio/control pipes for the GOC au
 - `bt_module = 1` -> `QualcommBC03Feature`: standard Android Bluetooth APIs/profiles.
 - The `AtPlusBC03Feature` (AT+ over `/dev/ttyS0`) exists in the APK but is **not instantiated** by `BtFeatureFactory`.
 
-Implication for Blood: **do not expect to send BT AT commands to `goc_control`**. `PlayerService` only reads from `goc_control` and never writes to it in the decompiled code. Control Bluetooth by binding `com.bt.bc03.BTService`, by broadcasting the `com.nwd.*` / `com.bt.*` intents below, or by opening `/dev/goc_serial` directly **only if you stop/replace `bt-service`** (two readers on the UART will conflict).
+Implication for Vuelta: **do not expect to send BT AT commands to `goc_control`**. `PlayerService` only reads from `goc_control` and never writes to it in the decompiled code. Control Bluetooth by binding `com.bt.bc03.BTService`, by broadcasting the `com.nwd.*` / `com.bt.*` intents below, or by opening `/dev/goc_serial` directly **only if you stop/replace `bt-service`** (two readers on the UART will conflict).
 
 ### 1.2 `goc_control` audio-bridge commands
 
@@ -179,7 +181,7 @@ Framing:
 | Volume | `AT+VS=<0..15>`, `AT+VS` (query), `AT+VSA`, `AT+VSH` | `VS=<a2dpVol>,<hfpVol>`, `VSA=<n>`, `VSH=<n>` |
 | Call effect | `AT+EC=<0..2>` / `AT+EC` | `EC=<level>` |
 
-### 1.5 Higher-level Bluetooth Android interfaces (recommended for Blood)
+### 1.5 Higher-level Bluetooth Android interfaces (recommended for Vuelta)
 
 Service:
 - Component `com.bt.bc03/com.bt.bc03.BTService`, action `com.bt.ACTION_START_SERVICE`.
@@ -252,7 +254,7 @@ Stock launcher integration:
 - Launcher `LogicManager` launches `com.zjinnova.zlink / com.zjinnova.android.zlink.features.main.MainActivity` for the "PhoneLink" action when `phone_connect_style == 3`.
 - Home widget button 44 and app open events use `com.zjinnova.zlink#com.zjinnova.android.zlink.features.main.MainActivity`.
 
-For Blood: launch/foreground with an explicit intent to `com.zjinnova.zlink` / `com.zjinnova.android.zlink.features.main.MainActivity` (or action `zjinnova.android.intent.action.ZLINK_MAIN`). Because it is `singleTask`, relaunching brings the existing task to front without recreating the CarPlay session. `CarPlayActivity` is `singleTask` and exported, but `enabled=false` by default, so prefer `MainActivity` unless you have verified `CarPlayActivity` is enabled on the device.
+For Vuelta: launch/foreground with an explicit intent to `com.zjinnova.zlink` / `com.zjinnova.android.zlink.features.main.MainActivity` (or action `zjinnova.android.intent.action.ZLINK_MAIN`). Because it is `singleTask`, relaunching brings the existing task to front without recreating the CarPlay session. `CarPlayActivity` is `singleTask` and exported, but `enabled=false` by default, so prefer `MainActivity` unless you have verified `CarPlayActivity` is enabled on the device.
 
 ### 2.2 Keeping ZLink warm / background behavior
 
@@ -263,10 +265,10 @@ Native `libzjL10001.so` contains a watchdog/launcher path that:
   - `am broadcast -a "zjinnova.android.intent.action.START_DAEMON_SERVICE" --include-stopped-packages`
 - Logs `wake_up_apk service`, `wait_apk_living`, `out=%s, not found zlink apk`.
 
-Practical approach for Blood:
+Practical approach for Vuelta:
 1. Never call `am force-stop com.zjinnova.zlink` or kill its process; that destroys the CarPlay session and requires a full restart.
-2. Switch away by launching Blood's own activity/home; do not finish ZLink's task. Relaunch `MainActivity` (singleTask) to foreground it again instantly.
-3. If Blood runs as a privileged/system app, optionally start `DaemonService` via action `zjinnova.android.intent.action.ZLINK_SERVICE` or send `zjinnova.android.intent.action.START_DAEMON_SERVICE`; note the manifest permissions (`zjinnova.android.permission.ZLINK_SERVICE` / `SERVICE_ADMIN`) — normal third-party apps cannot start these unless holding the permission (stock system apps can).
+2. Switch away by launching Vuelta's own activity/home; do not finish ZLink's task. Relaunch `MainActivity` (singleTask) to foreground it again instantly.
+3. If Vuelta runs as a privileged/system app, optionally start `DaemonService` via action `zjinnova.android.intent.action.ZLINK_SERVICE` or send `zjinnova.android.intent.action.START_DAEMON_SERVICE`; note the manifest permissions (`zjinnova.android.permission.ZLINK_SERVICE` / `SERVICE_ADMIN`) — normal third-party apps cannot start these unless holding the permission (stock system apps can).
 4. ZLink's own native watchdog will re-wake its APK service when the process disappears, but it cannot restore a live session once killed; "warm" means keep the process alive in background, not restart it on demand.
 5. Optional low-memory hint: ZLink manifest uses `largeHeap="true"`, `resizeableActivity="false"`, foreground `DaemonService` (`stopWithTask="true"`), so avoid stopping its service.
 
@@ -352,7 +354,7 @@ MCU/CAN/panel key
 
 `KeyRuleConfig.xml` (kernel-service asset) maps panel keys to app IDs: 4->Radio, 11->GPS, 3->DVD, 10->BT, 8->Settings, 9->Launcher, 23->MODE loop, 1->Tone/voice, 30->EQ, 67/68->DVD SD/USB, 69->TV, 70->AUX, 71->CAN settings, 74->Time. `ARM_VOLUME_TYPE` (`Settings.System` key `nwd_arm_volume_type`) bitmask tells whether ARM/BT/video sources are "NWD media" eligible for ARM volume mixing: bit 1 = music, bit 2 = video, bit 4 = BT A2DP.
 
-For Blood: register a receiver for `com.nwd.action.ACTION_KEY_VALUE` and read `extra_key_value` (byte) / `extra_key_type` (byte). Note that stock `launcher`, `radio-service`, `bt-service`, and `MCUKeyReceiver` also listen; if Blood replaces the launcher/source UI, avoid double-handling by checking current source or key type, and be aware of the stock media-key bridge behavior described above. During Bluetooth calls `A2DPManager` suppresses media commands; during CarPlay calls the kernel intercepts call keys and sends them to ZLink instead.
+For Vuelta: register a receiver for `com.nwd.action.ACTION_KEY_VALUE` and read `extra_key_value` (byte) / `extra_key_type` (byte). Note that stock `launcher`, `radio-service`, `bt-service`, and `MCUKeyReceiver` also listen; if Vuelta replaces the launcher/source UI, avoid double-handling by checking current source or key type, and be aware of the stock media-key bridge behavior described above. During Bluetooth calls `A2DPManager` suppresses media commands; during CarPlay calls the kernel intercepts call keys and sends them to ZLink instead.
 
 ### 3.2 Volume
 
@@ -380,7 +382,7 @@ Stock NWD path is **not** plain `AudioManager` UI control:
    - `bt-service PlayerService` uses custom framework method `AudioManager.setNwdStreamVolume(stream, volume, flags)` (stream 2 ring and stream 0 voice, level 15) at incoming-call start.
    - `bt-service BTManager` sets BT audio level via reflection `android.os.Hardware.setaudiolevel(int)`.
 
-Recommendation for Blood: use the SettingFeature Binder (`setAudioParam(14, value)` and `registAudioCallback`) for system volume to stay consistent with the NWD overlay and MCU/CAN behavior. Standard `AudioManager.adjustStreamVolume(STREAM_MUSIC, ...)` may change media loudness but bypasses NWD volume UI/MCU state — verify on the target T3 ROM whether both are linked.
+Recommendation for Vuelta: use the SettingFeature Binder (`setAudioParam(14, value)` and `registAudioCallback`) for system volume to stay consistent with the NWD overlay and MCU/CAN behavior. Standard `AudioManager.adjustStreamVolume(STREAM_MUSIC, ...)` may change media loudness but bypasses NWD volume UI/MCU state — verify on the target T3 ROM whether both are linked.
 
 ### 3.3 Brightness / backlight
 
@@ -398,9 +400,9 @@ No use of standard `Settings.System.SCREEN_BRIGHTNESS` was found in any decompil
 
 3. **Backlight key**: MCU key value 81 (`BACK_LIGHT_ADJUST`) reaches the key broadcast path; actual brightness UI/consumer was not in the decompiled launcher sources.
 
-Recommendation for Blood: target the same path the ROM uses by platform. On Platform 2 use the `com.nwd.ACTION_SET_DISYPLAY` broadcast; otherwise call `android.os.Hardware.setLcdBrightness(int)` via JNI/reflection (or `SettingFeature.setDayBackLight` if you bind the settings service). Verify on the T3 device which platform branch is active (the stock factory logs `getBrightness` after calling `Hardware.getLcdBrightness`; if it returns a real value, the Hardware path is live).
+Recommendation for Vuelta: target the same path the ROM uses by platform. On Platform 2 use the `com.nwd.ACTION_SET_DISYPLAY` broadcast; otherwise call `android.os.Hardware.setLcdBrightness(int)` via JNI/reflection (or `SettingFeature.setDayBackLight` if you bind the settings service). Verify on the T3 device which platform branch is active (the stock factory logs `getBrightness` after calling `Hardware.getLcdBrightness`; if it returns a real value, the Hardware path is live).
 
-### 3.4 Other related kernel broadcasts for Blood
+### 3.4 Other related kernel broadcasts for Vuelta
 
 - `com.nwd.action.ACTION_MCU_STATE_CHANGE` — extra `extra_mcu_state` (byte: 0 off/sleep, 1 ACC on, 2 power off?, 3 ACC off/delay; stock treats 0 off, 1 on, 3 delay shutdown). BT toggles module power on 0/1, disconnects HFP on state 3 delay, reconnects on state 1 after CarPlay disconnect.
 - `com.nwd.kernel.service.KernelService` action for binding kernel AIDL `com.nwd.kernel.aidl.IKernelFeature` (descriptor `com.nwd.kernel.aidl.IKernelFeature`).
