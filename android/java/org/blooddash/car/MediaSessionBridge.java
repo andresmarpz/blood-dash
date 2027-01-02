@@ -22,7 +22,7 @@ import java.util.Map;
  * access is granted; Media source arbitration stays in Blood.
  */
 public class MediaSessionBridge {
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
 
     public interface Listener {
         void onMediaSessionChanged();

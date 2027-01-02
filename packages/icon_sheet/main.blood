@@ -1,4 +1,4 @@
-/// Visual icon sprite sheet & golden verification harness for `blood-dash`.
+/// Visual icon sprite sheet & golden verification harness for `Vuelta`.
 /// Renders EVERY vector icon in `graphite` and `core` at large inspection scale inside
 /// labeled, bordered cells so broken geometry, misaligned arrowheads, or clipped strokes
 /// are immediately visible.
@@ -280,7 +280,7 @@ priv fn draw_sheet(_m: SheetModel, mut v: ui.View<SheetMsg>) {
     let hdr_st = section_heading_style(mut v)
 
     v.col("sheet", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
-        v.text("title", "blood-dash · Vector Icon Sprite Sheet (44px)", title_st)
+        v.text("title", "Vuelta · Vector Icon Sprite Sheet (44px)", title_st)
 
         // Row 1 & 2: GraphiteIcon (21 icons)
         v.text("h_gi", "GraphiteIcon (buttons.blood)", hdr_st)
@@ -394,7 +394,7 @@ priv fn draw_sheet(_m: SheetModel, mut v: ui.View<SheetMsg>) {
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
         ui.app.run(
-            "Blood Dash · Icon Sprite Sheet",
+            "Vuelta · Icon Sprite Sheet",
             1460.0,
             780.0,
             SheetModel {},

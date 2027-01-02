@@ -25,7 +25,7 @@ import java.util.Map;
  * dash_notifs_begin / dash_notifs_push / dash_notifs_commit.
  */
 public class NotificationBridge extends NotificationListenerService {
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
     private static final Object LOCK = new Object();
     public static final int MAX_ENTRIES = 12;
     public static final int CMD_NOTIF_DISMISS = 5601;

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APK="$ROOT/build/blood-dash.apk"
+APK="$ROOT/build/vuelta.apk"
 COMPONENT="org.blooddash.car/.DashActivity"
 
 SERIAL="${ANDROID_SERIAL:-}"
@@ -13,11 +13,11 @@ usage() {
     cat <<EOF
 Usage: $(basename "$0") [-s SERIAL] [--set-home] [--no-build]
 
-Builds, installs and launches blood-dash on a connected head unit.
+Builds, installs and launches Vuelta on a connected head unit.
 
 Options:
-  -s SERIAL     Target a specific adb device (default: $ANDROID_SERIAL or the only device).
-  --set-home    Set Blood Dash as the default Home launcher.
+  -s SERIAL     Target a specific adb device (default: ANDROID_SERIAL or the only device).
+  --set-home    Set Vuelta as the default Home launcher.
   --no-build    Skip scripts/build-apk.sh and install the existing APK.
   -h, --help    Show this help.
 EOF
@@ -85,7 +85,7 @@ if [ "$SET_HOME" = 1 ]; then
             echo "Default Home launcher set to $COMPONENT"
         else
             echo "pm set-home-activity failed: $output" >&2
-            echo "warning: could not set default Home; choose Blood Dash under Settings > Home" >&2
+            echo "warning: could not set default Home; choose Vuelta under Settings > Home" >&2
         fi
     fi
 fi

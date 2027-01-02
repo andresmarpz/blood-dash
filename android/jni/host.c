@@ -12,7 +12,7 @@
 
 #include "core_wasm.h"
 
-#define TAG "BloodDash"
+#define TAG "Vuelta"
 
 /*
  * Mali-400 MP2 OpenGL ES 2.0 renderer consuming Blood `pkg/ui` FrameBuffers.

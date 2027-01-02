@@ -61,7 +61,7 @@ public class BluetoothBridge {
         void onBluetoothStateChanged();
     }
 
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
     private static final String GOC_SERIAL = "/dev/goc_serial";
     private static final String BC03_PACKAGE = "com.bt.bc03";
     private static final String BT_SERVICE_CLASS = "com.bt.bc03.BTService";

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fast native macOS 1024x600 preview runner for blood-dash.
+# Fast native macOS 1024x600 preview runner for Vuelta.
 # Usage:
 #   ./scripts/preview.sh               # Open interactive 1024x600 macOS Metal window
 #   ./scripts/preview.sh --snap [out]  # Render offscreen headless PNG (default build/preview.png)

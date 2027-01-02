@@ -1,4 +1,4 @@
-/// Native macOS 1024x600 desktop preview runner for `blood-dash`.
+/// Native macOS 1024x600 desktop preview runner for `Vuelta`.
 /// Run with: `blood run preview.main`
 /// Headless PNG render: `blood build preview.main -o build/preview && ./build/preview --headless-render build/preview.png --frames 4`
 namespace preview
@@ -6,7 +6,7 @@ namespace preview
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
         ui.app.run(
-            "Blood Dash (1024x600)",
+            "Vuelta (1024x600)",
             graphite.SCREEN_W,
             graphite.SCREEN_H,
             core.DashModel.new(),

@@ -43,7 +43,7 @@ public class AppManagerBridge {
     public static final int CMD_APP_TOGGLE_FAVORITE = 5505;
     public static final int ACTION_REPAIR_DEFAULT_HOME = 7410;
 
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
     private static final String PREFS_NAME = "blood_dash_apps";
     private static final String KEY_FAVORITES = "favorites";
     private static final String SELF_PACKAGE = "org.blooddash.car";
@@ -506,7 +506,7 @@ public class AppManagerBridge {
                     public void run() {
                         boolean isDefault = isDefaultHome();
                         if (isDefault) {
-                            notifyStatus("Default launcher set to Blood Dash");
+                            notifyStatus("Default launcher set to Vuelta");
                             Sink s = sink;
                             if (s != null) s.onDefaultHomeChanged(true);
                         } else {
@@ -517,7 +517,7 @@ public class AppManagerBridge {
                             } catch (Exception e) {
                                 Log.w(TAG, "Unable to open Home settings: " + e.getMessage());
                             }
-                            notifyStatus("Select Blood Dash as Home app");
+                            notifyStatus("Select Vuelta as Home app");
                             Sink s = sink;
                             if (s != null) s.onDefaultHomeChanged(false);
                         }

@@ -63,7 +63,7 @@ public class HardwareControl {
         void onAccOff();
     }
 
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
     private static final String PREFS_NAME = "blood_dash_hardware";
 
     public static final int CMD_SET_DATETIME = 5301;

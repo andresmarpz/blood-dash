@@ -36,7 +36,7 @@ public class ObdBridge {
         void onStatusMessage(String message);
     }
 
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
     private static final String ACTION_USB_PERMISSION = "org.blooddash.car.OBD_USB_PERMISSION";
 
     private static final int TEMP_UNKNOWN = -100;

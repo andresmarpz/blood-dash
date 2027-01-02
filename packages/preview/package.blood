@@ -1,6 +1,6 @@
 Package {
     name: "preview"
-    version: "0.1.0"
+    version: "1.0.0"
     entry: "preview.main"
     deps: [
         Dep { name: "core", allow_ffi: true },

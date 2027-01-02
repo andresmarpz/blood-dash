@@ -42,7 +42,7 @@ import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 public class DashActivity extends Activity {
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
 
     private static final int FONT_SLOTS = 3;
     private static final int FONT_W = 1024;

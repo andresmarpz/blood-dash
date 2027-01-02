@@ -24,7 +24,10 @@ while [ "$#" -gt 0 ]; do
             shift 2
             ;;
         --opt)
-            OPT_FLAG="$2"
+            case "${2:-}" in
+                -O3|-Os|-O2) OPT_FLAG="$2" ;;
+                *) echo "expected --opt -O3, -Os or -O2" >&2; exit 1 ;;
+            esac
             shift 2
             ;;
         *)
@@ -123,8 +126,8 @@ COMMON_FLAGS=(
 build_abi() {
     abi="$1"
     cc="$2"
-    objdir="$BUILD/obj/$abi"
-    libdir="$BUILD/lib/$abi"
+    objdir="$BUILD/obj/$abi/$OPT_FLAG"
+    libdir="$BUILD/lib/$abi/$OPT_FLAG"
     mkdir -p "$objdir" "$libdir"
 
     for src in wasm-rt-impl wasm-rt-mem-impl; do
@@ -205,12 +208,13 @@ KEYSTORE="$BUILD/debug.keystore"
 if [ ! -f "$KEYSTORE" ]; then
     "$KEYTOOL" -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android \
         -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=Blood Dash Debug,O=Blood Dash,C=US" >/dev/null 2>&1
+        -dname "CN=Vuelta Debug,O=Vuelta,C=US" >/dev/null 2>&1
 fi
 
-FINAL_APK="$BUILD/blood-dash.apk"
+FINAL_APK="$BUILD/vuelta.apk"
 BASE_APK="$BUILD/base.apk"
-"$AAPT2" link -o "$BASE_APK" \
+"$AAPT2" compile --dir "$ANDROID_DIR/res" -o "$BUILD/resources.zip"
+"$AAPT2" link -o "$BASE_APK" "$BUILD/resources.zip" \
     --manifest "$ANDROID_DIR/AndroidManifest.xml" \
     -I "$PLATFORM_JAR" \
     --min-sdk-version 25 --target-sdk-version 25
@@ -221,14 +225,14 @@ mkdir -p "$STAGE"
 cp "$DEX_DIR/classes.dex" "$STAGE/classes.dex"
 for abi in "${TARGET_ABIS[@]}"; do
     mkdir -p "$STAGE/lib/$abi"
-    cp "$BUILD/lib/$abi/libblood_dash.so" "$STAGE/lib/$abi/"
+    cp "$BUILD/lib/$abi/$OPT_FLAG/libblood_dash.so" "$STAGE/lib/$abi/"
 done
 if [ -d "$ASSETS_DIR" ]; then
     cp -R "$ASSETS_DIR" "$STAGE/assets"
 fi
 
-UNSIGNED="$BUILD/blood-dash-unsigned.apk"
-ALIGNED="$BUILD/blood-dash-aligned.apk"
+UNSIGNED="$BUILD/vuelta-unsigned.apk"
+ALIGNED="$BUILD/vuelta-aligned.apk"
 cp "$BASE_APK" "$UNSIGNED"
 ( cd "$STAGE" && zip -q -r -X "$UNSIGNED" . )
 "$ZIPALIGN" -f -p 4 "$UNSIGNED" "$ALIGNED"

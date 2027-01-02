@@ -551,7 +551,7 @@ pub fn eq_curve_pad<Msg: std.Clone>(
     }
 }
 
-/// Compact interactive 3-band EQ plot embedded inside the 06F Equalizer group card.
+/// Compact interactive 3-band EQ plot embedded inside the Equalizer group card.
 /// Dispatches on_change(band, db) with band in 0..=2 and db in -12..=+12.
 pub fn eq_curve_compact<Msg: std.Clone>(
     mut v: ui.View<Msg>,

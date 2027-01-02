@@ -39,7 +39,7 @@ import java.util.regex.Pattern;
  * All rendering, thresholds, unit conversion and formatting live in Blood.
  */
 public class SystemHealthBridge {
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
     public static final int ACTION_EXPORT_DIAGNOSTICS = 7710;
     public static final int ACTION_BACKUP_SETTINGS = 7711;
     public static final int ACTION_RESTORE_SETTINGS = 7712;
@@ -47,9 +47,9 @@ public class SystemHealthBridge {
     public static final int ACTION_APPLY_ZRAM = 7730;
     public static final int ACTION_AUTO_ZRAM_BASE = 7731;
     private static final long SAMPLE_INTERVAL_MS = 5000L;
-    private static final String BACKUP_FILENAME = "blood-dash-settings.json";
-    private static final String DIAG_PREFIX = "blood-dash-diag-";
-    private static final String DOWNLOAD_SUBDIR = "BloodDash";
+    private static final String BACKUP_FILENAME = "vuelta-settings.json";
+    private static final String DIAG_PREFIX = "vuelta-diag-";
+    private static final String DOWNLOAD_SUBDIR = "Vuelta";
 
     private static final String ADB_PROP = "service.adb.tcp.port";
     private static final String ADB_PORT = "5555";
@@ -732,7 +732,7 @@ public class SystemHealthBridge {
                     if (result == null) {
                         postStatus("Diagnostics export failed");
                     } else {
-                        postStatus(result.onUsb ? "Diagnostics saved to USB" : "Saved to Downloads/BloodDash");
+                        postStatus(result.onUsb ? "Diagnostics saved to USB" : "Saved to Downloads/Vuelta");
                     }
                 } catch (Throwable e) {
                     Log.w(TAG, "Diagnostics export failed: " + e.getMessage());
@@ -758,6 +758,7 @@ public class SystemHealthBridge {
                     int[] vals = hc.snapshotSettings();
                     JSONObject root = new JSONObject();
                     root.put("schema", 1);
+                    // Preserve the backup format identifier across product names.
                     root.put("app", "blood-dash");
                     root.put("saved_at", System.currentTimeMillis());
                     int n = Math.min(vals.length, SETTING_KEYS.length);
@@ -777,7 +778,7 @@ public class SystemHealthBridge {
                     } else {
                         postStatus(result.onUsb
                                 ? "Settings backed up to USB"
-                                : "Settings backed up to Downloads/BloodDash");
+                                : "Settings backed up to Downloads/Vuelta");
                     }
                 } catch (JSONException e) {
                     Log.w(TAG, "Settings backup encode failed: " + e.getMessage());
@@ -794,7 +795,9 @@ public class SystemHealthBridge {
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
-                File file = findExportFile(BACKUP_FILENAME);
+                File file = findExportFile(DOWNLOAD_SUBDIR, BACKUP_FILENAME);
+                // Backups made before the rename use the original directory and filename.
+                if (file == null) file = findExportFile("BloodDash", "blood-dash-settings.json");
                 if (file == null) {
                     postStatus("No backup file found");
                     return;
@@ -827,7 +830,7 @@ public class SystemHealthBridge {
     private String buildDiagnosticsText(Telemetry t) {
         StringBuilder sb = new StringBuilder(4096);
         SimpleDateFormat ts = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US);
-        sb.append("blood-dash diagnostics\n");
+        sb.append("Vuelta diagnostics\n");
         sb.append("Generated: ").append(ts.format(new Date())).append('\n');
         sb.append("Device: ").append(deviceInfo).append('\n');
         sb.append("Android / ABI: ").append(androidAbi).append('\n');
@@ -872,7 +875,7 @@ public class SystemHealthBridge {
         try {
             process = new ProcessBuilder(
                     "logcat", "-d", "-t", "400", "-s",
-                    "BloodDash:V", "AndroidRuntime:E", "libc:E")
+                    "Vuelta:V", "AndroidRuntime:E", "libc:E")
                     .redirectErrorStream(true)
                     .start();
             is = process.getInputStream();
@@ -970,7 +973,7 @@ public class SystemHealthBridge {
         return null;
     }
 
-    private File findExportFile(String filename) {
+    private File findExportFile(String subdir, String filename) {
         try {
             File usb = FilesBridge.getMountedUsbRoot();
             if (usb != null && usb.isDirectory()) {
@@ -985,7 +988,7 @@ public class SystemHealthBridge {
             File downloads = Environment.getExternalStoragePublicDirectory(
                     Environment.DIRECTORY_DOWNLOADS);
             if (downloads != null) {
-                File dir = new File(downloads, DOWNLOAD_SUBDIR);
+                File dir = new File(downloads, subdir);
                 if (isSafeChild(downloads, dir)) {
                     File candidate = new File(dir, filename);
                     if (isSafeChild(dir, candidate) && candidate.isFile() && candidate.canRead()) {

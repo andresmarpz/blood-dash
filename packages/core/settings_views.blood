@@ -2740,7 +2740,7 @@ priv fn draw_display_overview<Msg: std.Clone>(
         sv_toggle_row(
             mut v,
             "return_pill",
-            "Return to Dash button",
+            "Return to Vuelta button",
             pill_detail,
             props.return_pill_enabled,
             cb.on_toggle_return_pill.clone(),
@@ -3148,7 +3148,7 @@ pub fn draw_system_settings<Msg: std.Clone>(
         let outer = v.open_col("default_home", ui.Box { w: .Fill, h: .Hug })
         defer v.end(move outer)
         let r = v.open_row("row", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween })
-        let label = if props.default_home { "Default launcher: Blood Dash" } else { "Default launcher" }
+        let label = if props.default_home { "Default launcher: Vuelta" } else { "Default launcher" }
         let detail = if props.default_home { "" } else { "Another launcher is default" }
         sv_draw_copy(mut v, label, detail)
         if !props.default_home {
@@ -3952,7 +3952,7 @@ pub struct AboutSettingsProps {
     pub device: str = "K2001N · Allwinner T3"
     pub android: str = "Android 7.1.1 · API 25 · armeabi-v7a"
     pub kernel: str = "Linux 3.10.65"
-    pub app_version: str = "0.3.0"
+    pub app_version: str = "1.0.0"
     pub wifi_ip: str = "192.168.1.42"
     pub storage_free_tenths: i32 = 184
     pub storage_total_tenths: i32 = 320
@@ -4019,7 +4019,7 @@ pub fn draw_about_settings<Msg>(mut v: ui.View<Msg>, key: str, props: AboutSetti
         },
     ) { mut v =>
         v.col("header", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-            v.text("title", "blood-dash", title_st)
+            v.text("title", "Vuelta", title_st)
             v.text("version", "Version ${props.app_version}", version_st)
         }
 

@@ -30,7 +30,7 @@ public class GpsMonitor {
         void onGpsUpdated();
     }
 
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
     private static final String PREF_FILE = "blood_dash_gps";
     private static final String PREF_LAT_E5 = "last_lat_e5";
     private static final String PREF_LON_E5 = "last_lon_e5";

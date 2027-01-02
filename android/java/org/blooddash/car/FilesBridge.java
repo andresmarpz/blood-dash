@@ -50,7 +50,7 @@ public class FilesBridge {
     public static final int CMD_FILES_RENAME = 5511;
     public static final int ACTION_FILES_EJECT_USB = 7311;
 
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
     private static final Pattern VOLUME_ID_PATTERN = Pattern.compile("^[A-Za-z0-9:._,-]+$");
     private static final Pattern MOUNT_PATH_PATTERN = Pattern.compile("^/[A-Za-z0-9_./-]+$");
 

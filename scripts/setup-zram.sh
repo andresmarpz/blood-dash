@@ -17,7 +17,7 @@ Options:
   --disable        Disable ZRAM swap and reset its disksize to 0.
   --status         Show /dev/block/zram0, swap and swappiness state.
   --size-mb MB     ZRAM size in MB for --enable (default: 512).
-  -s SERIAL        Target a specific adb device (default: $ANDROID_SERIAL or the only device).
+  -s SERIAL        Target a specific adb device (default: ANDROID_SERIAL or the only device).
   -h, --help       Show this help.
 EOF
 }

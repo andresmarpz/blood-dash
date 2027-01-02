@@ -17,7 +17,7 @@ Options:
   --smarttube   Download and install the latest stable SmartTube APK.
   --youtube     Re-enable stock YouTube and minimal GMS; disable Play Store.
   --newpipe     Download and install the latest NewPipe release APK.
-  -s SERIAL     Target a specific adb device (default: $ANDROID_SERIAL or the only device).
+  -s SERIAL     Target a specific adb device (default: ANDROID_SERIAL or the only device).
   -h, --help    Show this help.
 EOF
 }

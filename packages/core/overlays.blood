@@ -1,7 +1,7 @@
 /// overlays: Bluetooth call top-bar banners, confirmation dialogs, and EQ preset picker.
 namespace core
 
-// ---------- 1. Call Banner (01C Incoming call / 01D Active call) ----------
+// ---------- 1. Call Banner ----------
 
 @derive(Copy, Eq, Hash, Show)
 pub enum CallState {
@@ -324,7 +324,7 @@ pub fn call_topbar_banner<Msg: std.Clone>(
     }
 }
 
-// ---------- 2. Confirmation Dialogs (01I, 01J, 05B, 03D) ----------
+// ---------- 2. Confirmation Dialogs ----------
 
 // Local dialog tokens matching `graphite.dialog` (`containers.blood`).
 // We build the modal frame with `open_col`/`open_row` because Blood 0.0.27's `[access]`
@@ -401,7 +401,7 @@ pub fn confirm_body(kind: ConfirmKind) -> str {
         ConfirmKind.ResetBtModule => "The Bluetooth module will restart and disconnect active phones."
         ConfirmKind.MotionLockOverride => "Controls that need attention are locked above 15 km/h. Unlock only when you are a passenger."
         ConfirmKind.EjectUsb => "USB storage will be unmounted. Close open files before removing the drive."
-        ConfirmKind.RestoreSettings => "Settings from blood-dash-settings.json will replace current audio, display and system preferences."
+        ConfirmKind.RestoreSettings => "The saved backup will replace current audio, display and system preferences."
         ConfirmKind.ClearObdDtcs => "Stored emissions fault codes will be erased from the engine control unit. Only do this when parked."
         ConfirmKind.ClearTrips => "All archived trips will be permanently removed."
         ConfirmKind.AppForceStop => "The app will be closed. Unsaved work in the app may be lost."
@@ -527,7 +527,7 @@ pub fn confirm_dialog<Msg: std.Clone>(
     overlay_scrim_band(mut v, "scrim_bottom", on_cancel.clone())
 }
 
-// ---------- 3. EQ Preset Picker Modal (06C EQ presets) ----------
+// ---------- 3. EQ Preset Picker Modal ----------
 
 pub struct EqPreset {
     pub name: str

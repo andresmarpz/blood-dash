@@ -1,4 +1,4 @@
-/// Tests for Return to Dash pill setting, Notification Center streaming,
+/// Tests for Return to Vuelta pill setting, Notification Center streaming,
 /// MediaSession arbitration, and prioritized actionable Toast/Event Queue.
 namespace core
 

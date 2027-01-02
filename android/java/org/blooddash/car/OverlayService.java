@@ -23,13 +23,13 @@ import android.view.ViewConfiguration;
 import android.view.WindowManager;
 
 /**
- * Thin Android WindowManager host for the cross-app "Return to Dash" pill.
+ * Thin Android WindowManager host for the cross-app "Return to Vuelta" pill.
  * Visibility, permission and arming decisions live in Blood; this service only
  * attaches a compact Graphite-styled non-focusable overlay while DashActivity is
  * in the background and detaches it cleanly in onDestroy().
  */
 public class OverlayService extends Service {
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
     private static final String PREFS = "blood_dash_overlay_pill";
     private static final String PREF_X = "pill_x";
     private static final String PREF_Y = "pill_y";
@@ -111,7 +111,7 @@ public class OverlayService extends Service {
             clampIntoBounds();
             return;
         }
-        int w = Math.round(96f * density);
+        int w = Math.round(104f * density);
         int h = Math.round(44f * density);
         int type = Build.VERSION.SDK_INT >= 26
                 ? TYPE_APPLICATION_OVERLAY_COMPAT
@@ -215,7 +215,7 @@ public class OverlayService extends Service {
             textPaint.setTextSize(15f * densityScaled);
             textPaint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
             textPaint.setTextAlign(Paint.Align.LEFT);
-            setContentDescription("Return to Dash");
+            setContentDescription("Return to Vuelta");
         }
 
         @Override
@@ -245,7 +245,7 @@ public class OverlayService extends Service {
             Paint.FontMetrics fm = textPaint.getFontMetrics();
             float tx = heightPx * 0.86f;
             float ty = heightPx * 0.5f - (fm.ascent + fm.descent) * 0.5f;
-            canvas.drawText("Dash", tx, ty, textPaint);
+            canvas.drawText("Vuelta", tx, ty, textPaint);
         }
 
         @Override
@@ -322,7 +322,7 @@ public class OverlayService extends Service {
                         | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 startActivity(intent);
             } catch (Throwable t) {
-                Log.w(TAG, "Unable to return to Dash: " + t.getMessage());
+                Log.w(TAG, "Unable to return to Vuelta: " + t.getMessage());
             }
         }
     }

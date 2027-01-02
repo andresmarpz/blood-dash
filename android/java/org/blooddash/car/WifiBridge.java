@@ -55,7 +55,7 @@ public class WifiBridge {
         void onWifiMessage(String message);
     }
 
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
     private static final String UNKNOWN_SSID = "<unknown ssid>";
     private static final int NO_DBM = -100;
 

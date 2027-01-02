@@ -1,5 +1,5 @@
 /// Reusable Graphite on-screen keyboard and PIN pad for the 1024×600 touchscreen.
-/// All keyboard state, layout, masking, validation, and keycap rendering live here so
+/// All keyboard state, layout, masking, validation, and keycap rendering are shared across input flows.
 namespace graphite
 
 @derive(Copy, Eq, Hash, Show)

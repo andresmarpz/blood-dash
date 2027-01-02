@@ -39,7 +39,7 @@ public class CarPlayWatchdog {
         void onStatusMessage(String message);
     }
 
-    private static final String TAG = "BloodDash";
+    private static final String TAG = "Vuelta";
     private static final String ZLINK_PACKAGE = "com.zjinnova.zlink";
     private static final String ZLINK_MAIN = "com.zjinnova.android.zlink.features.main.MainActivity";
     private static final String ZLINK_ACTION = "com.zjinnova.zlink";

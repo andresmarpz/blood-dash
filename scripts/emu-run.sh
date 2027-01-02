@@ -94,10 +94,10 @@ SERIAL="$("$ADB" devices | awk '/^emulator-[0-9]+[[:space:]]+device$/ { print $1
 if [ -z "$SERIAL" ]; then
     if [ "$HEADLESS" = "1" ]; then
         echo "Starting headless emulator AVD '$AVD'..."
-        "$EMULATOR" -avd "$AVD" -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot-load >/tmp/blood-dash-emu.log 2>&1 &
+        "$EMULATOR" -avd "$AVD" -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot-load >/tmp/vuelta-emu.log 2>&1 &
     else
         echo "Starting visible emulator AVD '$AVD'..."
-        "$EMULATOR" -avd "$AVD" -no-audio -no-boot-anim -no-snapshot-load >/tmp/blood-dash-emu.log 2>&1 &
+        "$EMULATOR" -avd "$AVD" -no-audio -no-boot-anim -no-snapshot-load >/tmp/vuelta-emu.log 2>&1 &
     fi
     "$ADB" wait-for-device
     SERIAL="$("$ADB" devices | awk '/^emulator-[0-9]+[[:space:]]+device$/ { print $1; exit }')"
@@ -110,7 +110,7 @@ if [ -z "$SERIAL" ]; then
 fi
 
 echo "Installing on $SERIAL..."
-"$ADB" -s "$SERIAL" install -r -t "$ROOT/build/blood-dash.apk"
+"$ADB" -s "$SERIAL" install -r -t "$ROOT/build/vuelta.apk"
 "$ADB" -s "$SERIAL" shell am force-stop org.blooddash.car
 "$ADB" -s "$SERIAL" shell am start -n org.blooddash.car/.DashActivity
 
