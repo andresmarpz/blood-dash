@@ -20,6 +20,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --abi)
+            [ -n "${2:-}" ] || { echo "missing value for --abi" >&2; exit 1; }
             TARGET_ABIS=("$2")
             shift 2
             ;;
@@ -38,17 +39,21 @@ while [ "$#" -gt 0 ]; do
 done
 
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
-NDK="${ANDROID_NDK_HOME:-}"
-if [ -z "$NDK" ]; then
-    NDK="$(ls -d "$SDK"/ndk/27.* 2>/dev/null | tail -1 || true)"
-fi
-if [ -z "$NDK" ]; then
-    NDK="$(ls -d "$SDK"/ndk/* 2>/dev/null | tail -1)"
-fi
+# Prefer the tested NDK series, then fall back to the newest installed version.
+latest_sdk_dir() {
+    for dir in "$@"; do
+        if [ -d "$dir" ]; then printf '%s\n' "$dir"; fi
+    done | sort -V | tail -1
+}
 
-BUILD_TOOLS="${ANDROID_BUILD_TOOLS:-}"
-if [ -z "$BUILD_TOOLS" ]; then
-    BUILD_TOOLS="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)"
+NDK="${ANDROID_NDK_HOME:-$(latest_sdk_dir "$SDK"/ndk/27.*)}"
+if [ -z "$NDK" ]; then
+    NDK="$(latest_sdk_dir "$SDK"/ndk/*)"
+fi
+BUILD_TOOLS="${ANDROID_BUILD_TOOLS:-$(latest_sdk_dir "$SDK"/build-tools/*)}"
+if [ -z "$NDK" ] || [ -z "$BUILD_TOOLS" ]; then
+    echo "Android NDK and Build Tools required under $SDK. See docs/build.md." >&2
+    exit 1
 fi
 PLATFORM_JAR="${ANDROID_PLATFORM:-$SDK/platforms/android-25/android.jar}"
 
@@ -73,10 +78,7 @@ else
     KEYTOOL="$(command -v keytool || true)"
 fi
 
-TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"
-if [ ! -x "$TOOLCHAIN/aarch64-linux-android25-clang" ]; then
-    TOOLCHAIN="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -1)"
-fi
+TOOLCHAIN="$(latest_sdk_dir "$NDK"/toolchains/llvm/prebuilt/*/bin)"
 CC_ARM64="$TOOLCHAIN/aarch64-linux-android25-clang"
 CC_ARMV7="$TOOLCHAIN/armv7a-linux-androideabi25-clang"
 STRIP="$TOOLCHAIN/llvm-strip"

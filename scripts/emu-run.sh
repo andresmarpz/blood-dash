@@ -16,7 +16,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 ADB="${ADB:-$(command -v adb || echo "$SDK/platform-tools/adb")}"
 EMULATOR="$SDK/emulator/emulator"
-AVDMANAGER="${AVDMANAGER:-$SDK/cmdline-tools/latest/bin/avdmanager}"
 AVD="${BLOOD_AVD:-lifan320_hidpi}"
 
 HEADLESS=0
@@ -74,7 +73,7 @@ path=$avd_dir
 path.rel=avd/${AVD}.avd
 target=android-25
 EOF
-    sed -i '' \
+    sed -i.bak \
         -e 's/^hw\.lcd\.width = .*/hw.lcd.width = 2048/' \
         -e 's/^hw\.lcd\.height = .*/hw.lcd.height = 1200/' \
         -e 's/^hw\.lcd\.density = .*/hw.lcd.density = 320/' \
@@ -82,6 +81,7 @@ EOF
         -e 's/^vm\.heapSize = .*/vm.heapSize = 128M/' \
         -e 's/^fastboot\.forceFastBoot = .*/fastboot.forceFastBoot = no/' \
         "$avd_dir/config.ini"
+    rm -f "$avd_dir/config.ini.bak"
 }
 
 if [ "$USE_1X" = "0" ] && [ "$AVD" = "lifan320_hidpi" ]; then
@@ -90,23 +90,36 @@ fi
 
 "$ROOT/scripts/build-apk.sh" --fast
 
-SERIAL="$("$ADB" devices | awk '/^emulator-[0-9]+[[:space:]]+device$/ { print $1; exit }')"
-if [ -z "$SERIAL" ]; then
-    if [ "$HEADLESS" = "1" ]; then
-        echo "Starting headless emulator AVD '$AVD'..."
-        "$EMULATOR" -avd "$AVD" -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot-load >/tmp/vuelta-emu.log 2>&1 &
-    else
-        echo "Starting visible emulator AVD '$AVD'..."
-        "$EMULATOR" -avd "$AVD" -no-audio -no-boot-anim -no-snapshot-load >/tmp/vuelta-emu.log 2>&1 &
-    fi
-    "$ADB" wait-for-device
-    SERIAL="$("$ADB" devices | awk '/^emulator-[0-9]+[[:space:]]+device$/ { print $1; exit }')"
-    for _ in $(seq 1 90); do
-        if [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
-            break
+# Only deploy to the requested virtual device, even if other emulators or a
+# physical head unit are connected.
+find_avd_serial() {
+    local serial name
+    while read -r serial; do
+        name="$("$ADB" -s "$serial" emu avd name 2>/dev/null | tr -d '\r' | head -1)" || continue
+        if [ "$name" = "$AVD" ]; then
+            echo "$serial"
+            return
         fi
-        sleep 1
-    done
+    done < <("$ADB" devices | awk '/^emulator-[0-9]+[[:space:]]+device$/ {print $1}')
+}
+
+SERIAL="$(find_avd_serial)"
+if [ -z "$SERIAL" ]; then
+    echo "Starting emulator '$AVD'..."
+    args=(-avd "$AVD" -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot-load)
+    if [ "$HEADLESS" = "1" ]; then args+=(-no-window); fi
+    "$EMULATOR" "${args[@]}" >"$ROOT/build/emulator.log" 2>&1 &
+fi
+for _ in $(seq 1 120); do
+    if [ -z "$SERIAL" ]; then SERIAL="$(find_avd_serial)"; fi
+    if [ -n "$SERIAL" ] && [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+        break
+    fi
+    sleep 1
+done
+if [ -z "$SERIAL" ] || [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != "1" ]; then
+    echo "AVD '$AVD' did not finish booting. Check build/emulator.log." >&2
+    exit 1
 fi
 
 echo "Installing on $SERIAL..."
