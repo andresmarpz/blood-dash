@@ -207,6 +207,7 @@ pub enum DashMsg {
 
     // Settings navigation
     SelectSection { section: graphite.SettingsSection }
+    OpenDeviceInfo
     SelectSoundTab { tab: graphite.SoundTab }
 
     // Driving settings
@@ -408,6 +409,7 @@ pub const MAX_PENDING_COMMANDS: u64 = 32u64
 pub struct DashModel {
     pub screen: Screen = Screen.Home
     pub settings_section: graphite.SettingsSection = graphite.SettingsSection.SoundEq
+    pub device_info_open: bool = false
     pub connections_sub: ConnectionsSubView = ConnectionsSubView.Overview
     pub driving_sub: DrivingSub = DrivingSub.Overview
     pub display_sub: DisplaySub = DisplaySub.Overview
@@ -2958,22 +2960,11 @@ priv fn draw_settings_content(s: DashModel, mut v: ui.View<DashMsg>) {
             }
         }
         graphite.SettingsSection.About => {
-            draw_about_settings(
-                mut v,
-                "about",
-                AboutSettingsProps {
-                    device: s.health_device.clone()
-                    android: s.health_android.clone()
-                    kernel: s.health_kernel.clone()
-                    app_version: s.health_app_version.clone()
-                    wifi_ip: s.health_wifi_ip.clone()
-                    storage_free_tenths: s.health_storage_free_tenths
-                    storage_total_tenths: s.health_storage_total_tenths
-                    ram_used_mb: s.health_ram_used_mb
-                    ram_total_mb: s.health_ram_total_mb
-                    zram_mb: s.health_zram_mb
-                },
-            )
+            if s.device_info_open {
+                draw_device_info(mut v, "device_info", s)
+            } else {
+                draw_about_settings(mut v, "about", s.health_app_version.clone(), DashMsg.OpenDeviceInfo)
+            }
         }
     }
 }
@@ -2989,7 +2980,11 @@ priv fn draw_settings(s: DashModel, mut v: ui.View<DashMsg>) {
         text_trim: ui.TextTrim.Cap
     })
     let clock_str = format_clock(s.clock_hour, s.clock_minute, s.clock_24h)
-    let title = graphite.settings_section_label(s.settings_section)
+    let title = if s.settings_section == graphite.SettingsSection.About && s.device_info_open {
+        "Device information"
+    } else {
+        graphite.settings_section_label(s.settings_section)
+    }
 
     v.stack("settings_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("settings_root", ui.Box { w: .Fill, h: .Fill, gap: 20.0, style: root_st }) { mut v =>
@@ -3675,6 +3670,7 @@ priv fn connections_back_target(sub: ConnectionsSubView) -> ConnectionsSubView {
 }
 
 priv fn reset_settings_subs(mut s: DashModel) {
+    s.device_info_open = false
     s.connections_sub = ConnectionsSubView.Overview
     s.driving_sub = DrivingSub.Overview
     s.display_sub = DisplaySub.Overview
@@ -3805,6 +3801,10 @@ pub fn nav_back(mut s: DashModel) -> bool {
         return true
     }
     if s.screen == Screen.Settings {
+        if s.settings_section == graphite.SettingsSection.About && s.device_info_open {
+            s.device_info_open = false
+            return true
+        }
         if s.settings_section == graphite.SettingsSection.Driving && s.driving_sub != DrivingSub.Overview {
             s.driving_sub = driving_back_target(s.driving_sub)
             return true
@@ -4249,6 +4249,7 @@ pub fn on(mut s: DashModel, move msg: DashMsg, mut _cmds: ui.Cmds<DashMsg>) {
         }
 
         // Settings navigation
+        DashMsg.OpenDeviceInfo => s.device_info_open = true
         DashMsg.SelectSection { section } => {
             s.settings_section = section
             reset_settings_subs(mut s)

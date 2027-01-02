@@ -4,6 +4,7 @@ namespace core
 @derive(Copy, Eq)
 priv enum SVTestMsg {
     None
+    OpenDeviceInfo
     ToggleAutoCarPlay
     ToggleVideoDriving
     ReverseAudio { idx: i32 }
@@ -481,7 +482,7 @@ priv fn draw_test_system(_s: SVTestState, mut v: ui.View<SVTestMsg>) {
 }
 
 priv fn draw_test_about(_s: SVTestState, mut v: ui.View<SVTestMsg>) {
-    draw_about_settings(mut v, "about", AboutSettingsProps {})
+    draw_about_settings(mut v, "about", "1.0.0", SVTestMsg.OpenDeviceInfo)
 }
 
 // ---------- Tests ----------
@@ -1113,29 +1114,52 @@ test "system settings renders recovery icons and startup controls and dispatches
     assert s.last == SVTestMsg.OpenAndroidSettings
 }
 
-test "about settings renders spec sheet centered within pane bounds" {
+test "About centers the wordmark and keeps the device shortcut inside the pane" {
     let s = SVTestState {}
-    let scene = ui.Scene.open<SVTestMsg>(256u64, 708.0, 486.0)
+    let scene = ui.Scene.open<SVTestMsg>(256u64, 700.0, 484.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_test_about)
 
     let root = ui.key("about")
-    assert scene.rect_of(root.child("header").child("title")) is .Some
-    assert scene.rect_of(root.child("header").child("version")) is .Some
-    let specs = root.child("specs")
-    assert scene.rect_of(specs.child("device")) is .Some
-    assert scene.rect_of(specs.child("android")) is .Some
-    assert scene.rect_of(specs.child("kernel")) is .Some
-    assert scene.rect_of(specs.child("app_version")) is .Some
-    assert scene.rect_of(specs.child("wifi_ip")) is .Some
-    assert scene.rect_of(specs.child("storage")) is .Some
-    assert scene.rect_of(specs.child("memory")) is .Some
-    assert scene.rect_of(specs.child("engine")) is .Some
-    assert scene.rect_of(root.child("license")) is .Some
+    assert scene.rect_of(root.child("release").child("version")) is .Some
+    assert scene.rect_of(root.child("release").child("license")) is .Some
+    assert scene.rect_of(root.child("wordmark")) is .Some(r) && r.x + r.w * 0.5 == 350.0
+    assert scene.rect_of(root.child("credits").child("language").child("drop")) is .Some
+    let info = root.child("device_info")
+    assert scene.rect_of(info) is .Some(r) && r.h >= 56.0 && r.y + r.h <= 484.0
+    sv_click_id(mut scene, mut s, info, draw_test_about)
+    assert s.last == SVTestMsg.OpenDeviceInfo
+}
 
-    // Label column fixed at 160px
-    let lbl_col = specs.child("device").child("lbl_col")
-    assert scene.rect_of(lbl_col) is .Some(r) && r.w == 160.0
+test "device information returns to About and resets on section change or Home" {
+    let m = DashModel.new()
+    let cmds = ui.Cmds.new<DashMsg>()
+    m.screen = Screen.Settings
+    m.settings_section = graphite.SettingsSection.About
+    on(mut m, DashMsg.OpenDeviceInfo, mut cmds)
+    assert m.device_info_open
+
+    let scene = ui.Scene.open<DashMsg>(2048u64, 1024.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(m, mut sh, DashText.new(), draw)
+    let card = ui.key("settings_stack").child("settings_root").child("body").child("pane")
+        .child("device_info").child("specs")
+    assert scene.rect_of(card.child("device")) is .Some
+    assert scene.rect_of(card.child("android")) is .Some
+    assert scene.rect_of(card.child("kernel")) is .Some
+    assert scene.rect_of(card.child("wifi_ip")) is .Some
+    assert scene.rect_of(card.child("storage")) is .Some
+    assert scene.rect_of(card.child("memory")) is .Some(r) && r.y + r.h <= 580.0
+
+    assert nav_back(mut m)
+    assert !m.device_info_open && m.screen == Screen.Settings && m.settings_section == graphite.SettingsSection.About
+    on(mut m, DashMsg.OpenDeviceInfo, mut cmds)
+    on(mut m, DashMsg.SelectSection { section: graphite.SettingsSection.Display }, mut cmds)
+    assert !m.device_info_open
+    on(mut m, DashMsg.SelectSection { section: graphite.SettingsSection.About }, mut cmds)
+    on(mut m, DashMsg.OpenDeviceInfo, mut cmds)
+    assert on_home_resume(mut m)
+    assert !m.device_info_open && m.screen == Screen.Home
 }
 
 test "Android Back steps out of every Settings sub-screen one level at a time" {

@@ -1,0 +1,73 @@
+/// The wordmark uses horizontal bands so both renderers can draw it without
+/// an italic font or a texture. Coordinates are in a 184 x 49 view box.
+namespace graphite
+
+priv fn band(
+    mut c: ui.canvas.Ctx, ink: ui.Color,
+    y0: f32, left: f32, right: f32,
+    y1: f32, bottom_left: f32, bottom_right: f32,
+) {
+    let a = ui.canvas.Pt.new(left, y0)
+    let b = ui.canvas.Pt.new(right, y0)
+    let d = ui.canvas.Pt.new(bottom_left, y1)
+    let e = ui.canvas.Pt.new(bottom_right, y1)
+    let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    c.tri_solid(a, b, e, ink, sharp)
+    c.tri_solid(a, e, d, ink, sharp)
+}
+
+pub fn vuelta_wordmark<Msg>(mut v: ui.View<Msg>, key: str, ink: ui.Color) {
+    v.canvas_static(key, ui.Size.new(184.0, 49.0)) { mut c =>
+        // V
+        band(mut c, ink, 0.0, 0.0, 14.0, 49.0, 0.0, 13.0)
+        band(mut c, ink, 0.0, 35.0, 50.0, 49.0, 1.0, 16.5)
+        // u
+        band(mut c, ink, 13.0, 43.0, 54.0, 35.0, 33.0, 46.0)
+        band(mut c, ink, 13.0, 64.0, 77.0, 35.0, 55.5, 68.5)
+        band(mut c, ink, 35.0, 33.0, 46.0, 38.0, 32.0, 47.5)
+        band(mut c, ink, 35.0, 55.5, 68.5, 38.0, 52.0, 67.0)
+        band(mut c, ink, 38.0, 32.0, 67.0, 44.0, 32.5, 62.5)
+        band(mut c, ink, 44.0, 32.5, 62.5, 47.5, 35.5, 57.0)
+        band(mut c, ink, 47.5, 35.5, 57.0, 49.0, 41.0, 51.0)
+        // e
+        band(mut c, ink, 12.5, 91.0, 99.0, 14.0, 85.0, 104.0)
+        band(mut c, ink, 14.0, 85.0, 104.0, 17.0, 80.0, 106.5)
+        band(mut c, ink, 17.0, 80.0, 106.5, 22.0, 76.0, 107.5)
+        band(mut c, ink, 22.0, 76.0, 90.0, 26.5, 73.5, 85.5)
+        band(mut c, ink, 22.0, 94.0, 107.5, 26.5, 95.0, 106.5)
+        band(mut c, ink, 26.5, 73.5, 106.5, 34.0, 70.0, 102.0)
+        band(mut c, ink, 34.0, 70.0, 83.0, 38.0, 69.5, 83.5)
+        band(mut c, ink, 38.0, 69.5, 101.5, 44.0, 70.5, 99.0)
+        band(mut c, ink, 44.0, 70.5, 99.0, 47.5, 74.0, 97.5)
+        band(mut c, ink, 47.5, 74.0, 97.5, 49.0, 79.0, 97.0)
+        // l, t
+        band(mut c, ink, 0.0, 118.5, 131.5, 49.0, 100.0, 113.0)
+        band(mut c, ink, 2.0, 134.0, 147.0, 38.0, 120.0, 133.0)
+        band(mut c, ink, 13.0, 140.0, 151.0, 23.0, 136.0, 147.0)
+        band(mut c, ink, 38.0, 120.0, 142.0, 44.0, 120.0, 139.5)
+        band(mut c, ink, 44.0, 120.0, 139.5, 47.5, 123.0, 138.0)
+        band(mut c, ink, 47.5, 123.0, 138.0, 49.0, 128.0, 137.5)
+        // a
+        band(mut c, ink, 13.0, 154.0, 175.0, 14.5, 153.5, 180.5)
+        band(mut c, ink, 14.5, 153.5, 180.5, 18.0, 152.0, 183.5)
+        band(mut c, ink, 18.0, 152.0, 183.5, 23.0, 150.0, 184.0)
+        band(mut c, ink, 23.0, 170.5, 184.0, 49.0, 161.0, 174.0)
+        band(mut c, ink, 26.0, 157.0, 171.0, 28.0, 150.0, 170.0)
+        band(mut c, ink, 28.0, 150.0, 170.0, 33.5, 144.0, 168.0)
+        band(mut c, ink, 33.5, 144.0, 159.0, 36.5, 142.0, 154.5)
+        band(mut c, ink, 36.5, 142.0, 154.5, 39.5, 141.5, 155.0)
+        band(mut c, ink, 39.5, 141.5, 166.0, 44.0, 142.5, 164.5)
+        band(mut c, ink, 44.0, 142.5, 164.5, 47.5, 146.0, 159.0)
+        band(mut c, ink, 47.5, 146.0, 159.0, 49.0, 151.0, 155.0)
+    }
+}
+
+/// A rounded drop in Blood's signature red, independent of emoji coverage.
+pub fn blood_drop<Msg>(mut v: ui.View<Msg>, key: str) {
+    let red = ui.Color.srgb(0xDCu8, 0x1Fu8, 0x3Au8, 1.0)
+    v.canvas_static(key, ui.Size.new(14.0, 18.0)) { mut c =>
+        band(mut c, red, 0.5, 6.5, 7.5, 8.0, 2.0, 12.0)
+        let fill = ui.canvas.StrokeStyle { width: 11.7, ink: red, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(6.99, 11.0), ui.canvas.Pt.new(7.01, 11.0), fill)
+    }
+}

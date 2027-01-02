@@ -157,7 +157,7 @@ priv fn settle_modal(
     let _ = w.step_with(s, mut sh, DashText.new(), draw_test_files)
 }
 
-test "files demo model populates internal and usb entries spec" {
+test "demo browser lists internal and USB files" {
     let m = FilesModel.demo()
     assert m.root == .Internal
     assert FilesModel.breadcrumb(m) == "Internal storage"

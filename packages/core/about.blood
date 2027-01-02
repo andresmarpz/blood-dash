@@ -1,0 +1,73 @@
+/// Product credits and the live device readout in Settings.
+namespace core
+
+pub fn draw_about_settings<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, version: str, open_device: Msg) {
+    let body = v.style(ui.Style {
+        color: .Some(graphite.c_quiet())
+        font: ui.Font.sized(17.0, ui.FACE_MEDIUM)
+        text_trim: ui.TextTrim.Cap
+    })
+    let secondary = v.style(ui.Style {
+        color: .Some(graphite.c_muted())
+        font: graphite.font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+    let link = v.style(ui.Style {
+        pressed_bg: .Some(graphite.c_panel())
+        radius: graphite.RADIUS_CONTROL
+        pad: ui.Insets.xy(18.0, 0.0)
+    })
+    v.col(key, ui.Box {
+        w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween
+        pad: ui.Insets { top: 18.0, bottom: 6.0 }
+    }) { mut v =>
+        v.col("release", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 20.0 }) { mut v =>
+            v.text("version", "Version ${version}", body)
+            v.text("license", "Released under the MIT License", body)
+        }
+        graphite.vuelta_wordmark(mut v, "wordmark", graphite.c_line())
+        v.col("project", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 20.0 }) { mut v =>
+            v.text("description", "An Android launcher for the K2001N", body)
+            v.text("author", "Designed and built by Andrés Martínez in Uruguay", secondary)
+        }
+        v.col("credits", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 20.0 }) { mut v =>
+            v.row("language", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.text("blood", "Written in Blood", body)
+                graphite.blood_drop(mut v, "drop")
+            }
+            v.text("type", "Typeset in Inter and JetBrains Mono", secondary)
+            v.text("icons", "Icons by Phosphor", secondary)
+        }
+        v.row("device_info", ui.Box {
+            w: .Hug, h: .Fixed { pt: graphite.SPACE_TOUCH }
+            align: .Center, gap: 8.0, style: link
+        }) { mut v =>
+            v.on_click(open_device.clone())
+            v.text("label", "Device information", body)
+            graphite.phosphor_icon(mut v, "chevron", graphite.PhosphorIcon.CaretRight, 16.0, graphite.c_quiet())
+        }
+    }
+}
+
+pub fn draw_device_info<Msg>(mut v: ui.View<Msg>, key: str, s: DashModel) {
+    let footer = v.style(ui.Style {
+        color: .Some(graphite.c_muted())
+        font: graphite.font_meta()
+        text_trim: ui.TextTrim.Cap
+    })
+    let pane = v.open_col(key, ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 24.0 })
+    defer v.end(move pane)
+    let card_st = sv_group_style(mut v)
+    let card = v.open_col("specs", ui.Box { w: .Fill, h: .Hug, style: card_st })
+    let ink = graphite.c_quiet()
+    sv_readout_row(mut v, "device", "Device", s.health_device.clone(), ink, true)
+    sv_readout_row(mut v, "android", "Platform", s.health_android.clone(), ink, true)
+    sv_readout_row(mut v, "kernel", "Kernel", s.health_kernel.clone(), ink, true)
+    sv_readout_row(mut v, "wifi_ip", "Wi-Fi address", s.health_wifi_ip.clone(), ink, true)
+    sv_readout_row(mut v, "storage", "Storage",
+        format_health_storage(s.health_storage_free_tenths, s.health_storage_total_tenths), ink, true)
+    sv_readout_row(mut v, "memory", "Memory",
+        format_health_memory_summary(s.health_ram_used_mb, s.health_ram_total_mb, s.health_zram_mb), ink, false)
+    v.end(move card)
+    v.text("engine", "Vuelta ${s.health_app_version}  ·  Blood 0.0.27  ·  OpenGL ES 2.0  ·  Graphite", footer)
+}
